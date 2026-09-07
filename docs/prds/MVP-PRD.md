@@ -3,7 +3,7 @@
 
 ## Product Requirements Document (PRD)
 
-**Version:** 1.3
+**Version:** 1.4
 **Status:** MVP / Prototype Specification
 **Target Platform:** Web Application
 **Primary Users:** Barangay Employees, Municipal/City Employees, Municipal Administrators, System Super Administrators
@@ -12,7 +12,7 @@
 **ORM:** Drizzle ORM
 **Authentication:** Clerk B2B (Organizations with custom roles)
 **Feature Flags:** OpenFeature
-**Frontend / Application:** Next.js + TypeScript + Tailwind CSS
+**Frontend / Application:** Next.js + TypeScript + Tailwind CSS + shadcn/ui
 
 ---
 
@@ -648,6 +648,62 @@ Minimum branding options:
 * Login-page branding
 * Header branding
 * Footer branding
+
+---
+
+## 17.1 Component Library
+
+The UI is built with **shadcn/ui** on Tailwind CSS.
+
+shadcn/ui is not a dependency. Its CLI copies component source into the
+repository, where it becomes ordinary project code that MICS owns, edits and
+reviews. There is no library version to upgrade and no vendor theme to fight.
+
+That property is why it suits this platform: white-labelling (§18) requires
+changing how components resolve their colours, which a compiled component
+library would not permit.
+
+Consequences the implementation must accept:
+
+* Generated components live in `src/components/ui` (§66) and are committed.
+* Updating a component is a deliberate re-generation and diff review, not a
+  package bump.
+* The primitives underneath are Radix, so keyboard and screen-reader
+  behaviour comes from the primitive rather than from bespoke markup.
+
+---
+
+## 17.2 Branding Maps to Design Tokens
+
+shadcn/ui resolves every colour through CSS custom properties — `--primary`,
+`--secondary`, `--accent`, `--background`, `--foreground` and their pairs.
+
+Tenant branding is therefore not a styling exception. It is the token values:
+
+```text
+municipality_branding.primary_color
+            ↓
+        --primary
+            ↓
+   every shadcn component
+```
+
+Three requirements follow from that mapping.
+
+**Foreground pairing.** Each token has a paired `--primary-foreground` that
+must contrast with it. A municipality choosing a pale primary makes white
+button text unreadable. The paired value must be derived from the chosen
+colour's luminance, or stored alongside it and validated — never assumed.
+
+**Colour space.** Tailwind 4 and current shadcn themes express tokens in
+`oklch`. Branding is captured from administrators as hex (§19). Conversion
+belongs in one place, applied when tokens are emitted.
+
+**Validated injection only.** Token values reach the browser inside a style
+declaration. Only values that have passed strict colour validation may be
+emitted, for the same reason the client is not trusted to name its tenant
+(§14). A branding field is administrator-supplied text and must never reach a
+stylesheet unvalidated.
 
 ---
 
@@ -1668,6 +1724,37 @@ Suggested columns:
 
 ---
 
+## 50.1 Table Implementation
+
+shadcn/ui provides a `Table` primitive for presentation and documents a data
+table *recipe* built on TanStack Table. It does not provide a finished data
+grid, so the behaviour above is MICS's to implement.
+
+The important constraint is that §82 requires **server-side** pagination, and
+TanStack Table defaults to paginating client-side over an in-memory row set.
+Pagination, sorting and filtering must all run in manual mode, with state
+carried in the URL so a filtered view is shareable and survives a reload.
+
+```text
+URL search params
+      ↓
+server component reads page / sort / filters
+      ↓
+tenant-aware query (§61) with LIMIT and OFFSET
+      ↓
+one page of rows + a total count
+      ↓
+TanStack Table in manual mode
+      ↓
+shadcn Table markup
+```
+
+Column visibility is client state and may stay in the browser. The row set
+must not: a barangay user's restriction to their own barangay (§52) is
+enforced by the query, never by hiding rows the client already received.
+
+---
+
 # 51. Search
 
 Search fields:
@@ -2080,7 +2167,32 @@ The UI dynamically renders:
 <h1>{branding.appName}</h1>
 ```
 
-Colors should be exposed using controlled CSS variables/theme configuration.
+Colours should be exposed using controlled CSS variables/theme configuration.
+
+---
+
+## 64.1 Emitting Tenant Tokens
+
+Because shadcn components read their colours from CSS variables (§17.2), the
+tenant's palette is applied by overriding those variables once, on the element
+wrapping the application, rather than by theming components individually.
+
+```text
+Tenant resolved on the server
+            ↓
+validated colours converted to the token colour space
+            ↓
+custom properties set on the layout's root element
+            ↓
+components inherit them with no per-component work
+```
+
+This must happen during server rendering. Applying the palette after hydration
+produces a visible flash of the default theme, which on a white-labelled
+government portal reads as the wrong municipality's branding.
+
+The default token values remain the platform theme, so a municipality with no
+branding row renders correctly rather than unstyled.
 
 ---
 
@@ -2157,7 +2269,7 @@ src/
 │   └── client.ts
 │
 ├── components/
-│   ├── ui/
+│   ├── ui/                  # shadcn/ui generated, committed, owned (§17.1)
 │   ├── forms/
 │   ├── tables/
 │   ├── dashboard/
@@ -2727,6 +2839,7 @@ Each request should ideally have a correlation ID.
 * Next.js
 * TypeScript
 * Tailwind CSS
+* shadcn/ui initialised, base components generated
 * Clerk
 * Neon
 * Drizzle
@@ -2749,7 +2862,9 @@ Each request should ideally have a correlation ID.
 
 * Municipality branding model
 * Dynamic logo
-* Dynamic colors
+* Branding mapped onto shadcn design tokens (§17.2)
+* Server-rendered token emission, no theme flash (§64.1)
+* Colour validation and foreground-contrast pairing
 * Dynamic application name
 * Favicon
 * Tenant-aware login
@@ -2895,6 +3010,10 @@ The MVP is complete when:
 * Colors are dynamic.
 * Application name is dynamic.
 * Branding changes do not require code changes.
+* Tenant colours drive the shadcn design tokens.
+* Token values are validated before reaching a stylesheet.
+* Foreground colours stay readable against tenant-chosen backgrounds.
+* No default-theme flash before tenant branding applies.
 
 ### Domains
 
