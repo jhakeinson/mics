@@ -6,12 +6,25 @@ import { Pool } from "pg";
 import * as schema from "./schema";
 
 /**
- * Runtime uses Neon over HTTP; tests run against the local Postgres container,
- * which needs the node-postgres driver. Both expose the same Drizzle API, so
- * callers never branch on the environment.
+ * `neon-http` is the right default on Vercel: one round trip per query, no
+ * connection to keep alive. It cannot open a transaction, though, so anything
+ * needing atomicity (PRD §84) must use `node-postgres` over a direct endpoint.
  */
-function createClient(connectionString: string) {
-  if (connectionString.includes("neon.tech")) {
+export type DriverKind = "neon-http" | "node-postgres";
+
+export type ClientOptions = {
+  driver?: DriverKind;
+};
+
+/** Neon's HTTP endpoint is only available on neon.tech hosts. */
+function defaultDriver(connectionString: string): DriverKind {
+  return connectionString.includes("neon.tech") ? "neon-http" : "node-postgres";
+}
+
+function createClient(connectionString: string, options: ClientOptions = {}) {
+  const driver = options.driver ?? defaultDriver(connectionString);
+
+  if (driver === "neon-http") {
     return drizzleNeon({ client: neon(connectionString), schema });
   }
 

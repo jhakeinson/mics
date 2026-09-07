@@ -17,7 +17,8 @@
     "db:studio": "dotenv -e .env -- drizzle-kit studio",
     "db:test:push": "dotenv -e .env -e .env.test -- drizzle-kit push",
     "db:test:up": "docker compose up -d --wait",
-    "db:test:down": "docker compose down -v"
+    "db:test:down": "docker compose down -v",
+    "db:extensions": "dotenv -e .env -- node scripts/db-extensions.mjs"
   },
   "dependencies": {
     "@clerk/nextjs": "^7.9.1",
