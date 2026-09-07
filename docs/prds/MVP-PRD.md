@@ -3,14 +3,14 @@
 
 ## Product Requirements Document (PRD)
 
-**Version:** 1.2
+**Version:** 1.3
 **Status:** MVP / Prototype Specification
 **Target Platform:** Web Application
 **Primary Users:** Barangay Employees, Municipal/City Employees, Municipal Administrators, System Super Administrators
 **Deployment for Prototype:** Vercel
 **Database:** Neon PostgreSQL
 **ORM:** Drizzle ORM
-**Authentication:** Clerk
+**Authentication:** Clerk B2B (Organizations with custom roles)
 **Feature Flags:** OpenFeature
 **Frontend / Application:** Next.js + TypeScript + Tailwind CSS
 
@@ -512,34 +512,123 @@ or an equivalent non-disclosing response.
 
 # 16. Clerk Authentication Architecture
 
-Clerk handles authentication.
+MICS uses **Clerk B2B (Organizations)**.
 
-MICS handles application authorization.
+Clerk owns authentication, organization membership, and role assignment.
+MICS owns organizational scope, data boundaries, audit, and business authorization.
+
+One Clerk Organization represents one municipality/city.
 
 ```text
-                Clerk
-                  │
-        Authentication / Session
-                  │
-                  ▼
-            MICS Application
-                  │
-                  ▼
-             User Profile
-                  │
-       ┌──────────┼───────────┐
-       │          │           │
-    Role     Municipality   Barangay
+Clerk Organization  ⇄  MICS Municipality        (1:1)
 ```
 
-Application-specific fields include:
+Clerk is the source of truth for:
+
+* User identity and session
+* Organization membership
+* Role assignment
+* Permission definitions
+
+MICS is the source of truth for:
+
+* Barangay assignment (scope)
+* Tenant data boundaries
+* Audit history
+* Feature configuration
+
+---
+
+## 16.1 Session Claims
+
+Clerk issues a signed session token carrying the active organization and the
+member's role and permissions. Because the token is verified server-side, a
+permission check can read it without querying the database.
 
 ```text
+Clerk Session
+   │
+   ├── user id
+   ├── active organization id
+   ├── organization role
+   └── organization permissions
+```
+
+Claim names differ between Clerk session-token versions. Read them through the
+Clerk SDK rather than parsing the raw JWT.
+
+---
+
+## 16.2 Mirrored Application User
+
+Clerk cannot answer the questions MICS needs to ask: a filterable user table
+(§56), an actor's role *at the time of an action* (§46), or a join against
+residents.
+
+MICS therefore mirrors membership into its own table.
+
+```text
+users
+────────────────────────
+id
 municipality_id
-barangay_id
-role_id
+barangay_id             -- MICS-owned scope, absent from Clerk
+clerk_user_id
+clerk_org_id
+role                    -- mirrored for listing and audit
 status
+created_at
+updated_at
 ```
+
+The mirror is a **read model**. It is never the authority for a permission
+check. It exists for querying, presentation, and historical accuracy.
+
+---
+
+## 16.3 Webhooks
+
+Clerk webhooks keep the mirror current.
+
+```text
+user.created
+user.updated
+user.deleted
+
+organization.created
+organization.updated
+organization.deleted
+
+organizationMembership.created
+organizationMembership.updated
+organizationMembership.deleted
+```
+
+`organizationMembership.*` carries the role change the mirror records.
+
+Membership events must be applied idempotently: webhooks may arrive out of
+order or more than once.
+
+---
+
+## 16.4 The Role Set Is Instance-Wide
+
+Clerk defines roles and permissions per **instance**, not per organization.
+
+Every municipality therefore shares one role set. This matches §21, but it
+means a municipality can never define a role of its own. Municipality-specific
+behaviour is expressed through feature flags (§26) and scope (§22) instead.
+
+---
+
+## 16.5 Revocation Latency
+
+Because permission checks read the session token, a role change takes effect
+when the token refreshes rather than instantly.
+
+Operations where that delay is unacceptable — deactivating a compromised
+account, or removing export rights — must additionally check `users.status`
+server-side, which is authoritative and immediate.
 
 ---
 
@@ -644,67 +733,153 @@ updated_at
 
 # 20. Authentication / Domain Interaction
 
-The system must verify that the authenticated account is authorized for the tenant represented by the hostname.
+The hostname resolves the tenant. The Clerk session carries an active
+organization. The two must agree before any tenant data is queried.
+
+```text
+Hostname → Municipality
+                │
+                ▼
+   active organization == municipality?
+                │
+        ┌───────┴────────┐
+       yes               no
+        │                │
+     proceed      reject or re-scope
+```
 
 Example:
 
 ```text
-User belongs to:
+User's active organization:
 Municipality A
 
 User visits:
 municipality-b.mics.example.com
 ```
 
-The application should reject the tenant mismatch.
+The application must not serve Municipality B data.
+
+---
+
+## 20.1 Multi-Organization Users
+
+A user may belong to more than one organization — a regional consultant, or
+staff who transferred between municipalities.
+
+If the hostname's municipality is one the user belongs to, the application may
+switch the active organization to match the hostname. If it is not, the request
+is rejected under §15.
+
+The hostname is always the authority. The active organization is reconciled to
+the hostname, never the reverse.
+
+---
+
+## 20.2 Platform Domain
+
+On the platform domain (§8.1) there is no tenant, and a user may legitimately
+have no active organization. Such a request sees platform branding or a
+tenant-selection experience (§65).
+
+Only `super_admin` may perform operations there.
 
 ---
 
 # 21. Roles
 
-Supported roles:
+## 21.1 Platform Role
 
 ```text
 super_admin
-municipal_admin
-municipal_employee
-barangay_admin
-barangay_employee
 ```
 
-Permissions should be modeled independently where practical.
+`super_admin` is **not** a Clerk organization role. It is platform-level,
+existing outside any single tenant because it operates across tenants: it
+creates, edits and updates municipalities (§57) and controls
+platform-level feature flags (§36).
 
-Examples:
+It is granted through Clerk user metadata rather than organization membership,
+and must be verified server-side on every platform-scoped operation.
+
+---
+
+## 21.2 Organization Roles
+
+Defined once as Clerk custom roles, shared by every municipality (§16.4):
 
 ```text
-resident.read
-resident.create
-resident.update
-resident.archive
-resident.restore
-
-barangay.read
-barangay.create
-barangay.update
-
-user.read
-user.create
-user.update
-user.deactivate
-
-audit.read
-report.read
-report.export
-
-branding.read
-branding.update
-
-domain.read
-domain.create
-domain.verify
-domain.update
-domain.remove
+org:municipal_admin
+org:municipal_employee
+org:barangay_admin
+org:barangay_employee
 ```
+
+---
+
+## 21.3 Organization Permissions
+
+Permissions are Clerk custom permissions and use Clerk's required key format,
+`org:<resource>:<action>`.
+
+```text
+org:resident:read
+org:resident:create
+org:resident:update
+org:resident:archive
+org:resident:restore
+
+org:barangay:read
+org:barangay:create
+org:barangay:update
+
+org:user:read
+org:user:invite
+org:user:update
+org:user:deactivate
+
+org:audit:read
+org:report:read
+org:report:export
+
+org:branding:read
+org:branding:update
+
+org:domain:read
+org:domain:create
+org:domain:verify
+org:domain:update
+org:domain:remove
+
+org:duplicate:read
+org:duplicate:review
+org:duplicate:merge
+
+org:feature_flag:read
+org:feature_flag:update
+```
+
+Note `org:user:invite` rather than a create permission: users join through
+Clerk organization invitations, not application-native user creation (§56).
+
+---
+
+## 21.4 Platform Permissions
+
+Checked against `super_admin`, not against organization claims:
+
+```text
+municipality.read
+municipality.create
+municipality.update
+municipality.archive
+
+platform.feature_flag.read
+platform.feature_flag.update
+```
+
+A permission carried in an organization token can never authorize a
+platform-scoped operation.
 
 ---
 
@@ -716,7 +891,7 @@ Example:
 
 ```text
 Permission:
-resident.update
+org:resident:update
 
 Scope:
 barangay
@@ -726,6 +901,21 @@ Barangay 12
 ```
 
 The user can update Barangay 12 residents but not Barangay 13 residents.
+
+---
+
+## 22.1 Scope Is Not in Clerk
+
+Clerk carries the role. It does not carry the barangay.
+
+```text
+Clerk session   →  role = org:barangay_employee
+MICS users row  →  barangay_id = Barangay 12
+```
+
+The permission check answers *may this user update residents at all*. The
+scope check answers *which residents*. Both must pass, and the second is always
+a server-side query against `users.barangay_id` (§61).
 
 ---
 
@@ -930,7 +1120,8 @@ This is useful for controlled releases.
 
 # 30. OpenFeature Evaluation Context
 
-A feature evaluation context should contain only information necessary for targeting.
+A feature evaluation context should contain only information necessary for
+targeting.
 
 Example:
 
@@ -944,6 +1135,18 @@ Example:
 ```
 
 The provider uses that context to resolve the flag.
+
+Each value has exactly one trustworthy origin:
+
+```text
+targetingKey     ← Clerk session (user id)
+municipalityId   ← hostname-resolved tenant (§13), never the client
+role             ← Clerk organization claims (§16.1)
+environment      ← server configuration
+```
+
+Building the context from a client-supplied value would let a user retarget
+their own flag evaluation.
 
 ---
 
@@ -1578,9 +1781,12 @@ Example:
 | Pedro Garcia | Barangay Admin     | San Roque    | Active |
 | Ana Reyes    | Barangay Employee  | San Roque    | Active |
 
+The screen reads from the mirrored `users` table (§16.2), because filtering,
+sorting and pagination over Clerk's API is impractical at this scale.
+
 Actions:
 
-* Create
+* Invite
 * Update
 * Activate
 * Deactivate
@@ -1590,9 +1796,57 @@ Actions:
 
 ---
 
+## 56.1 Invitation Instead of Creation
+
+Users are not created by MICS. A municipal administrator issues a **Clerk
+organization invitation**; the invitee sets their own credentials.
+
+```text
+Municipal Admin
+       ↓
+org:user:invite
+       ↓
+Clerk organization invitation
+       ↓
+Invitee accepts, sets credentials
+       ↓
+organizationMembership.created webhook
+       ↓
+MICS users row created
+       ↓
+Municipal Admin assigns barangay
+```
+
+Two consequences follow.
+
+A newly accepted member exists with a role but **no barangay**. Until a
+barangay is assigned, a barangay-scoped role has empty scope and must resolve
+to no access rather than to all access.
+
+Role assignment happens in Clerk; barangay assignment happens in MICS. The
+management screen should present both as one operation even though two systems
+are written.
+
+---
+
+## 56.2 Deactivation
+
+Deactivation sets `users.status` in MICS and revokes the Clerk organization
+membership.
+
+MICS `status` is checked server-side on every request, so it takes effect
+immediately, ahead of session-token refresh (§16.5).
+
+---
+
 # 57. Municipality Management
 
-Super Admin can create municipalities/cities.
+Super Admin can create, edit and update municipalities/cities
+(`municipality.create`, `municipality.update` — §21.4).
+
+Creating a municipality provisions both records: the MICS `municipalities` row
+and its Clerk Organization (§16). Neither is usable alone, so the two must be
+created together and reconciled if either fails.
 
 Municipality information:
 
@@ -1623,9 +1877,6 @@ municipality_branding
 barangays
 
 users
-roles
-permissions
-role_permissions
 
 residents
 
@@ -1637,6 +1888,10 @@ feature_flags
 
 system_settings
 ```
+
+Clerk owns roles and permissions (§21), so there are no `roles`,
+`permissions`, or `role_permissions` tables. `users` mirrors the Clerk
+membership and adds the barangay scope Clerk cannot express (§16.2).
 
 Future tables:
 
@@ -2240,6 +2495,26 @@ Municipality A user → Municipality B domain ✗
 Municipality A user → Municipality B API data ✗
 ```
 
+Clerk B2B adds these cases:
+
+```text
+Active organization ≠ hostname municipality → ✗
+
+Multi-org user on a hostname they belong to     → re-scoped ✓
+Multi-org user on a hostname they do not        → ✗
+
+No active organization on a tenant hostname → ✗
+
+Organization member on a platform-scoped route  → ✗
+super_admin on a platform-scoped route          → ✓
+
+Barangay-scoped role with no barangay assigned → no access, not all access
+
+Deactivated in MICS, session token still valid → ✗
+
+Forged or stale organization claim → ✗
+```
+
 ## Feature Flag Tests
 
 Examples:
@@ -2491,13 +2766,15 @@ Each request should ideally have a correlation ID.
 * Feature flag audit logs
 * Administrative feature-flag management
 
-## Phase 5 — Organization
+## Phase 5 — Scope Hierarchy
 
+* Clerk custom roles and permissions configured on the instance
+* One Clerk Organization per municipality
+* Membership webhooks and the `users` mirror
+* Active-organization / hostname reconciliation
+* Organization invitations
 * Barangays
-* Users
-* Roles
-* Permissions
-* Organizational scope
+* Barangay scope assignment
 
 ## Phase 6 — Resident Registry
 
@@ -2595,6 +2872,13 @@ The MVP is complete when:
 * Clerk authentication works.
 * Users are mapped to application users.
 * Roles are enforced.
+* One Clerk Organization exists per municipality.
+* The active organization is reconciled against the hostname.
+* Membership webhooks keep the `users` mirror current.
+* Organization invitations provision users end to end.
+* Barangay scope is assignable and enforced.
+* `super_admin` operates across tenants without an organization.
+* MICS `status` revokes access ahead of token refresh.
 
 ### Multi-Tenancy
 
@@ -2740,9 +3024,13 @@ The mechanism that identifies the tenant from the user's URL.
 
 The visual identity associated with the tenant.
 
-### Organization
+### Scope Hierarchy
 
 Municipality → Barangay → User scope.
+
+Named "Scope Hierarchy" rather than "Organization" because Clerk uses
+*Organization* for the tenant itself (§16). One word with two meanings in the
+same system is a reliable source of bugs.
 
 ### Permission
 
@@ -2791,6 +3079,12 @@ The fundamental request lifecycle should be:
            BRANDING             CLERK SESSION
                                      │
                                      ▼
+                            ACTIVE ORGANIZATION
+                                     │
+                                     ▼
+                          MATCHES THE MUNICIPALITY?
+                                     │
+                                     ▼
                                APPLICATION USER
                                      │
                               ┌──────┴───────┐
@@ -2817,7 +3111,7 @@ The fundamental request lifecycle should be:
 
 The critical rules are:
 
-> **The hostname determines the tenant context. Authentication determines who the user is. Authorization determines what that user can do. Feature flags determine what product capabilities are available. Tenant-aware database queries enforce the actual data boundary.**
+> **The hostname determines the tenant context. Authentication determines who the user is. The active organization must agree with the hostname before any tenant data is read. Authorization determines what that user can do. Feature flags determine what product capabilities are available. Tenant-aware database queries enforce the actual data boundary.**
 
 And:
 
