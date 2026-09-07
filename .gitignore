@@ -30,3 +30,16 @@ test-results/
 .DS_Store
 *.swp
 .idea/
+
+# next.js (from create-next-app)
+/.pnp
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/versions
+*.pem
+.pnpm-debug.log*
+*.tsbuildinfo
+next-env.d.ts
