@@ -1,9 +1,7 @@
-# env
-.env
-.env.local
-.env.*.local
+# env — every variant is ignored; only the templates are tracked
+.env*
 !.env.example
-!.env.test
+!.env.test.example
 
 # node
 node_modules/
