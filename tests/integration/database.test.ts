@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { afterAll, expect, it } from "vitest";
 
-import { createClient } from "@/db/client";
+import { closeClient, createClient } from "@/db/client";
 
 const db = createClient(process.env.TEST_DATABASE_URL!);
 
@@ -20,5 +20,5 @@ it("has the extensions the schema depends on", async () => {
 });
 
 afterAll(async () => {
-  await db.$client.end();
+  await closeClient(db);
 });

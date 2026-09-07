@@ -27,3 +27,13 @@ if (!connectionString) {
 export const db = createClient(connectionString);
 export { createClient, schema };
 export type Database = ReturnType<typeof createClient>;
+
+/**
+ * Releases the driver's connections. node-postgres holds a pool that keeps the
+ * process alive; the Neon HTTP driver holds nothing and is a no-op here.
+ */
+export async function closeClient(client: Database): Promise<void> {
+  const driver = client.$client as { end?: () => Promise<void> };
+
+  await driver.end?.();
+}
