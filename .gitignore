@@ -1,0 +1,32 @@
+# env
+.env
+.env.local
+.env.*.local
+!.env.example
+!.env.test
+
+# node
+node_modules/
+npm-debug.log*
+yarn-error.log*
+.pnpm-store/
+
+# next
+.next/
+out/
+next-env.d.ts
+
+# vercel
+.vercel
+
+# build / test
+dist/
+build/
+coverage/
+playwright-report/
+test-results/
+
+# editor / os
+.DS_Store
+*.swp
+.idea/
