@@ -1,6 +1,7 @@
 import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
 import { NextResponse, type NextRequest } from "next/server";
 
+import { applyCorrelationId } from "@/lib/logging/correlation";
 import { TENANT_HEADERS, TENANT_HEADER_NAMES } from "@/lib/tenant/headers";
 import { parsePlatformHostnames, resolveHostname } from "@/lib/tenant/hostname";
 
@@ -22,18 +23,22 @@ const hostnameConfig = {
 };
 
 /**
- * Reads the hostname from the request and republishes it as trusted headers.
+ * Republishes the request's hostname and a freshly minted correlation id as
+ * trusted headers.
  *
  * `x-forwarded-host` is preferred because Vercel sets it, and it is the only
- * one of the two a proxy is allowed to rewrite. Any inbound copy of our own
- * headers is discarded first so a client cannot inject a tenant (PRD §80).
+ * one of the two a proxy is allowed to rewrite. Any inbound copy of a header
+ * we set is discarded first, so a client can neither inject a tenant (PRD §80)
+ * nor choose the id its request is logged and audited under (PRD §86).
  */
-function withTenantHeaders(request: NextRequest) {
+export function trustedRequestHeaders(request: NextRequest): Headers {
   const headers = new Headers(request.headers);
 
   for (const name of TENANT_HEADER_NAMES) {
     headers.delete(name);
   }
+
+  applyCorrelationId(headers);
 
   const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
   const resolution = resolveHostname(host, hostnameConfig);
@@ -50,7 +55,7 @@ function withTenantHeaders(request: NextRequest) {
     }
   }
 
-  return NextResponse.next({ request: { headers } });
+  return headers;
 }
 
 export default clerkMiddleware(async (auth, request) => {
@@ -61,7 +66,7 @@ export default clerkMiddleware(async (auth, request) => {
   // Tenant resolution proper — matching the hostname against the session's
   // active organization (PRD §20) — happens server-side, where the database
   // and the full Clerk session are available.
-  return withTenantHeaders(request);
+  return NextResponse.next({ request: { headers: trustedRequestHeaders(request) } });
 });
 
 export const config = {

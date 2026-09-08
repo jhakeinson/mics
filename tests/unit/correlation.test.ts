@@ -1,0 +1,71 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  CORRELATION_HEADER,
+  applyCorrelationId,
+  newCorrelationId,
+  readCorrelationId,
+} from "@/lib/logging/correlation";
+
+describe("newCorrelationId", () => {
+  it("mints a distinct id every call", () => {
+    const ids = new Set(Array.from({ length: 100 }, () => newCorrelationId()));
+
+    expect(ids.size).toBe(100);
+  });
+});
+
+describe("applyCorrelationId", () => {
+  it("sets the correlation id header", () => {
+    const headers = new Headers();
+
+    const id = applyCorrelationId(headers);
+
+    expect(headers.get(CORRELATION_HEADER)).toBe(id);
+  });
+
+  it("discards an inbound copy so a client cannot choose the id", () => {
+    const headers = new Headers({ [CORRELATION_HEADER]: "client-chosen" });
+
+    const id = applyCorrelationId(headers);
+
+    expect(id).not.toBe("client-chosen");
+    expect(headers.get(CORRELATION_HEADER)).toBe(id);
+    // A Headers object joins repeated values with ", "; the inbound value must
+    // not survive alongside ours.
+    expect(headers.get(CORRELATION_HEADER)).not.toContain("client-chosen");
+  });
+
+  it("leaves other headers alone", () => {
+    const headers = new Headers({ host: "sanroque.mics.example.com" });
+
+    applyCorrelationId(headers);
+
+    expect(headers.get("host")).toBe("sanroque.mics.example.com");
+  });
+
+  it("gives two concurrent requests two distinct ids", async () => {
+    const handle = async () => applyCorrelationId(new Headers());
+
+    const [first, second] = await Promise.all([handle(), handle()]);
+
+    expect(first).not.toBe(second);
+  });
+});
+
+describe("readCorrelationId", () => {
+  it("returns the id the middleware set", () => {
+    const headers = new Headers();
+    const id = applyCorrelationId(headers);
+
+    expect(readCorrelationId(headers)).toBe(id);
+  });
+
+  it("returns the sentinel when the header is absent or blank", () => {
+    // The middleware matcher skips static assets, and unit-level callers have
+    // no request at all, so absence is expected rather than exceptional
+    // (CODING_STANDARDS 2.1).
+    expect(readCorrelationId(new Headers())).toBe("unknown");
+    expect(readCorrelationId(new Headers({ [CORRELATION_HEADER]: "   " }))).toBe("unknown");
+  });
+});
