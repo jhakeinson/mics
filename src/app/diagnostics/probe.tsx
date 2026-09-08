@@ -3,7 +3,6 @@
 import { useState, useTransition } from "react";
 
 import { apiFetch } from "@/lib/api/fetch";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -15,15 +14,11 @@ import {
 } from "@/components/ui/card";
 import type { ApiResult } from "@/lib/api/result";
 
-type Diagnostics = {
-  status: string;
-  correlationId: string;
-  checkedAt: string;
-};
+import { ApiErrorAlert, DiagnosticsFacts, type Diagnostics } from "./contract-view";
 
 /**
  * The browser half of the demonstration: each button drives one branch of the
- * contract through `apiFetch`, so the failure paths are observable before a
+ * contract through `apiFetch`, so every failure path is observable before a
  * business endpoint exists to fail.
  */
 const PROBES = [
@@ -55,20 +50,9 @@ export function DiagnosticsProbe() {
         {result === null ? (
           <p className="text-sm text-muted-foreground">Choose a path to exercise.</p>
         ) : result.ok ? (
-          <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
-            <dt className="text-muted-foreground">Status</dt>
-            <dd className="font-medium">{result.data.status}</dd>
-            <dt className="text-muted-foreground">Correlation id</dt>
-            <dd className="font-mono text-xs">{result.data.correlationId}</dd>
-          </dl>
+          <DiagnosticsFacts diagnostics={result.data} />
         ) : (
-          <Alert variant="destructive">
-            <AlertTitle>{result.error.message}</AlertTitle>
-            <AlertDescription>
-              <span className="font-mono">{result.error.code}</span> ·{" "}
-              <span className="font-mono">{result.error.correlationId}</span>
-            </AlertDescription>
-          </Alert>
+          <ApiErrorAlert error={result.error} />
         )}
       </CardContent>
       <CardFooter className="flex flex-wrap gap-2">

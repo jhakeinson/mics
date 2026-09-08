@@ -6,8 +6,6 @@ export type AppErrorOptions = {
    * did not resolve. Never reaches the caller (CODING_STANDARDS 7.1).
    */
   detail?: string;
-  /** Overrides the code's default plain-language message. */
-  userMessage?: string;
   /** Extra structured fields for the log line (PRD §86). */
   logFields?: Record<string, unknown>;
   cause?: unknown;
@@ -17,19 +15,22 @@ export type AppErrorOptions = {
  * A failure a handler intends: the code says which contract failure it is, and
  * the mapper reports it as that code rather than as the generic one.
  *
+ * There is deliberately no per-throw user message. `ERROR_MESSAGES` owns the
+ * plain-language text for every code; a message chosen at the throw site would
+ * make the wording a property of the call rather than of the contract, and a
+ * caller's own copy could then contradict ours.
+ *
  * Anything else that reaches the mapper — a driver error, a `TypeError` — is
  * by definition unexpected and becomes `INTERNAL_ERROR`.
  */
 export class AppError extends Error {
   readonly code: ErrorCode;
-  readonly userMessage: string | undefined;
   readonly logFields: Record<string, unknown> | undefined;
 
   constructor(code: ErrorCode, options: AppErrorOptions = {}) {
     super(options.detail ?? code, { cause: options.cause });
     this.name = "AppError";
     this.code = code;
-    this.userMessage = options.userMessage;
     this.logFields = options.logFields;
   }
 }

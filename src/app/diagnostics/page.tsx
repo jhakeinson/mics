@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 
 import { serverApiFetch } from "@/lib/api/server-fetch";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import {
   Card,
   CardContent,
@@ -10,17 +9,12 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 
+import { ApiErrorAlert, DiagnosticsFacts, type Diagnostics } from "./contract-view";
 import { DiagnosticsProbe } from "./probe";
 
 export const metadata: Metadata = {
   title: "Diagnostics · MICS",
   description: "The error contract and the two fetch layers, observable.",
-};
-
-type Diagnostics = {
-  status: string;
-  correlationId: string;
-  checkedAt: string;
 };
 
 /**
@@ -51,22 +45,9 @@ export default async function DiagnosticsPage() {
         </CardHeader>
         <CardContent>
           {result.ok ? (
-            <dl className="grid grid-cols-[auto_1fr] gap-x-6 gap-y-2 text-sm">
-              <dt className="text-muted-foreground">Status</dt>
-              <dd className="font-medium">{result.data.status}</dd>
-              <dt className="text-muted-foreground">Correlation id</dt>
-              <dd className="font-mono text-xs">{result.data.correlationId}</dd>
-              <dt className="text-muted-foreground">Checked at</dt>
-              <dd className="font-mono text-xs">{result.data.checkedAt}</dd>
-            </dl>
+            <DiagnosticsFacts diagnostics={result.data} />
           ) : (
-            <Alert variant="destructive">
-              <AlertTitle>{result.error.message}</AlertTitle>
-              <AlertDescription>
-                Reference <span className="font-mono">{result.error.correlationId}</span> when
-                you contact your system administrator.
-              </AlertDescription>
-            </Alert>
+            <ApiErrorAlert error={result.error} />
           )}
         </CardContent>
       </Card>

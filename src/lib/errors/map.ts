@@ -41,6 +41,12 @@ function describeThrownValue(thrown: unknown): string {
     return truncate(thrown);
   }
 
+  // `JSON.stringify` renders an Error as `{}`, which would drop the driver
+  // detail this exists to preserve (CODING_STANDARDS 7.1).
+  if (thrown instanceof Error) {
+    return truncate(`${thrown.name}: ${thrown.message}`);
+  }
+
   try {
     return truncate(JSON.stringify(thrown) ?? String(thrown));
   } catch {
@@ -59,14 +65,13 @@ function invalidPaths(error: z.ZodError): string[] {
 function contract(
   code: ServerErrorCode,
   correlationId: string,
-  userMessage?: string,
 ): Pick<MappedError, "status" | "body"> {
   return {
     status: ERROR_STATUS[code],
     body: {
       error: {
         code,
-        message: userMessage ?? ERROR_MESSAGES[code],
+        message: ERROR_MESSAGES[code],
         correlationId,
       },
     },
@@ -88,7 +93,7 @@ export function mapErrorToContract(thrown: unknown, correlationId: string): Mapp
     const status = ERROR_STATUS[thrown.code];
 
     return {
-      ...contract(thrown.code, correlationId, thrown.userMessage),
+      ...contract(thrown.code, correlationId),
       log: {
         // A refused request is the operator's evidence, not their alarm; only
         // a fault on our side is an error (PRD §86).

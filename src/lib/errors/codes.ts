@@ -56,15 +56,21 @@ export const ERROR_STATUS: Record<ServerErrorCode, number> = {
  * exist", because a record in another tenant must not be confirmed by the
  * wording of a refusal (CODING_STANDARDS 7.2).
  */
+/**
+ * Shared by `NOT_FOUND` and `FEATURE_DISABLED` deliberately: the two must read
+ * identically, or the wording tells a caller which of the two it hit.
+ */
+const NOTHING_TO_SEE = "We couldn't find that, or you don't have access to it.";
+
 export const ERROR_MESSAGES: Record<ErrorCode, string> = {
   UNAUTHENTICATED: "Please sign in and try again.",
   FORBIDDEN: "You don't have permission to do that.",
   TENANT_NOT_RESOLVED:
     "This address isn't set up for a municipality. Please check the link you used.",
-  NOT_FOUND: "We couldn't find that, or you don't have access to it.",
+  NOT_FOUND: NOTHING_TO_SEE,
   VALIDATION_FAILED: "Some of the details you entered need correcting.",
   CONFLICT: "That change conflicts with the current data. Please reload and try again.",
-  FEATURE_DISABLED: "We couldn't find that, or you don't have access to it.",
+  FEATURE_DISABLED: NOTHING_TO_SEE,
   INTERNAL_ERROR:
     "Something went wrong on our end. Please try again. If the problem continues, contact your system administrator.",
   NETWORK_ERROR:

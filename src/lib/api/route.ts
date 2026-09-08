@@ -1,5 +1,7 @@
 import { mapErrorToContract } from "@/lib/errors/map";
+import { readParentCorrelationId } from "@/lib/logging/correlation";
 import { correlationId, requestLogger } from "@/lib/logging/server";
+import { headers as inboundHeaders } from "next/headers";
 
 import { apiFailure } from "./response";
 
@@ -21,9 +23,13 @@ export function apiRoute<Args extends unknown[]>(
     } catch (thrown) {
       const mapped = mapErrorToContract(thrown, await correlationId());
       const logger = await requestLogger();
+      // Present only when this request is a server component's self-call; it
+      // is what joins this line to the render that provoked it (PRD §86).
+      const parentCorrelationId = readParentCorrelationId(await inboundHeaders());
 
       logger[mapped.log.level](mapped.log.message, {
         ...mapped.log.fields,
+        ...(parentCorrelationId === undefined ? {} : { parentCorrelationId }),
         method: request.method,
         // The pathname only: a query string can carry a search term, which is
         // resident data (PRD §73).

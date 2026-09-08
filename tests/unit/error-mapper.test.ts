@@ -20,12 +20,26 @@ describe("mapErrorToContract", () => {
     expect(mapped.body.error.message).toBe(ERROR_MESSAGES.FORBIDDEN);
   });
 
-  it("prefers an explicit user message over the code's default", () => {
+  it("takes the message from the code, not from the throw site", () => {
+    const mapped = map(new AppError("CONFLICT", { detail: "row version 4 lost to 5" }));
+
+    expect(mapped.body.error.message).toBe(ERROR_MESSAGES.CONFLICT);
+    expect(JSON.stringify(mapped.body)).not.toContain("row version");
+  });
+
+  it("does not tell a caller apart a missing record from a disabled feature", () => {
+    // PRD §33: the wording must not disclose which of the two it hit.
+    expect(map(new AppError("FEATURE_DISABLED")).body.error.message).toBe(
+      map(new AppError("NOT_FOUND")).body.error.message,
+    );
+  });
+
+  it("keeps an Error cause legible in the log rather than rendering it as {}", () => {
     const mapped = map(
-      new AppError("CONFLICT", { userMessage: "This resident was updated by someone else." }),
+      new AppError("CONFLICT", { cause: new Error("deadlock detected") }),
     );
 
-    expect(mapped.body.error.message).toBe("This resident was updated by someone else.");
+    expect(mapped.log.fields.cause).toBe("Error: deadlock detected");
   });
 
   it("carries the correlation id the request arrived with", () => {

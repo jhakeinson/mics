@@ -5,9 +5,12 @@ import { CORRELATION_HEADER } from "@/lib/logging/correlation";
 
 const CORRELATION_ID = "11111111-2222-4333-8444-555555555555";
 
+const PARENT_ID = "99999999-8888-4777-8666-555555555555";
+
 const inbound = vi.hoisted(() => ({
   headers: new Headers({
     "x-mics-correlation-id": "11111111-2222-4333-8444-555555555555",
+    "x-mics-parent-correlation-id": "99999999-8888-4777-8666-555555555555",
   }),
 }));
 
@@ -61,6 +64,8 @@ describe("GET /api/diagnostics", () => {
     expect(line.errorMessage).toBe('relation "residents" does not exist');
     expect(line.stack).toContain("route.ts");
     expect(line.path).toBe("/api/diagnostics");
+    // The render that provoked the read, so the hop reads as one story (§86).
+    expect(line.parentCorrelationId).toBe(PARENT_ID);
   });
 
   it("reports an intended failure under its own code", async () => {

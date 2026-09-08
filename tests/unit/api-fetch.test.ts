@@ -113,12 +113,24 @@ describe("apiFetch", () => {
     });
   });
 
-  it("treats an empty success response as no data", async () => {
+  it("treats a status defined to carry no body as no data", async () => {
     stubFetch(new Response(null, { status: 204 }));
 
     const result = await apiFetch<undefined>("/api/residents/1", { method: "DELETE" });
 
     expect(result).toEqual({ ok: true, data: undefined });
+  });
+
+  it("refuses to pass off an empty 200 as data the caller can use", async () => {
+    // A stream that died after the headers. Reporting success here would hand
+    // a component `data` typed T and holding undefined.
+    stubFetch(new Response("", { status: 200 }));
+
+    const result = await apiFetch<{ status: string }>("/api/diagnostics");
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.code).toBe("INTERNAL_ERROR");
   });
 
   it("asks for JSON and keeps the caller's own headers", async () => {

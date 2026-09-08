@@ -15,14 +15,41 @@ export type ApiResult<T> =
   | { ok: true; data: T }
   | { ok: false; error: ApiErrorPayload };
 
-export function apiFailureResult<T>(
+/**
+ * What a response turned out to be. `malformed` is kept apart from the other
+ * two because it is the one outcome no handler has logged: the body was not
+ * the contract at all, so there is no server-side record of it yet (PRD §86).
+ */
+export type ResponseOutcome<T> =
+  | { kind: "success"; data: T }
+  | { kind: "failure"; error: ApiErrorPayload }
+  | { kind: "malformed"; status: number; correlationId: string };
+
+export function apiFailure(
   code: ErrorCode,
   correlationId: string = UNKNOWN_CORRELATION_ID,
-): ApiResult<T> {
+): { ok: false; error: ApiErrorPayload } {
   return {
     ok: false,
     error: { code, message: ERROR_MESSAGES[code], correlationId },
   };
+}
+
+export function toApiResult<T>(outcome: ResponseOutcome<T>): ApiResult<T> {
+  if (outcome.kind === "success") {
+    return { ok: true, data: outcome.data };
+  }
+
+  if (outcome.kind === "failure") {
+    return { ok: false, error: outcome.error };
+  }
+
+  return apiFailure(GENERIC_ERROR_CODE, outcome.correlationId);
+}
+
+/** A status whose response is defined to have no body at all. */
+function isBodyless(status: number): boolean {
+  return status === 204 || status === 205 || status === 304;
 }
 
 async function readJson(response: Response): Promise<unknown> {
@@ -40,29 +67,29 @@ async function readJson(response: Response): Promise<unknown> {
 }
 
 /**
- * Reads a response into the result union.
+ * Reads a response into an outcome.
  *
- * A body that is not the contract — an HTML proxy error, a truncated stream —
- * becomes the generic failure carrying the id from the response header, which
- * is the only one available when the body is not ours to read.
+ * A 2xx that is not `{ data }` — an HTML proxy page, a stream that died
+ * mid-body — is `malformed` rather than an empty success: handing a caller
+ * `data` that is really `undefined` is the type lie that reaches a user as a
+ * blank screen. Only a status defined to carry no body is a bodyless success,
+ * and a caller of one of those writes `apiFetch<undefined>`.
  */
-export async function readApiResponse<T>(response: Response): Promise<ApiResult<T>> {
-  const headerCorrelationId =
-    response.headers.get(CORRELATION_HEADER) ?? UNKNOWN_CORRELATION_ID;
+export async function readApiResponse<T>(response: Response): Promise<ResponseOutcome<T>> {
+  const correlationId = response.headers.get(CORRELATION_HEADER) ?? UNKNOWN_CORRELATION_ID;
   const body = await readJson(response);
 
   if (!response.ok) {
-    return { ok: false, error: parseApiErrorBody(body, headerCorrelationId) };
+    return { kind: "failure", error: parseApiErrorBody(body, correlationId) };
   }
 
-  // 204 and friends: a successful mutation with nothing to report.
-  if (body === undefined) {
-    return { ok: true, data: undefined as T };
+  if (isBodyless(response.status)) {
+    return { kind: "success", data: undefined as T };
   }
 
   if (typeof body === "object" && body !== null && "data" in body) {
-    return { ok: true, data: (body as { data: T }).data };
+    return { kind: "success", data: (body as { data: T }).data };
   }
 
-  return apiFailureResult(GENERIC_ERROR_CODE, headerCorrelationId);
+  return { kind: "malformed", status: response.status, correlationId };
 }
