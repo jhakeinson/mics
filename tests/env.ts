@@ -2,8 +2,9 @@ import { config } from "dotenv";
 
 /**
  * Later files win. .env.test is gitignored and holds the test credentials;
- * copy it from .env.test.example. .env.test.local stays supported so CI can
- * override the database with an ephemeral Neon branch.
+ * copy it from .env.test.example. .env.test.local stays supported so one run
+ * can be pointed at a different database without editing .env.test; CI has
+ * neither file and supplies the environment directly.
  *
  * Loaded from both `setupFiles` and `globalSetup`: Vitest runs them in
  * separate contexts, so neither inherits the other's environment.
