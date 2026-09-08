@@ -33,9 +33,14 @@ pnpm dev
 pnpm build
 pnpm lint
 pnpm typecheck          # runs `next typegen` first; route types are generated
-pnpm test:run           # both projects; needs the test database up
+pnpm test:run           # both Vitest projects; needs the test database up
 pnpm test:unit          # tests/unit; no database, no environment
 pnpm test:integration   # tests/integration; needs the test database up
+
+pnpm test:e2e           # tests/e2e in Playwright; starts the app itself
+pnpm test:e2e:headed    # the same run, in a visible browser
+pnpm test:e2e:ui        # Playwright's watch UI
+pnpm test:e2e:report    # open the last run's HTML report
 
 pnpm db:test:up         # local Postgres on 5434
 pnpm db:test:down       # stop and wipe
@@ -50,6 +55,14 @@ An empty database reaches a working local state with `pnpm db:migrate && pnpm
 db:seed`. The test database gets there on its own: `tests/global-setup.ts`
 applies the same migrations before the suite runs.
 
+`pnpm test:run` does not include the browser suite, and neither does the
+pull-request gate. Playwright needs its engine once per machine — `pnpm exec
+playwright install chromium` — and then starts the application itself:
+`next dev` locally, the production build when `CI` is set. The base URL comes
+from `PLATFORM_HOSTNAMES`, through the fixture in
+`tests/e2e/fixtures/tenant.ts`, because a journey is only meaningful on a
+hostname.
+
 ## Continuous integration
 
 `.github/workflows/ci.yml` gates every pull request and every push to `main`:
@@ -57,6 +70,13 @@ one job for lint, typecheck and the unit project, one for the integration
 project against a Postgres service container it brings up itself. It needs no
 secrets, so a fork's pull request is gated the same way — which also means
 nothing in either job may depend on Clerk credentials or on Neon.
+
+`.github/workflows/e2e.yml` runs the browser suite nightly, on pushes to
+`main` and on demand — never on a pull request, so pull-request feedback stays
+fast. It builds first and browses the production output, and a failure uploads
+its report and traces as an artifact. It reads no secret either: the pages it
+exercises are public and query nothing, and its Clerk keys are placeholders
+that decode to an unresolvable host.
 
 ## Environment
 

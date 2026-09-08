@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
-import { parse } from "yaml";
+
+import { expectNoSwallowedFailures, loadWorkflow } from "../helpers/workflow";
 
 /**
  * The pull-request gate is configuration, so nothing else in the suite notices
@@ -10,38 +11,8 @@ import { parse } from "yaml";
  * talks to a throwaway Postgres it brought up itself (CODING_STANDARDS 8.3),
  * and it needs no secrets — so a fork's pull request is gated too.
  */
-const WORKFLOW_PATH = ".github/workflows/ci.yml";
-
-type Step = {
-  name?: string;
-  uses?: string;
-  run?: string;
-  if?: unknown;
-  "continue-on-error"?: unknown;
-  with?: Record<string, unknown>;
-};
-type Job = {
-  "runs-on"?: string;
-  "continue-on-error"?: unknown;
-  services?: Record<string, { image?: string; env?: Record<string, string> }>;
-  env?: Record<string, string>;
-  steps?: Step[];
-};
-
-const source = readFileSync(WORKFLOW_PATH, "utf8");
-const workflow = parse(source) as {
-  on?: { pull_request?: unknown; push?: { branches?: string[] } };
-  jobs?: Record<string, Job>;
-};
-
-const jobs = workflow.jobs ?? {};
-const allJobs = Object.values(jobs);
-const allSteps = allJobs.flatMap((job) => job.steps ?? []);
-const runCommands = allSteps.map((step) => step.run ?? "").filter(Boolean);
-/** Jobs that actually run the toolchain, so an aggregation job is exempt. */
-const pnpmJobs = allJobs.filter((job) =>
-  (job.steps ?? []).some((step) => /\bpnpm\b/.test(step.run ?? "")),
-);
+const loaded = loadWorkflow(".github/workflows/ci.yml");
+const { source, workflow, jobs, runCommands, pnpmJobs } = loaded;
 
 /** The version every `pnpm` invocation in CI must resolve to. */
 const packageManager = (
@@ -71,14 +42,7 @@ describe("checks", () => {
   });
 
   it("never lets a job swallow a failing step", () => {
-    // The three cheap ways to leave a check nominally present but toothless.
-    expect(
-      [...allJobs, ...allSteps].filter((entry) => entry["continue-on-error"]),
-    ).toEqual([]);
-    expect(allSteps.filter((step) => step.run && step.if !== undefined)).toEqual([]);
-    for (const command of runCommands) {
-      expect(command).not.toMatch(/\|\||\btrue\s*$|;\s*exit\s+0/);
-    }
+    expectNoSwallowedFailures(loaded);
   });
 });
 
@@ -122,7 +86,7 @@ describe("dependency installation", () => {
 });
 
 describe("integration job", () => {
-  const integration = Object.values(jobs).find((job) =>
+  const integration = jobs.find((job) =>
     (job.steps ?? []).some((step) => /\bpnpm\s+test:integration\b/.test(step.run ?? "")),
   );
 

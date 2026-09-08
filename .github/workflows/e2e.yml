@@ -1,0 +1,102 @@
+# The browser suite. Deliberately not a pull-request gate: a build plus a
+# browser download costs several minutes, and `.github/workflows/ci.yml` is
+# what a pull request waits on. This runs nightly and on every push to the
+# default branch, so a regression is caught within a day and always before a
+# release, without slowing anyone's feedback down.
+#
+# Like the pull-request gate, it reads no secret. The two pages it exercises
+# are public (see PUBLIC_ROUTE_PATTERNS in src/middleware.ts) and query no
+# database, so the environment below only has to satisfy the shapes the
+# application boots with — a placeholder Clerk publishable key is enough to
+# render `ClerkProvider`, and no credential is exchanged with Clerk.
+name: E2E
+
+on:
+  schedule:
+    # 18:00 UTC — 02:00 the next day in Asia/Manila, so a nightly failure is
+    # waiting at the start of the working day rather than during it.
+    - cron: "0 18 * * *"
+  push:
+    branches: [main]
+  # A change to this workflow, or to the harness, is worth running on demand.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  e2e:
+    name: Playwright
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      CI: "true"
+
+      # Not credentials. Both keys decode to the host `clerk.mics.invalid` —
+      # `.invalid` is reserved by RFC 2606 and can never resolve — so they
+      # satisfy Clerk's key format, let `ClerkProvider` render, and reach
+      # nothing.
+      #
+      # `pk_live_`, not `pk_test_`, and this is not cosmetic: a test-mode key
+      # puts Clerk in development mode, where ClerkJS navigates the browser to
+      # the Frontend API host to mint a dev-browser token. Against an
+      # unresolvable host that navigation fails and every `page.goto` dies with
+      # ERR_NAME_NOT_RESOLVED. In production mode the script merely fails to
+      # load, which the two public pages under test do not need.
+      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: pk_live_Y2xlcmsubWljcy5pbnZhbGlkJA==
+      CLERK_SECRET_KEY: sk_live_not-a-real-key
+      NEXT_PUBLIC_CLERK_SIGN_IN_URL: /sign-in
+      NEXT_PUBLIC_CLERK_SIGN_UP_URL: /sign-up
+      NEXT_PUBLIC_CLERK_SIGN_IN_FALLBACK_REDIRECT_URL: /dashboard
+
+      # The hostname is the tenant (CODING_STANDARDS 1.1), and the harness
+      # derives its base URL from the first of these (PRD §8.1).
+      NEXT_PUBLIC_ROOT_DOMAIN: localhost:3000
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+      PLATFORM_HOSTNAMES: localhost:3000
+
+      LOG_LEVEL: warn
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # Only the engine the suite declares, and its system libraries, which a
+      # runner does not have.
+      - name: Install Playwright browsers
+        run: pnpm exec playwright install --with-deps chromium
+
+      # Built here rather than by the harness: the suite runs against the
+      # production output, which is what token emission during server
+      # rendering (§64.1) has to hold for. `playwright.config.ts` then serves
+      # this build instead of starting `next dev`.
+      - run: pnpm build
+
+      - run: pnpm test:e2e
+
+      # The run is unattended, so the failure has to carry its own evidence:
+      # the HTML report, and the trace, screenshot and video the config keeps
+      # for a failed test.
+      - name: Upload report and traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-${{ github.run_id }}
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 14
+          if-no-files-found: warn

@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { describe, expect, it } from "vitest";
 
 import { CORRELATION_HEADER } from "@/lib/logging/correlation";
-import { trustedRequestHeaders } from "@/middleware";
+import { isPublicRoute, PUBLIC_ROUTE_PATTERNS, trustedRequestHeaders } from "@/middleware";
 import { TENANT_HEADERS } from "@/lib/tenant/headers";
 
 const request = (headers: Record<string, string>) =>
@@ -51,5 +51,41 @@ describe("trustedRequestHeaders", () => {
       );
 
     expect(idOf()).not.toBe(idOf());
+  });
+});
+
+describe("the public route list", () => {
+  it("is exactly this list", () => {
+    // Pinned as a list, not sampled: a later phase publishing a route has to
+    // change this test to do it, which is the point (CODING_STANDARDS 1.6 —
+    // the middleware is where "no session needed" is decided).
+    expect([...PUBLIC_ROUTE_PATTERNS]).toEqual([
+      "/",
+      "/design-tokens",
+      "/sign-in(.*)",
+      "/sign-up(.*)",
+      "/api/webhooks(.*)",
+    ]);
+  });
+
+  const at = (pathname: string) =>
+    new NextRequest(`https://sanroque.mics.example.com${pathname}`);
+
+  it.each(["/", "/design-tokens", "/sign-in", "/sign-in/factor-one", "/api/webhooks/clerk"])(
+    "leaves %s reachable without a session",
+    (pathname) => {
+      expect(isPublicRoute(at(pathname))).toBe(true);
+    },
+  );
+
+  it.each([
+    // The two exact entries must not become prefixes: everything under them
+    // is as protected as it was before they were published.
+    "/design-tokens/tenant",
+    "/dashboard",
+    "/residents/123",
+    "/api/diagnostics",
+  ])("still requires a session for %s", (pathname) => {
+    expect(isPublicRoute(at(pathname))).toBe(false);
   });
 });
