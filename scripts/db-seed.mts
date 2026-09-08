@@ -5,20 +5,15 @@
  * Runs over DATABASE_URL_UNPOOLED with `node-postgres`, because the seed grows
  * into multi-statement transactions as later phases add their rows and neither
  * the pooler nor the `neon-http` driver can carry one (CODING_STANDARDS 4.3,
- * 4.4).
+ * 4.4). There is deliberately no fallback to the pooled URL.
  */
 import { closeClient, createClient } from "@/db/client";
 import { seed } from "@/db/seed";
+import { serverEnv } from "@/lib/env";
 
-const connectionString =
-  process.env.DATABASE_URL_UNPOOLED ?? process.env.DATABASE_URL;
-
-if (!connectionString) {
-  console.error("DATABASE_URL_UNPOOLED is not set.");
-  process.exit(1);
-}
-
-const db = createClient(connectionString, { driver: "node-postgres" });
+const db = createClient(serverEnv().DATABASE_URL_UNPOOLED, {
+  driver: "node-postgres",
+});
 
 try {
   const result = await seed(db);

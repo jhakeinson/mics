@@ -17,7 +17,12 @@ export const systemSettings = pgTable("system_settings", {
   value: jsonb("value").notNull(),
   description: text("description"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  // `$onUpdate` rather than a trigger: every write goes through Drizzle, and a
+  // stale `updated_at` on a setting an administrator has edited is misleading.
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .notNull()
+    .defaultNow()
+    .$onUpdate(() => new Date()),
 });
 
 export type SystemSetting = typeof systemSettings.$inferSelect;

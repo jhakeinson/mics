@@ -10,7 +10,13 @@ const serverSchema = z.object({
   DATABASE_URL_UNPOOLED: z.string().url(),
 
   CLERK_SECRET_KEY: z.string().min(1),
-  CLERK_WEBHOOK_SIGNING_SECRET: z.string().min(1).optional(),
+  // `.env.example` ships this blank, and a blank value means the same thing as
+  // an unset one: webhooks are not configured yet (PRD §16.3). Without the
+  // transform, `min(1)` rejects the blank and nothing can read the env at all.
+  CLERK_WEBHOOK_SIGNING_SECRET: z
+    .string()
+    .optional()
+    .transform((value) => value || undefined),
 
   // Hostnames that are the platform itself rather than a tenant (PRD §8.1).
   PLATFORM_HOSTNAMES: z

@@ -31,6 +31,10 @@ describe("uuidV7", () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
+  it("clamps a pre-epoch date rather than throwing", () => {
+    expect(uuidV7(new Date("1969-01-01T00:00:00.000Z"))).toMatch(UUID_PATTERN);
+  });
+
   it("does not repeat across calls", () => {
     const ids = new Set(Array.from({ length: 1000 }, () => uuidV7()));
 

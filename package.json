@@ -17,8 +17,6 @@
     "db:push": "dotenv -e .env -- drizzle-kit push",
     "db:studio": "dotenv -e .env -- drizzle-kit studio",
     "db:test:push": "dotenv -e .env.test -e .env -- drizzle-kit push",
-    "db:test:migrate": "dotenv -e .env.test -e .env -- drizzle-kit migrate",
-    "db:test:seed": "dotenv -e .env.test -e .env -- tsx scripts/db-seed.mts",
     "db:test:up": "docker compose up -d --wait",
     "db:test:down": "docker compose down -v",
     "db:extensions": "dotenv -e .env -- node scripts/db-extensions.mjs",
