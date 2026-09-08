@@ -23,6 +23,8 @@ export type DesignTokenPair = {
 
 export const DESIGN_TOKEN_PAIRS: readonly DesignTokenPair[] = [
   { surface: "background", foreground: "foreground" },
+  { surface: "card", foreground: "card-foreground" },
+  { surface: "popover", foreground: "popover-foreground" },
   { surface: "primary", foreground: "primary-foreground" },
   { surface: "secondary", foreground: "secondary-foreground" },
   { surface: "accent", foreground: "accent-foreground" },
@@ -36,7 +38,13 @@ export const DESIGN_TOKEN_PAIRS: readonly DesignTokenPair[] = [
  */
 export const DESIGN_TOKEN_LINES: readonly string[] = ["border", "input", "ring"] as const;
 
-/** Every token name in the contract, surfaces and foregrounds alike. */
+/**
+ * Every token name in the contract, surfaces and foregrounds alike.
+ *
+ * `--sidebar-*` and `--chart-*` are declared in the stylesheet but are
+ * deliberately absent: they belong to components MICS has not built yet, and a
+ * name in this list is a promise the branding emitter has to keep.
+ */
 export const DESIGN_TOKEN_NAMES: readonly string[] = [
   ...DESIGN_TOKEN_PAIRS.flatMap(({ surface, foreground }) => [surface, foreground]),
   ...DESIGN_TOKEN_LINES,
