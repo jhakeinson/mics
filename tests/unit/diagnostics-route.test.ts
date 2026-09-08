@@ -1,0 +1,107 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { ERROR_MESSAGES } from "@/lib/errors/codes";
+import { CORRELATION_HEADER } from "@/lib/logging/correlation";
+
+const CORRELATION_ID = "11111111-2222-4333-8444-555555555555";
+
+const PARENT_ID = "99999999-8888-4777-8666-555555555555";
+
+const inbound = vi.hoisted(() => ({
+  headers: new Headers({
+    "x-mics-correlation-id": "11111111-2222-4333-8444-555555555555",
+    "x-mics-parent-correlation-id": "99999999-8888-4777-8666-555555555555",
+  }),
+}));
+
+vi.mock("next/headers", () => ({
+  headers: () => Promise.resolve(inbound.headers),
+}));
+
+// serverEnv() validates the whole deployment configuration; the unit project
+// deliberately loads no environment, so this stands in for the one variable
+// the logging path behind these tests reads.
+vi.mock("@/lib/env", () => ({
+  serverEnv: () => ({ LOG_LEVEL: "debug" }),
+}));
+
+const { GET } = await import("@/app/api/diagnostics/route");
+
+function get(query = ""): Promise<Response> {
+  return GET(new Request(`http://san-mateo.localhost:3000/api/diagnostics${query}`));
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("GET /api/diagnostics", () => {
+  it("returns the success payload with the request's correlation id", async () => {
+    const response = await get();
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get(CORRELATION_HEADER)).toBe(CORRELATION_ID);
+
+    const body = (await response.json()) as { data: { status: string; correlationId: string } };
+    expect(body.data.status).toBe("ok");
+    expect(body.data.correlationId).toBe(CORRELATION_ID);
+  });
+
+  it("reports a deliberate unexpected failure as the generic contract failure", async () => {
+    const logged = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const response = await get("?fail=unexpected");
+
+    expect(response.status).toBe(500);
+
+    const body = (await response.json()) as { error: Record<string, string> };
+    expect(body).toEqual({
+      error: {
+        code: "INTERNAL_ERROR",
+        message: ERROR_MESSAGES.INTERNAL_ERROR,
+        correlationId: CORRELATION_ID,
+      },
+    });
+    expect(JSON.stringify(body)).not.toContain("residents");
+
+    // The detail the caller was not given is in the log, under the same id.
+    const line = JSON.parse(String(logged.mock.calls.at(-1)?.[0])) as Record<string, unknown>;
+    expect(line.correlationId).toBe(CORRELATION_ID);
+    expect(line.level).toBe("error");
+    expect(line.errorMessage).toBe('relation "residents" does not exist');
+    expect(line.stack).toContain("route.ts");
+    expect(line.path).toBe("/api/diagnostics");
+    // The render that provoked the read, so the hop reads as one story (§86).
+    expect(line.parentCorrelationId).toBe(PARENT_ID);
+  });
+
+  it("reports an intended failure under its own code", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const response = await get("?fail=not-found");
+
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({
+      error: {
+        code: "NOT_FOUND",
+        message: ERROR_MESSAGES.NOT_FOUND,
+        correlationId: CORRELATION_ID,
+      },
+    });
+  });
+
+  it("reports an unsupported failure mode as a validation failure", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const response = await get("?fail=nonsense");
+
+    expect(response.status).toBe(422);
+    expect(await response.json()).toEqual({
+      error: {
+        code: "VALIDATION_FAILED",
+        message: ERROR_MESSAGES.VALIDATION_FAILED,
+        correlationId: CORRELATION_ID,
+      },
+    });
+  });
+});

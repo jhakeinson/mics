@@ -1,0 +1,121 @@
+# The pull-request gate. A change merges only after lint, typecheck, the unit
+# suite and the integration suite have all run. `next build` is deliberately
+# not here: it is the deploy target's job and it needs Clerk keys, which would
+# cost this workflow its no-secrets property.
+#
+# The integration suite is the point. It asserts tenant isolation and
+# transactional behaviour against real Postgres, so it is exactly what would be
+# dropped if CI only ran what is cheap. It gets its own throwaway service
+# container here — never a shared or remote database (CODING_STANDARDS 8.3).
+#
+# Nothing here reads a secret, so a pull request from a fork is gated the same
+# way as one from a branch.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # Superseded pull-request runs are noise; a push to main is history.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  static:
+    name: Lint, typecheck, unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      # No `version` input: the action reads `packageManager` from
+      # package.json, which is the one place the pnpm version is pinned.
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm lint
+
+      # The project's script, which runs `next typegen` before `tsc` so the
+      # generated route types exist.
+      - run: pnpm typecheck
+
+      # The unit project needs no environment and no database.
+      - run: pnpm test:unit
+
+  integration:
+    name: Integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: mics
+          POSTGRES_PASSWORD: mics
+          POSTGRES_DB: mics_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mics -d mics_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      # Not secrets. The container lives and dies with this job and is
+      # reachable only from it.
+      DATABASE_URL: postgresql://mics:mics@localhost:5432/mics_test
+      DATABASE_URL_UNPOOLED: postgresql://mics:mics@localhost:5432/mics_test
+      TEST_DATABASE_URL: postgresql://mics:mics@localhost:5432/mics_test
+
+      # The rest of `.env.test.example` minus its Clerk keys. Without these the
+      # run silently diverges from a local one: flag rows are keyed by
+      # environment (PRD §28) and a live cache TTL makes flag tests flaky
+      # (PRD §34).
+      FEATURE_FLAG_ENVIRONMENT: test
+      FEATURE_FLAG_CACHE_TTL_MS: "0"
+      FEATURE_FLAG_FAILSAFE_DEFAULT: "false"
+      NEXT_PUBLIC_ROOT_DOMAIN: localhost:3000
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+      PLATFORM_HOSTNAMES: localhost:3000
+      RESIDENT_MINOR_MAX_AGE: "17"
+      RESIDENT_SENIOR_MIN_AGE: "60"
+      LOG_LEVEL: warn
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      # docker-compose gets these from docker/postgres/init; a bare service
+      # container has no init directory, so install them here. Passed
+      # explicitly so this cannot reach for a DATABASE_URL that is not the
+      # database the suite uses.
+      - name: Install Postgres extensions
+        run: pnpm db:extensions "$TEST_DATABASE_URL"
+
+      # The schema arrives the way it arrives in Neon — by applying the
+      # committed migrations, not by pushing the schema.
+      - name: Apply migrations
+        run: pnpm db:test:migrate
+
+      - run: pnpm test:integration
