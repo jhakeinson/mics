@@ -15,6 +15,15 @@
 export const CORRELATION_HEADER = "x-mics-correlation-id";
 
 /**
+ * The id of the request that made a server-side self-call to our own API
+ * (ADR 0001's amendment). The middleware mints a fresh id for the self-call,
+ * as it must — it cannot tell our own hop from a client choosing its id
+ * (CODING_STANDARDS 2.2) — so the parent's id travels under its own name and
+ * is logged as a field, never adopted as the request's id.
+ */
+export const PARENT_CORRELATION_HEADER = "x-mics-parent-correlation-id";
+
+/**
  * Stands in for the id when there is no request behind the call — a static
  * asset the matcher skips, a background job, a unit test. Returned rather than
  * thrown because absence is expected input, not a fault (CODING_STANDARDS 2.1).
@@ -55,7 +64,23 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
  * the matcher (CODING_STANDARDS 2.2).
  */
 export function readCorrelationId(headers: Headers): string {
-  const inbound = headers.get(CORRELATION_HEADER)?.trim().toLowerCase();
+  return readId(headers, CORRELATION_HEADER) ?? UNKNOWN_CORRELATION_ID;
+}
 
-  return inbound && UUID_PATTERN.test(inbound) ? inbound : UNKNOWN_CORRELATION_ID;
+/**
+ * The calling request's id, when this request is a self-call. Absent for a
+ * request that came from a browser.
+ *
+ * Shape-checked for the same reason as the id above: this one is only ever a
+ * log field, but a client can send it, and an unchecked value would put
+ * whatever it likes in the log (PRD §86).
+ */
+export function readParentCorrelationId(headers: Headers): string | undefined {
+  return readId(headers, PARENT_CORRELATION_HEADER);
+}
+
+function readId(headers: Headers, name: string): string | undefined {
+  const inbound = headers.get(name)?.trim().toLowerCase();
+
+  return inbound && UUID_PATTERN.test(inbound) ? inbound : undefined;
 }
