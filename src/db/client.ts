@@ -1,6 +1,7 @@
 import { neon } from "@neondatabase/serverless";
 import { drizzle as drizzleNeon } from "drizzle-orm/neon-http";
 import { drizzle as drizzleNodePostgres } from "drizzle-orm/node-postgres";
+import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { Pool } from "pg";
 
 import * as schema from "./schema";
@@ -16,11 +17,36 @@ export type ClientOptions = {
   driver?: DriverKind;
 };
 
+type NodePostgresDatabase = ReturnType<typeof drizzleNodePostgres<typeof schema, Pool>>;
+type NeonHttpDatabase = ReturnType<typeof drizzleNeon<typeof schema>>;
+
+export type Database = NodePostgresDatabase | NeonHttpDatabase;
+
+/**
+ * The driver-agnostic view of the schema. Code that only reads and writes rows
+ * takes this, so it works under either driver without being generic over one.
+ */
+export type SchemaDatabase = PgDatabase<PgQueryResultHKT, typeof schema>;
+
 /** Neon's HTTP endpoint is only available on neon.tech hosts. */
 function defaultDriver(connectionString: string): DriverKind {
   return connectionString.includes("neon.tech") ? "neon-http" : "node-postgres";
 }
 
+/**
+ * Overloaded so an explicit driver narrows the return type. Without it every
+ * caller sees the union of both drivers, and the query builders the two expose
+ * have incompatible result types, so nothing type-checks.
+ */
+function createClient(
+  connectionString: string,
+  options: ClientOptions & { driver: "node-postgres" },
+): NodePostgresDatabase;
+function createClient(
+  connectionString: string,
+  options: ClientOptions & { driver: "neon-http" },
+): NeonHttpDatabase;
+function createClient(connectionString: string, options?: ClientOptions): Database;
 function createClient(connectionString: string, options: ClientOptions = {}) {
   const driver = options.driver ?? defaultDriver(connectionString);
 
@@ -39,7 +65,6 @@ if (!connectionString) {
 
 export const db = createClient(connectionString);
 export { createClient, schema };
-export type Database = ReturnType<typeof createClient>;
 
 /**
  * Releases the driver's connections. node-postgres holds a pool that keeps the

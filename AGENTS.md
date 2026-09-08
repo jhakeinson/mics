@@ -38,9 +38,14 @@ pnpm test:run           # needs the test database up
 pnpm db:test:up         # local Postgres on 5434
 pnpm db:test:down       # stop and wipe
 pnpm db:generate        # drizzle-kit generate
-pnpm db:migrate
+pnpm db:migrate         # applies src/db/migrations over DATABASE_URL_UNPOOLED
+pnpm db:seed            # idempotent; re-run it freely
 pnpm db:extensions      # pg_trgm + unaccent on a fresh Neon branch
 ```
+
+An empty database reaches a working local state with `pnpm db:migrate && pnpm
+db:seed`. The test database gets there on its own: `tests/global-setup.ts`
+applies the same migrations before the suite runs.
 
 ## Environment
 
