@@ -11,6 +11,13 @@ vi.mock("next/headers", () => ({
   headers: () => Promise.resolve(inbound.headers),
 }));
 
+// serverEnv() validates the whole deployment configuration; the unit project
+// deliberately loads no environment, so this stands in for the one variable
+// the logging path behind these tests reads.
+vi.mock("@/lib/env", () => ({
+  serverEnv: () => ({ LOG_LEVEL: "debug" }),
+}));
+
 const { resolveSelfOrigin, serverApiFetch } = await import("@/lib/api/server-fetch");
 
 function setInboundHeaders(entries: Record<string, string>) {

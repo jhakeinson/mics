@@ -18,6 +18,13 @@ vi.mock("next/headers", () => ({
   headers: () => Promise.resolve(inbound.headers),
 }));
 
+// serverEnv() validates the whole deployment configuration; the unit project
+// deliberately loads no environment, so this stands in for the one variable
+// the logging path behind these tests reads.
+vi.mock("@/lib/env", () => ({
+  serverEnv: () => ({ LOG_LEVEL: "debug" }),
+}));
+
 const { GET } = await import("@/app/api/diagnostics/route");
 
 function get(query = ""): Promise<Response> {
