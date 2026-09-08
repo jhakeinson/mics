@@ -11,11 +11,29 @@ import { parsePlatformHostnames, resolveHostname } from "@/lib/tenant/hostname";
  * The webhook route is public because Clerk calls it unauthenticated; it
  * verifies the Svix signature instead.
  */
-const isPublicRoute = createRouteMatcher([
+export const PUBLIC_ROUTE_PATTERNS = [
+  // The landing page and the design token showcase (§17.2) render no tenant
+  // data and nothing derived from a session, and the nightly Playwright smoke
+  // test reads them without credentials — which is what keeps that workflow
+  // free of secrets. Both are exact patterns on purpose: `/design-tokens(.*)`
+  // would publish any child route added later, and `/` must not become a
+  // prefix match for the whole application.
+  "/",
+  "/design-tokens",
   "/sign-in(.*)",
   "/sign-up(.*)",
   "/api/webhooks(.*)",
-]);
+] as const;
+
+/**
+ * Whether a request may proceed without a session — the matcher the middleware
+ * itself consults, exported so a test exercises that one rather than a copy of
+ * it built from the same patterns.
+ *
+ * Spread because `createRouteMatcher` takes a mutable array; the patterns stay
+ * readonly so a test can pin the list.
+ */
+export const isPublicRoute = createRouteMatcher([...PUBLIC_ROUTE_PATTERNS]);
 
 const hostnameConfig = {
   platformHostnames: parsePlatformHostnames(process.env.PLATFORM_HOSTNAMES),

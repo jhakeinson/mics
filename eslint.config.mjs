@@ -13,6 +13,13 @@ const eslintConfig = defineConfig([
     "build/**",
     "next-env.d.ts",
   ]),
+  {
+    // A Playwright fixture takes a `use` callback and calls it. The React
+    // rule sees a bare `use(...)` and reads it as the React hook of the same
+    // name, which cannot exist in a Node test file.
+    files: ["tests/e2e/**/*.ts", "playwright.config.ts"],
+    rules: { "react-hooks/rules-of-hooks": "off" },
+  },
 ]);
 
 export default eslintConfig;
