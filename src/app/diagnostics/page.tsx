@@ -1,13 +1,17 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 
-import { serverApiFetch } from "@/lib/api/server-fetch";
+import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
   CardDescription,
+  CardFooter,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { serverApiFetch } from "@/lib/api/server-fetch";
+import { AppError } from "@/lib/errors/app-error";
 
 import { ApiErrorAlert, DiagnosticsFacts, type Diagnostics } from "./contract-view";
 import { DiagnosticsProbe } from "./probe";
@@ -18,12 +22,29 @@ export const metadata: Metadata = {
 };
 
 /**
+ * `?fail=render` is the render path's counterpart to the API probes: the throw
+ * below is not caught here, so it travels to `src/app/error.tsx` and the page
+ * is replaced by the failure state. That is the demonstration that a throwing
+ * route reaches our boundary and not the framework's error page (PRD §85).
+ */
+const RENDER_PROBE = "render";
+
+/**
  * The read path of ADR 0001's amendment, end to end: a server component that
  * holds no query of its own and reaches `/api/diagnostics` as the signed-in
  * user in the hostname's tenant. Both branches of the result are rendered,
  * because the type gives the caller no way to skip one.
  */
-export default async function DiagnosticsPage() {
+export default async function DiagnosticsPage({ searchParams }: PageProps<"/diagnostics">) {
+  const { fail } = await searchParams;
+
+  if (fail === RENDER_PROBE) {
+    throw new AppError("INTERNAL_ERROR", {
+      detail: "diagnostics render probe: this throw is the point",
+      logFields: { probe: "render" },
+    });
+  }
+
   const result = await serverApiFetch<Diagnostics>("/api/diagnostics");
 
   return (
@@ -53,6 +74,20 @@ export default async function DiagnosticsPage() {
       </Card>
 
       <DiagnosticsProbe />
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Render failure</CardTitle>
+          <CardDescription>
+            A server component that throws, caught by <code>src/app/error.tsx</code>
+          </CardDescription>
+        </CardHeader>
+        <CardFooter>
+          <Button asChild variant="outline">
+            <Link href="/diagnostics?fail=render">Throw during render</Link>
+          </Button>
+        </CardFooter>
+      </Card>
     </main>
   );
 }

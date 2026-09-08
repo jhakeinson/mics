@@ -17,7 +17,7 @@ export default defineConfig({
         test: {
           name: "unit",
           environment: "node",
-          include: ["tests/unit/**/*.test.ts"],
+          include: ["tests/unit/**/*.test.{ts,tsx}"],
           // No `setupFiles`: the unit project reads no environment, and the CI
           // job that runs it has none to read. Leaving `loadTestEnv` in would
           // let a test pass locally off `.env` and fail there.
