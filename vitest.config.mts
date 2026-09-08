@@ -7,6 +7,7 @@ export default defineConfig({
     environment: "node",
     include: ["tests/{unit,integration}/**/*.test.ts"],
     setupFiles: ["./tests/setup.ts"],
+    globalSetup: ["./tests/global-setup.ts"],
     // Integration tests share one database; truncation between files would race.
     fileParallelism: false,
   },
