@@ -33,12 +33,15 @@ pnpm dev
 pnpm build
 pnpm lint
 pnpm typecheck          # runs `next typegen` first; route types are generated
-pnpm test:run           # needs the test database up
+pnpm test:run           # both projects; needs the test database up
+pnpm test:unit          # tests/unit; no database, no environment
+pnpm test:integration   # tests/integration; needs the test database up
 
 pnpm db:test:up         # local Postgres on 5434
 pnpm db:test:down       # stop and wipe
 pnpm db:generate        # drizzle-kit generate
 pnpm db:migrate         # applies src/db/migrations over DATABASE_URL_UNPOOLED
+pnpm db:test:migrate    # the same, resolved through .env.test first
 pnpm db:seed            # idempotent; re-run it freely
 pnpm db:extensions      # pg_trgm + unaccent on a fresh Neon branch
 ```
@@ -46,6 +49,14 @@ pnpm db:extensions      # pg_trgm + unaccent on a fresh Neon branch
 An empty database reaches a working local state with `pnpm db:migrate && pnpm
 db:seed`. The test database gets there on its own: `tests/global-setup.ts`
 applies the same migrations before the suite runs.
+
+## Continuous integration
+
+`.github/workflows/ci.yml` gates every pull request and every push to `main`:
+one job for lint, typecheck and the unit project, one for the integration
+project against a Postgres service container it brings up itself. It needs no
+secrets, so a fork's pull request is gated the same way — which also means
+nothing in either job may depend on Clerk credentials or on Neon.
 
 ## Environment
 
