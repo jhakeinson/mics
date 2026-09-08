@@ -44,7 +44,7 @@ export function FailureState({ title, message, reference, children }: FailureSta
           {reference === undefined ? null : (
             <p className="text-xs text-muted-foreground">
               Reference{" "}
-              <code className="rounded bg-muted px-1 py-0.5 font-mono text-foreground">
+              <code className="rounded bg-muted px-1 py-0.5 font-mono text-muted-foreground">
                 {reference}
               </code>
             </p>

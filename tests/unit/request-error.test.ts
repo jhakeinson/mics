@@ -39,7 +39,9 @@ describe("requestErrorLogEntry", () => {
     expect(entry?.fields.stack).toContain("request-error.test.ts");
     expect(entry?.fields.routePath).toBe("/diagnostics");
     expect(entry?.fields.routeType).toBe("render");
-    expect(entry?.fields.requestPath).toBe("/diagnostics?fail=render");
+    // PRD §73: the query is where a search term rides, so only the path is
+    // logged.
+    expect(entry?.fields.requestPath).toBe("/diagnostics");
   });
 
   it("records the digest, which is what the browser's boundary was handed", () => {

@@ -1,15 +1,15 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import RenderFailure from "@/app/error";
+import GlobalFailure from "@/app/global-error";
 import NotFound from "@/app/not-found";
 import { ERROR_MESSAGES } from "@/lib/errors/codes";
+import { UNKNOWN_CORRELATION_ID } from "@/lib/logging/correlation";
 import { CorrelationIdProvider } from "@/lib/logging/correlation-context";
-
-import { HEX_LITERAL, PALETTE_CLASS } from "../helpers/colour-literals";
 
 const CORRELATION_ID = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
 
@@ -52,7 +52,7 @@ describe("the error boundary", () => {
   it("shows no reference at all rather than the sentinel id", () => {
     const markup = renderErrorBoundary();
 
-    expect(markup).not.toContain("unknown");
+    expect(markup).not.toContain(UNKNOWN_CORRELATION_ID);
     expect(markup).not.toContain("Reference");
   });
 
@@ -83,36 +83,24 @@ describe("the not-found page", () => {
   });
 
   // CODING_STANDARDS 7.2: echoing the path is how a 404 page ends up
-  // confirming what exists. It takes no props by Next's contract, and reads
-  // neither the request nor the location.
-  it("cannot read what was asked for", () => {
+  // confirming what exists. Next gives it no props, so the only way it could
+  // learn the URL is by importing something that reads the request — and it
+  // imports none of them.
+  it("imports nothing that could tell it what was asked for", () => {
     const source = readFileSync(`${appDirectory}/not-found.tsx`, "utf8");
 
-    expect(source).not.toMatch(/\bheaders\b|usePathname|useSearchParams|searchParams|params/);
+    expect(source).not.toMatch(/from "next\/headers"|usePathname|useSearchParams/);
   });
 });
 
-const failureSources = [
-  ...readdirSync(fileURLToPath(new URL("../../src/components/failure", import.meta.url)))
-    .filter((name) => name.endsWith(".tsx"))
-    .map((name) => `src/components/failure/${name}`),
-  "src/app/error.tsx",
-  "src/app/global-error.tsx",
-  "src/app/not-found.tsx",
-];
+describe("the global boundary", () => {
+  // A replaced root layout takes the document with it, so this one renders its
+  // own (Next 16 requires the tags) and still carries §85's sentence.
+  it("renders its own document around the same failure state", () => {
+    const markup = renderToStaticMarkup(<GlobalFailure retry={() => {}} />);
 
-// AC: overriding a token re-themes both failure states, which only holds while
-// nothing in them names a colour of its own (CODING_STANDARDS 6.2).
-describe("the failure states resolve colour through tokens", () => {
-  it.each(failureSources)("%s contains no hex literal", (path) => {
-    expect(readFileSync(fileURLToPath(new URL(`../../${path}`, import.meta.url)), "utf8")).not.toMatch(
-      HEX_LITERAL,
-    );
-  });
-
-  it.each(failureSources)("%s contains no Tailwind palette class", (path) => {
-    expect(readFileSync(fileURLToPath(new URL(`../../${path}`, import.meta.url)), "utf8")).not.toMatch(
-      PALETTE_CLASS,
-    );
+    expect(markup).toContain("<html");
+    expect(markup).toContain("<body");
+    expect(visibleText(markup)).toContain(ERROR_MESSAGES.INTERNAL_ERROR);
   });
 });

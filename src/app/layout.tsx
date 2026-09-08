@@ -2,8 +2,6 @@ import { ClerkProvider } from "@clerk/nextjs";
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { Toaster } from "@/components/ui/sonner";
-import { CorrelationIdProvider } from "@/lib/logging/correlation-context";
-import { correlationId } from "@/lib/logging/server";
 
 import "./globals.css";
 
@@ -23,16 +21,7 @@ export const metadata: Metadata = {
   description: "Municipal Information & Consolidation System",
 };
 
-/**
- * Reading the request's correlation id here is what makes every route
- * server-rendered on demand, and that is deliberate: the id has to be the
- * failing request's for `error.tsx` to be worth quoting, and §64.1 puts the
- * tenant's branding tokens on this same element per request anyway, so a
- * prerendered layout was never the destination.
- */
-export default async function RootLayout({ children }: LayoutProps<"/">) {
-  const id = await correlationId();
-
+export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
       lang="en"
@@ -40,7 +29,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     >
       <body className="min-h-full flex flex-col">
         <ClerkProvider>
-          <CorrelationIdProvider id={id}>{children}</CorrelationIdProvider>
+          {children}
           <Toaster />
         </ClerkProvider>
       </body>

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -33,8 +33,11 @@ const routes = pageDirectories(appDirectory);
 
 // AC: a route that throws must reach our failure state rather than Next's
 // error page, and what decides that is whether an `error.tsx` sits above it.
-// `src/app/error.tsx` covers every segment; this fails the day a route group
-// with its own root layout is added without one.
+// `src/app/error.tsx` covers everything under the single root layout today.
+// This fails the day a segment is added outside that tree — a second root
+// layout under `src/app/(group)/`, or a page added after the root boundary is
+// moved down — which is the arrangement that silently reinstates the
+// framework's error page.
 describe("every route is under an error boundary", () => {
   it("found the routes to check", () => {
     expect(routes.length).toBeGreaterThan(0);
@@ -43,14 +46,5 @@ describe("every route is under an error boundary", () => {
   it.each(routes)("%s", (directory) => {
     expect(nearestBoundary(directory), `no error.tsx above ${relative(appDirectory, directory)}`)
       .toBeDefined();
-  });
-
-  // A replaced root layout takes the document with it, so `global-error.tsx`
-  // has to render its own (Next 16 requires the tags).
-  it("has a global boundary that renders its own document", () => {
-    const source = readFileSync(`${appDirectory}/global-error.tsx`, "utf8");
-
-    expect(source).toContain("<html");
-    expect(source).toContain("<body");
   });
 });

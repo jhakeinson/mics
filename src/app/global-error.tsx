@@ -7,9 +7,9 @@ import { ERROR_MESSAGES } from "@/lib/errors/codes";
 import "./globals.css";
 
 /**
- * The boundary of last resort: the root layout itself failed, so it is not
- * there to render a document or to publish the correlation id, and this file
- * replaces it. Without the layout there is no id to quote, which is the one
+ * The boundary of last resort: the root layout or template failed, so neither
+ * is there to render a document or to publish the correlation id, and this
+ * file replaces them. Without them there is no id to quote, which is the one
  * difference from `error.tsx` — the failure is still in the log, and §85's
  * sentence still holds.
  *

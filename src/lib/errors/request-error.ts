@@ -1,24 +1,20 @@
+import { type Instrumentation } from "next";
+
 import { readCorrelationId, readParentCorrelationId } from "@/lib/logging/correlation";
 import { type LogFields, type LogLevel } from "@/lib/logging/logger";
 
 import { mapErrorToContract } from "./map";
 
 /**
- * The subset of `onRequestError`'s arguments this needs. Declared here rather
- * than imported from `next` so the decision of what reaches the log is
- * unit-testable without a request (CODING_STANDARDS 8.1).
+ * `onRequestError`'s own argument types, so this reads the same values Next
+ * passes and a typo in a route type does not typecheck. Taken from the
+ * signature rather than restated, because a parallel declaration is a second
+ * thing to keep true.
  */
-export type RequestErrorRequest = {
-  path: string;
-  method: string;
-  headers: Record<string, string | string[] | undefined>;
-};
+type OnRequestError = Parameters<Instrumentation.onRequestError>;
 
-export type RequestErrorContext = {
-  routePath: string;
-  routeType: string;
-  renderSource?: string;
-};
+export type RequestErrorRequest = OnRequestError[1];
+export type RequestErrorContext = OnRequestError[2];
 
 export type RequestErrorLogEntry = {
   correlationId: string;
@@ -51,7 +47,7 @@ function digestOf(thrown: unknown): string | undefined {
  * handlers use and their shape check is the invariant that a client cannot
  * choose the id (CODING_STANDARDS 2.2).
  */
-function toHeaders(record: Record<string, string | string[] | undefined>): Headers {
+function toHeaders(record: RequestErrorRequest["headers"]): Headers {
   const headers = new Headers();
 
   for (const [name, value] of Object.entries(record)) {
@@ -61,6 +57,17 @@ function toHeaders(record: Record<string, string | string[] | undefined>): Heade
   }
 
   return headers;
+}
+
+/**
+ * The path without its query string. A search term or a filter value in the
+ * query is resident data, and a log is not where it belongs (PRD §73) — the
+ * route and the path are what identify the failure.
+ */
+function pathnameOf(path: string): string {
+  const query = path.indexOf("?");
+
+  return query === -1 ? path : path.slice(0, query);
 }
 
 /**
@@ -100,7 +107,7 @@ export function requestErrorLogEntry(
       // belongs in the log even though it stays out of the markup (§85).
       ...(digest === undefined ? {} : { digest }),
       ...(parentCorrelationId === undefined ? {} : { parentCorrelationId }),
-      requestPath: request.path,
+      requestPath: pathnameOf(request.path),
       requestMethod: request.method,
       routePath: context.routePath,
       routeType: context.routeType,

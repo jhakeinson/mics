@@ -22,14 +22,6 @@ export const metadata: Metadata = {
 };
 
 /**
- * `?fail=render` is the render path's counterpart to the API probes: the throw
- * below is not caught here, so it travels to `src/app/error.tsx` and the page
- * is replaced by the failure state. That is the demonstration that a throwing
- * route reaches our boundary and not the framework's error page (PRD §85).
- */
-const RENDER_PROBE = "render";
-
-/**
  * The read path of ADR 0001's amendment, end to end: a server component that
  * holds no query of its own and reaches `/api/diagnostics` as the signed-in
  * user in the hostname's tenant. Both branches of the result are rendered,
@@ -38,7 +30,14 @@ const RENDER_PROBE = "render";
 export default async function DiagnosticsPage({ searchParams }: PageProps<"/diagnostics">) {
   const { fail } = await searchParams;
 
-  if (fail === RENDER_PROBE) {
+  // The render path's counterpart to the API probes: uncaught on purpose, so
+  // it travels to `src/app/error.tsx` and the page is replaced by the failure
+  // state. That is the demonstration that a throwing route reaches our
+  // boundary and not the framework's error page (PRD §85). The one throw on a
+  // query parameter that CODING_STANDARDS 2.1 would otherwise forbid — an
+  // unrecognised value is ignored rather than rejected, and only this exact
+  // one fails.
+  if (fail === "render") {
     throw new AppError("INTERNAL_ERROR", {
       detail: "diagnostics render probe: this throw is the point",
       logFields: { probe: "render" },

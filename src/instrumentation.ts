@@ -2,7 +2,20 @@ import { type Instrumentation } from "next";
 
 import { requestErrorLogEntry } from "@/lib/errors/request-error";
 import { serverEnv } from "@/lib/env";
-import { createLogger } from "@/lib/logging/logger";
+import { createLogger, type LogLevel } from "@/lib/logging/logger";
+
+/**
+ * The level to log at. `serverEnv()` is the authority (CODING_STANDARDS 3.1),
+ * but this handler also runs in the edge runtime — a failure in the proxy
+ * reaches it there — and the server schema's variables are not inlined into
+ * that bundle, so reading it would throw inside the error path. The edge takes
+ * the default for the same reason `src/middleware.ts` reads its two variables
+ * directly. Only `warn` and `error` are ever emitted here, so the default
+ * suppresses nothing.
+ */
+function logLevel(): LogLevel {
+  return process.env.NEXT_RUNTIME === "edge" ? "info" : serverEnv().LOG_LEVEL;
+}
 
 /**
  * Where a failure during rendering becomes a log line (PRD §86). The browser
@@ -20,7 +33,7 @@ export const onRequestError: Instrumentation.onRequestError = (error, request, c
   }
 
   const logger = createLogger({
-    level: serverEnv().LOG_LEVEL,
+    level: logLevel(),
     correlationId: entry.correlationId,
   });
 
