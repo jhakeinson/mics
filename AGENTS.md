@@ -88,6 +88,36 @@ variable goes in both the real file and its template.
 request-time queries, `DATABASE_URL_UNPOOLED` is direct and exists because the
 pooler cannot run DDL reliably. Tests use the local container, not Neon.
 
+## Provider CLIs
+
+`clerk` and `neonctl` are installed and already authenticated on this machine.
+Reach for them instead of asking a human to click through a dashboard.
+
+```bash
+clerk whoami                       # confirms the linked app and dev/prod instance ids
+clerk users list --instance dev
+clerk users create --instance dev --email <addr> --password <pw> --yes
+clerk impersonate <user_id> --instance dev --print --yes
+```
+
+`clerk impersonate --print` returns JSON holding a one-hour actor-token URL. To
+sign an agent-driven browser in, take the `ticket` query parameter off that URL
+and visit `http://localhost:3000/sign-in?__clerk_ticket=<ticket>` — the app's own
+sign-in route accepts it, so this needs no password and no interactive form.
+That is how the auth-gated routes get exercised without a human at the keyboard.
+The dev instance requires a password on `users create`; omitting it fails with
+`form_data_missing`.
+
+```bash
+neonctl projects list
+neonctl branches list --project-id <id>
+neonctl connection-string <branch> --project-id <id>
+```
+
+Both CLIs act on real hosted state. `clerk` defaults to whichever instance the
+linked app resolves to, so pass `--instance dev` explicitly rather than trusting
+the default, and never point a destructive command at `prod`.
+
 ## Worktrees
 
 ```bash
