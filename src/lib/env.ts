@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { LOG_LEVELS } from "@/lib/logging/logger";
+
 /**
  * Server-side environment schema. Import this instead of reading
  * `process.env` directly so a misconfigured deployment fails at boot rather
@@ -37,7 +39,7 @@ const serverSchema = z.object({
   RESIDENT_MINOR_MAX_AGE: z.coerce.number().int().min(0).default(17),
   RESIDENT_SENIOR_MIN_AGE: z.coerce.number().int().min(0).default(60),
 
-  LOG_LEVEL: z.enum(["debug", "info", "warn", "error"]).default("info"),
+  LOG_LEVEL: z.enum(LOG_LEVELS).default("info"),
 });
 
 export type ServerEnv = z.infer<typeof serverSchema>;

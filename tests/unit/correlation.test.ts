@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   CORRELATION_HEADER,
+  UNKNOWN_CORRELATION_ID,
   applyCorrelationId,
   newCorrelationId,
   readCorrelationId,
@@ -44,12 +45,10 @@ describe("applyCorrelationId", () => {
     expect(headers.get("host")).toBe("sanroque.mics.example.com");
   });
 
-  it("gives two concurrent requests two distinct ids", async () => {
-    const handle = async () => applyCorrelationId(new Headers());
-
-    const [first, second] = await Promise.all([handle(), handle()]);
-
-    expect(first).not.toBe(second);
+  it("gives two requests two distinct ids", () => {
+    // The ids two overlapping requests read back are covered in
+    // tests/unit/logging-server.test.ts, where the requests interleave.
+    expect(applyCorrelationId(new Headers())).not.toBe(applyCorrelationId(new Headers()));
   });
 });
 
@@ -61,11 +60,21 @@ describe("readCorrelationId", () => {
     expect(readCorrelationId(headers)).toBe(id);
   });
 
+  it("returns the sentinel for an id we did not mint", () => {
+    // Only reachable on a path the middleware matcher skips, but the invariant
+    // that a client cannot choose the id must not rest on that regex.
+    expect(readCorrelationId(new Headers({ [CORRELATION_HEADER]: "client-chosen" }))).toBe(
+      UNKNOWN_CORRELATION_ID,
+    );
+  });
+
   it("returns the sentinel when the header is absent or blank", () => {
     // The middleware matcher skips static assets, and unit-level callers have
     // no request at all, so absence is expected rather than exceptional
     // (CODING_STANDARDS 2.1).
-    expect(readCorrelationId(new Headers())).toBe("unknown");
-    expect(readCorrelationId(new Headers({ [CORRELATION_HEADER]: "   " }))).toBe("unknown");
+    expect(readCorrelationId(new Headers())).toBe(UNKNOWN_CORRELATION_ID);
+    expect(readCorrelationId(new Headers({ [CORRELATION_HEADER]: "   " }))).toBe(
+      UNKNOWN_CORRELATION_ID,
+    );
   });
 });

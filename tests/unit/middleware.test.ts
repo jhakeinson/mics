@@ -44,14 +44,12 @@ describe("trustedRequestHeaders", () => {
     );
   });
 
-  it("gives two concurrent requests two distinct ids", async () => {
-    const handle = async () =>
+  it("gives two requests two distinct ids", () => {
+    const idOf = () =>
       trustedRequestHeaders(request({ host: "sanroque.mics.example.com" })).get(
         CORRELATION_HEADER,
       );
 
-    const [first, second] = await Promise.all([handle(), handle()]);
-
-    expect(first).not.toBe(second);
+    expect(idOf()).not.toBe(idOf());
   });
 });

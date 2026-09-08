@@ -59,6 +59,10 @@ export function trustedRequestHeaders(request: NextRequest): Headers {
 }
 
 export default clerkMiddleware(async (auth, request) => {
+  // Before the guard: `protect()` redirects an unauthenticated request, and a
+  // rejected request is the one an operator is most likely to be asked about.
+  const headers = trustedRequestHeaders(request);
+
   if (!isPublicRoute(request)) {
     await auth.protect();
   }
@@ -66,7 +70,7 @@ export default clerkMiddleware(async (auth, request) => {
   // Tenant resolution proper — matching the hostname against the session's
   // active organization (PRD §20) — happens server-side, where the database
   // and the full Clerk session are available.
-  return NextResponse.next({ request: { headers: trustedRequestHeaders(request) } });
+  return NextResponse.next({ request: { headers } });
 });
 
 export const config = {

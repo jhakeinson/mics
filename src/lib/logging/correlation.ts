@@ -42,7 +42,20 @@ export function applyCorrelationId(headers: Headers): string {
   return id;
 }
 
-/** Reads the id the middleware set, or the sentinel when it is not there. */
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * Reads the id the middleware set, or the sentinel when it is absent or not
+ * the shape we mint.
+ *
+ * The shape check is defence in depth. The matcher in `src/middleware.ts`
+ * skips static-looking paths, so a route handler under one of those would
+ * otherwise read the client's raw header and stamp it on every line. The
+ * invariant that a client cannot choose the id should not rest on a regex in
+ * the matcher (CODING_STANDARDS 2.2).
+ */
 export function readCorrelationId(headers: Headers): string {
-  return headers.get(CORRELATION_HEADER)?.trim() || UNKNOWN_CORRELATION_ID;
+  const inbound = headers.get(CORRELATION_HEADER)?.trim().toLowerCase();
+
+  return inbound && UUID_PATTERN.test(inbound) ? inbound : UNKNOWN_CORRELATION_ID;
 }
