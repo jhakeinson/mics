@@ -26,6 +26,15 @@ import {
  * verification and DNS.
  */
 
+/**
+ * What the operation is asked for: a hostname, and the municipality it is
+ * being given to. Named rather than assembled at the call site, so the next
+ * domain operation takes the same shape instead of a second intersection.
+ */
+export type PlatformSubdomainAssignment = AssignPlatformSubdomainInput & {
+  municipalityId: string;
+};
+
 /** §37's event name for the write below. */
 export const MUNICIPALITY_DOMAIN_ASSIGNED = "municipality_domain.assigned";
 
@@ -74,7 +83,7 @@ function domainAuditContext(
 export async function assignPlatformSubdomain(
   context: PlatformContext,
   db: SchemaDatabase,
-  input: AssignPlatformSubdomainInput & { municipalityId: string },
+  input: PlatformSubdomainAssignment,
   config: HostnameConfig,
 ): Promise<DomainRecord> {
   const verdict = resolvePlatformSubdomain(input.hostname, config);
@@ -95,6 +104,21 @@ export async function assignPlatformSubdomain(
     throw new AppError("NOT_FOUND", {
       detail: "No municipality with that id exists",
       logFields: { municipalityId: input.municipalityId },
+    });
+  }
+
+  if (municipality.status !== "ACTIVE") {
+    // The operation's promise is that the hostname serves the municipality
+    // from now on, and only an `ACTIVE` one can be served: a `PROVISIONING`
+    // row resolves to no tenant by design (ADR-0005), so assigning to it
+    // would report a hostname that answers nothing, and an `ARCHIVED` tenant
+    // is not one to be given a new address. A conflict rather than a
+    // validation failure, because what is wrong is the municipality's state
+    // and not the hostname the caller typed — and the register's retry is
+    // what makes a `PROVISIONING` row assignable (#29).
+    throw new AppError("CONFLICT", {
+      detail: "Only an ACTIVE municipality can be given a hostname",
+      logFields: { municipalityId: municipality.id, status: municipality.status },
     });
   }
 

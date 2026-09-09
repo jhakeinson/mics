@@ -39,7 +39,6 @@ export type PlatformSubdomainVerdict =
       readonly kind: "ASSIGNABLE";
       /** The normalized hostname, which is the form the column stores. */
       readonly hostname: string;
-      readonly slug: string;
     }
   | { readonly kind: "REJECTED"; readonly reason: SubdomainRejection };
 
@@ -64,11 +63,11 @@ export function resolvePlatformSubdomain(
 
   switch (classified.kind) {
     case "PLATFORM_SUBDOMAIN":
-      return {
-        kind: "ASSIGNABLE",
-        hostname: classified.hostname,
-        slug: classified.slug,
-      };
+      // The slug the classifier also produced is deliberately dropped: what
+      // gets stored and looked up is the whole hostname (§12), and a second
+      // form of the same fact on the verdict would invite a caller to key
+      // something by it.
+      return { kind: "ASSIGNABLE", hostname: classified.hostname };
     case "PLATFORM":
       return { kind: "REJECTED", reason: "RESERVED_HOSTNAME" };
     case "CUSTOM_DOMAIN":

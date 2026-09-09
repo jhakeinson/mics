@@ -2,7 +2,6 @@ import { desc, eq } from "drizzle-orm";
 
 import type { SchemaDatabase } from "@/db/client";
 import { municipalities, type MunicipalityStatus } from "@/db/schema";
-import { isUniqueViolation } from "@/db/unique-violation";
 import type { PlatformContext } from "@/lib/api/platform-route";
 import { AppError } from "@/lib/errors/app-error";
 
@@ -80,6 +79,29 @@ export async function findMunicipality(
     .limit(1);
 
   return row ?? null;
+}
+
+/**
+ * Postgres' unique-violation SQLSTATE. `psgc_code` is unique platform-wide, so
+ * a second municipality quoting the same code is a conflict the caller can act
+ * on rather than a driver error and a 500 (CODING_STANDARDS 7.1).
+ */
+const UNIQUE_VIOLATION = "23505";
+
+/**
+ * Walks the `cause` chain, because Drizzle wraps a driver error in a
+ * `DrizzleQueryError` and the SQLSTATE is on the error underneath.
+ */
+function isUniqueViolation(thrown: unknown): boolean {
+  for (let error = thrown; error !== undefined && error !== null; ) {
+    if ((error as { code?: unknown }).code === UNIQUE_VIOLATION) {
+      return true;
+    }
+
+    error = (error as { cause?: unknown }).cause;
+  }
+
+  return false;
 }
 
 /**

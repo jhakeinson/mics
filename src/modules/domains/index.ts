@@ -11,7 +11,11 @@ export {
   assignPlatformSubdomainInput,
   type AssignPlatformSubdomainInput,
 } from "./contract";
-export { assignPlatformSubdomain, MUNICIPALITY_DOMAIN_ASSIGNED } from "./assignment";
+export {
+  assignPlatformSubdomain,
+  MUNICIPALITY_DOMAIN_ASSIGNED,
+  type PlatformSubdomainAssignment,
+} from "./assignment";
 export {
   resolvePlatformSubdomain,
   type PlatformSubdomainVerdict,

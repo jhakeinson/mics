@@ -3,11 +3,12 @@
  * can be reported as the conflict it is rather than as a driver error and a
  * 500 (CODING_STANDARDS 7.1).
  *
- * Shared by the repositories that rely on a UNIQUE constraint as their last
- * word — `psgc_code` and `clerk_org_id` on `municipalities` (#29),
- * `hostname` on `municipality_domains` (§12, #31) — because a second copy of
- * the SQLSTATE and the `cause`-walking below would be the copy that stops
- * recognising a wrapped error.
+ * The `cause`-walking is the part worth having in one place: Drizzle wraps a
+ * driver error, so a copy that stopped walking would stop recognising a
+ * conflict and report it as a 500 instead. `src/modules/municipalities/
+ * repository.ts` predates this file and still carries its own copy of the
+ * recognition it needs for `psgc_code` and `clerk_org_id` (#29); folding it in
+ * is a follow-up rather than part of #31.
  */
 
 /** Postgres' `unique_violation`. */
@@ -17,7 +18,7 @@ const UNIQUE_VIOLATION = "23505";
  * Walks the `cause` chain, because Drizzle wraps a driver error in a
  * `DrizzleQueryError` and the SQLSTATE is on the error underneath.
  */
-function driverError(thrown: unknown): { code?: unknown; constraint?: unknown } | null {
+function uniqueViolation(thrown: unknown): { code?: unknown; constraint?: unknown } | null {
   for (let error = thrown; error !== undefined && error !== null; ) {
     if ((error as { code?: unknown }).code === UNIQUE_VIOLATION) {
       return error as { code?: unknown; constraint?: unknown };
@@ -30,7 +31,7 @@ function driverError(thrown: unknown): { code?: unknown; constraint?: unknown } 
 }
 
 export function isUniqueViolation(thrown: unknown): boolean {
-  return driverError(thrown) !== null;
+  return uniqueViolation(thrown) !== null;
 }
 
 /**
@@ -40,7 +41,7 @@ export function isUniqueViolation(thrown: unknown): boolean {
  * caller is deliberately told nothing either way (CODING_STANDARDS 7.2).
  */
 export function uniqueViolationConstraint(thrown: unknown): string | null {
-  const constraint = driverError(thrown)?.constraint;
+  const constraint = uniqueViolation(thrown)?.constraint;
 
   return typeof constraint === "string" ? constraint : null;
 }

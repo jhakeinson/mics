@@ -220,7 +220,9 @@ describe("a super administrator assigning a platform subdomain (§8.2, §12)", (
       // The municipality's first hostname is its canonical one (§12).
       isPrimary: true,
     });
-    expect(data.verifiedAt).not.toBeNull();
+    // Verified, but with no verification moment to record: nothing checked
+    // anything in this phase, and Phase 11 writes the two together (§8.3).
+    expect(data.verifiedAt).toBeNull();
 
     const resolution = await resolveTenant(db, SAN_ROQUE_HOST, HOSTNAME_CONFIG);
 
@@ -425,6 +427,23 @@ describe("the contract at the boundary (§62, CODING_STANDARDS 2.4)", () => {
     expect(response.status).toBe(404);
     expect(await db.select().from(municipalityDomains)).toHaveLength(0);
   });
+
+  it.each(["PROVISIONING", "ARCHIVED"] as const)(
+    "refuses a %s municipality, which no hostname could serve",
+    async (status) => {
+      asSuperAdmin();
+
+      const id = await municipalityId(SAN_ROQUE_PSGC);
+      await db.update(municipalities).set({ status }).where(eq(municipalities.id, id));
+
+      const response = await assign(id, { hostname: "sanroque.localhost" });
+
+      expect(response.status).toBe(409);
+      expect(((await response.json()) as ErrorBody).error.code).toBe("CONFLICT");
+      expect(await db.select().from(municipalityDomains)).toHaveLength(0);
+      expect(await db.select().from(auditLogs)).toHaveLength(0);
+    },
+  );
 
   it("answers an id that is not a UUID as a validation failure, not a 500", async () => {
     asSuperAdmin();

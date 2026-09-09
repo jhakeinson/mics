@@ -170,11 +170,16 @@ export function MunicipalityTable({
                   {retrying === municipality.id ? "Retrying…" : "Retry"}
                 </Button>
               ) : null}
-              <AssignSubdomainDialog
-                municipality={municipality}
-                rootDomain={rootDomain}
-                onAssigned={onAssigned}
-              />
+              {municipality.status === "ACTIVE" ? (
+                // Only an `ACTIVE` municipality can be served, so only it is
+                // offered a hostname. The route refuses the rest whatever this
+                // renders (§63, CODING_STANDARDS 1.6).
+                <AssignSubdomainDialog
+                  municipality={municipality}
+                  rootDomain={rootDomain}
+                  onAssigned={onAssigned}
+                />
+              ) : null}
             </TableCell>
           </TableRow>
         ))}

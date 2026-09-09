@@ -133,9 +133,13 @@ export async function insertMunicipalityDomain(
       .values({
         ...domain,
         isActive: true,
-        // Set together with the flag, so "verified" and "when" cannot
-        // disagree. A row Phase 11 verifies later gets its own timestamp then.
-        verifiedAt: domain.isVerified ? new Date() : null,
+        // Null even for a verified row, deliberately: `verified_at` records
+        // the moment a verification happened, and in this phase none did. A
+        // platform subdomain is usable because the platform answers for its
+        // own root domain, not because anything checked it — Phase 11 writes
+        // the flag and this timestamp together when it proves a custom
+        // domain's DNS (§8.3).
+        verifiedAt: null,
       })
       .returning(RECORD_COLUMNS);
 
@@ -145,13 +149,15 @@ export async function insertMunicipalityDomain(
   } catch (cause) {
     if (isUniqueViolation(cause)) {
       throw new AppError("CONFLICT", {
-        detail: "That hostname is already assigned",
+        detail: "A unique constraint refused the domain",
         logFields: {
           municipalityId: domain.municipalityId,
           hostname: domain.hostname,
-          // Which of the table's two unique indexes objected — the hostname,
-          // or a second primary for this municipality — is the operator's to
-          // know and not the caller's.
+          // Which of the table's two unique indexes objected is the
+          // operator's to know and not the caller's, so it is named here and
+          // not in the detail: `hostname`, or the partial index that allows
+          // one primary per municipality, which two concurrent *first*
+          // assignments to one municipality can both trip.
           constraint: uniqueViolationConstraint(cause),
         },
         cause,

@@ -23,11 +23,10 @@ const config = {
 };
 
 describe("a platform subdomain of the root domain", () => {
-  it("is assignable, and carries the slug it will serve on", () => {
+  it("is assignable, and carries the hostname the column will store", () => {
     expect(resolvePlatformSubdomain("sanroque.mics.example.com", config)).toEqual({
       kind: "ASSIGNABLE",
       hostname: "sanroque.mics.example.com",
-      slug: "sanroque",
     });
   });
 
@@ -49,7 +48,7 @@ describe("a platform subdomain of the root domain", () => {
         platformHostnames: ["localhost:3000"],
         rootDomain: "localhost:3000",
       }),
-    ).toEqual({ kind: "ASSIGNABLE", hostname: "sanroque.localhost", slug: "sanroque" });
+    ).toEqual({ kind: "ASSIGNABLE", hostname: "sanroque.localhost" });
   });
 });
 
