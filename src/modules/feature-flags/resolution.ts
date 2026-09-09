@@ -49,6 +49,64 @@ export type ResolvedFeatureFlag = {
 };
 
 /**
+ * The layer a flag's state came from, once role targeting is out of the
+ * question. §27's targeting is the only layer that needs an actor; the three
+ * below it are properties of the configuration alone.
+ */
+export type LayeredFeatureFlag = {
+  readonly enabled: boolean;
+  readonly config: unknown;
+  readonly layer: Exclude<FeatureFlagLayer, "ROLE_TARGETING">;
+};
+
+/**
+ * §29's first three layers: the registry's default, the global row, then one
+ * municipality's override.
+ *
+ * Extracted because two surfaces need exactly this and must not disagree. An
+ * evaluation adds role targeting on top of it and answers for the actor
+ * asking; §36's rollout status asks the same question of every municipality at
+ * once, for an administrator who is not any of their staff and whose own role
+ * must not colour the answer. One function, so "which municipalities have this
+ * flag on" can never mean something different from what those municipalities
+ * are about to be told.
+ *
+ * Both rows are optional and either may be absent: a key no row configures
+ * resolves to the registry's `false`, which is the layer §35 fails safe to
+ * (CODING_STANDARDS 5.2).
+ */
+export function layerFeatureFlag(
+  key: FeatureFlagKey,
+  global: FeatureFlagRecord | undefined,
+  override: FeatureFlagRecord | undefined,
+): LayeredFeatureFlag {
+  // Widened deliberately: the registry types every default `false`
+  // (CODING_STANDARDS 5.2), and a row is what may make it true.
+  let enabled: boolean = FEATURE_FLAGS[key].defaultEnabled;
+  let config: unknown = null;
+  let layer: LayeredFeatureFlag["layer"] = "REGISTRY_DEFAULT";
+
+  if (global !== undefined) {
+    enabled = global.enabled;
+    config = global.config;
+    layer = "GLOBAL";
+  }
+
+  if (override !== undefined) {
+    enabled = override.enabled;
+    // An override with no `config` of its own inherits the global one rather
+    // than clearing it: §29's override is an opinion about *this tenant's*
+    // state, and a tenant that was switched on without being reconfigured is
+    // running the platform's configuration for the feature. Clearing a
+    // capability's parameters is said explicitly, by writing a config.
+    config = override.config ?? config;
+    layer = "MUNICIPALITY";
+  }
+
+  return { enabled, config, layer };
+}
+
+/**
  * Resolves one key against the rows that apply to a tenant.
  *
  * The rows are whatever `listApplicableFeatureFlags` returned — the tenant's
@@ -74,31 +132,11 @@ export function resolveFeatureFlag(
   context: TenantRequestContext,
 ): ResolvedFeatureFlag {
   const applicable = rows.filter((row) => row.key === key);
-  const global = applicable.find((row) => row.municipalityId === null);
-  const override = applicable.find((row) => row.municipalityId === context.municipalityId);
-
-  // Widened deliberately: the registry types every default `false`
-  // (CODING_STANDARDS 5.2), and a row is what may make it true.
-  let enabled: boolean = FEATURE_FLAGS[key].defaultEnabled;
-  let config: unknown = null;
-  let layer: FeatureFlagLayer = "REGISTRY_DEFAULT";
-
-  if (global !== undefined) {
-    enabled = global.enabled;
-    config = global.config;
-    layer = "GLOBAL";
-  }
-
-  if (override !== undefined) {
-    enabled = override.enabled;
-    // An override with no `config` of its own inherits the global one rather
-    // than clearing it: §29's override is an opinion about *this tenant's*
-    // state, and a tenant that was switched on without being reconfigured is
-    // running the platform's configuration for the feature. Clearing a
-    // capability's parameters is said explicitly, by writing a config.
-    config = override.config ?? config;
-    layer = "MUNICIPALITY";
-  }
+  const { enabled, config, layer } = layerFeatureFlag(
+    key,
+    applicable.find((row) => row.municipalityId === null),
+    applicable.find((row) => row.municipalityId === context.municipalityId),
+  );
 
   const roles = enabled ? parseRoleTargeting(config) : null;
 

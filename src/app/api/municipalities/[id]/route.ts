@@ -1,11 +1,11 @@
 import { transactionalDb } from "@/db/client";
 import { readJsonBody } from "@/lib/api/body";
 import { platformRoute } from "@/lib/api/platform-route";
+import { uuidRouteParam } from "@/lib/api/route-params";
 import { apiSuccess } from "@/lib/api/response";
 import { updateMunicipality, updateMunicipalityInput } from "@/modules/municipalities";
 
 import { municipalityPayload } from "../payload";
-import { municipalityRouteId } from "../route-id";
 
 /**
  * Correcting a municipality's details (PRD §57, ticket #30).
@@ -22,7 +22,7 @@ import { municipalityRouteId } from "../route-id";
 export const PATCH = platformRoute(
   "municipality.update",
   async (context, request, routeContext: RouteContext<"/api/municipalities/[id]">) => {
-    const id = await municipalityRouteId(routeContext.params);
+    const id = await uuidRouteParam(routeContext.params, "id");
     const patch = updateMunicipalityInput.parse(await readJsonBody(request));
     const municipality = await updateMunicipality(context, transactionalDb(), id, patch);
 

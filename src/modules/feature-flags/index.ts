@@ -15,8 +15,43 @@
  *
  * The registry lives in `@/lib/feature-flags/registry` rather than here, so a
  * client component can name a flag without this barrel pulling the database
- * client into the browser bundle (CODING_STANDARDS 6.6).
+ * client into the browser bundle (CODING_STANDARDS 6.6). `./contract.ts` is
+ * free of the database for the same reason, and an administration form imports
+ * it directly rather than through this file.
+ *
+ * §36's administration is here beside the accessor, and it is not a second way
+ * to read a flag. It changes the configuration and reports what is configured
+ * — the rollout an administrator governs — which is a different question from
+ * "is this capability available to me here", and one no evaluation abstraction
+ * could answer. Its functions all take a `PlatformContext`, so only a caller
+ * that has passed §21.4 can reach them.
  */
+export {
+  FEATURE_FLAG_CREATED,
+  FEATURE_FLAG_DISABLED,
+  FEATURE_FLAG_ENABLED,
+  FEATURE_FLAG_ENTITY_TYPE,
+  FEATURE_FLAG_UPDATED,
+  readFeatureFlagRollout,
+  readFeatureFlagSummaries,
+  writeFeatureFlag,
+  type FeatureFlagAuditAction,
+  type FeatureFlagTarget,
+  type FeatureFlagWrite,
+} from "./administration";
+export {
+  featureFlagKeyInput,
+  writeFeatureFlagInput,
+  type WriteFeatureFlagInput,
+} from "./contract";
+export type {
+  EnvironmentRollout,
+  FeatureFlagEnvironmentSummary,
+  FeatureFlagRollout,
+  FeatureFlagState,
+  FeatureFlagSummary,
+  MunicipalityRollout,
+} from "./rollout";
 export {
   evaluateFeatureFlag,
   evaluateFeatureFlags,

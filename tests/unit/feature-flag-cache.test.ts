@@ -283,3 +283,44 @@ describe("what it reports (§35's observability)", () => {
     });
   });
 });
+
+describe("what an administrator's write does to it (§36, ADR-0010)", () => {
+  it("reloads on the next read, inside the TTL that had not expired", async () => {
+    const { cache, reports } = cacheWith({ ttlMs: 30_000 });
+    const load = loaderFor("household_registry");
+
+    await cache.read("m1:test", load);
+    // Still well inside the window: without the invalidation this read would
+    // be a hit, and the administrator who just switched the flag off would be
+    // told it is still on for the rest of the TTL.
+    cache.invalidate();
+    await cache.read("m1:test", load);
+
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(reports.map((report) => report.outcome)).toEqual(["MISS", "MISS"]);
+  });
+
+  it("drops every tenant's entry, because a global default is every tenant's", async () => {
+    const { cache } = cacheWith({ ttlMs: 30_000 });
+    const load = loaderFor("household_registry");
+
+    await cache.read("m1:test", load);
+    await cache.read("m2:test", load);
+    cache.invalidate();
+
+    expect(cache.stats().entries).toBe(0);
+  });
+
+  it("keeps the counters, which are the process's and not one write's", async () => {
+    const { cache } = cacheWith({ ttlMs: 30_000 });
+    const load = loaderFor("household_registry");
+
+    await cache.read("m1:test", load);
+    await cache.read("m1:test", load);
+    cache.invalidate();
+
+    // A write is not a restart: an operator watching the hit rate (§35) must
+    // not see it reset every time a flag is toggled.
+    expect(cache.stats()).toMatchObject({ hits: 1, misses: 1, entries: 0 });
+  });
+});
