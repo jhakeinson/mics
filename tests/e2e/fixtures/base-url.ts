@@ -13,6 +13,14 @@ import { parsePlatformHostnames } from "../../../src/lib/tenant/hostname";
 /** Loopback names, which are served over http in development and in CI. */
 const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]", "0.0.0.0"]);
 
+/**
+ * A tenant subdomain of `localhost`, which RFC 6761 reserves as loopback and
+ * every browser resolves without an /etc/hosts entry. This is how a local run
+ * browses two municipalities (PRD §10), and it is served over http like the
+ * root it hangs off.
+ */
+const LOCAL_SUFFIX = ".localhost";
+
 /** Rejects anything that is an origin, a path or a credential, not a hostname. */
 const HOSTNAME_SHAPE = /^[a-z0-9.[\]:-]+$/;
 
@@ -38,7 +46,8 @@ export function tenantBaseUrl(hostname: string): string {
   }
 
   const host = normalized.split(":")[0];
-  const scheme = LOCAL_HOSTNAMES.has(host) ? "http" : "https";
+  const isLocal = LOCAL_HOSTNAMES.has(host) || host.endsWith(LOCAL_SUFFIX);
+  const scheme = isLocal ? "http" : "https";
 
   return `${scheme}://${normalized}`;
 }
@@ -57,4 +66,22 @@ export function tenantBaseUrl(hostname: string): string {
  */
 export function platformHostname(env: Partial<Record<string, string>>): string {
   return parsePlatformHostnames(env.PLATFORM_HOSTNAMES)[0] ?? "localhost:3000";
+}
+
+/**
+ * `hostname` with the port the run's own server listens on, which is the port
+ * the platform hostname names.
+ *
+ * `municipality_domains` stores portless hostnames, as `normalizeHostname`
+ * returns them, but a browser has to be told which port to knock on. This is
+ * the only place the two meet, so a seeded hostname stays the seed's value and
+ * the port stays the deployment's (PRD §10).
+ */
+export function withPlatformPort(
+  hostname: string,
+  env: Partial<Record<string, string>>,
+): string {
+  const port = platformHostname(env).split(":")[1];
+
+  return port ? `${hostname}:${port}` : hostname;
 }

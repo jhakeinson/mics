@@ -53,6 +53,41 @@ describe("the run", () => {
     expect(e2e).toBeGreaterThan(build);
   });
 
+  it("migrates and seeds before it browses", () => {
+    // The landing page is the tenant the hostname resolves to (PRD §13), so
+    // the isolation test browses the seeded municipalities. A run that built
+    // and browsed before seeding would 404 on both of them.
+    const index = (pattern: RegExp) => runCommands.findIndex((c) => pattern.test(c));
+    const migrate = index(/\bpnpm\s+db:(test:)?migrate\b/);
+    const seed = index(/\bpnpm\s+db:seed\b/);
+    const e2e = index(/\bpnpm\s+test:e2e\b/);
+
+    expect(migrate).toBeGreaterThanOrEqual(0);
+    expect(seed).toBeGreaterThan(migrate);
+    expect(e2e).toBeGreaterThan(seed);
+  });
+
+  it("brings its own throwaway database (CODING_STANDARDS 8.3)", () => {
+    // A service container, never a Neon branch and never a shared database:
+    // the suite browses seeded rows and would otherwise write to whatever the
+    // variable named.
+    const images = jobs.flatMap((job) =>
+      Object.values(job.services ?? {}).map((service) => service.image ?? ""),
+    );
+
+    expect(images.some((image) => image.startsWith("postgres:"))).toBe(true);
+
+    for (const job of jobs) {
+      for (const [key, value] of Object.entries(job.env ?? {})) {
+        if (/DATABASE_URL/.test(key)) {
+          expect(value, `${key} must stay in the job's own container`).toMatch(
+            /^postgresql:\/\/[^@]+@localhost:\d+\//,
+          );
+        }
+      }
+    }
+  });
+
   it("installs the browser it drives", () => {
     expect(
       runCommands.some((command) => /playwright\s+install\b.*\bchromium\b/.test(command)),

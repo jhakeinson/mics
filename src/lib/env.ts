@@ -20,6 +20,11 @@ const serverSchema = z.object({
     .optional()
     .transform((value) => value || undefined),
 
+  // The root domain platform subdomains hang off (PRD §8.2). Defaulted to
+  // `localhost` to match `src/proxy.ts`, which reads it from `process.env`
+  // under CODING_STANDARDS 3.1's one exception.
+  NEXT_PUBLIC_ROOT_DOMAIN: z.string().min(1).default("localhost"),
+
   // Hostnames that are the platform itself rather than a tenant (PRD §8.1).
   PLATFORM_HOSTNAMES: z
     .string()
