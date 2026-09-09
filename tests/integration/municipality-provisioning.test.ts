@@ -125,6 +125,8 @@ const { municipalityOrganizationSlug, MUNICIPALITY_ID_METADATA_KEY } = await imp
   "@/modules/municipalities"
 );
 const { resolveTenant } = await import("@/modules/tenants/resolution");
+const { SCOPE_KEY_PARAM } = await import("@/lib/api/scope-key");
+const { currentScopeKey } = await import("@/lib/api/server-fetch");
 const { GET, POST } = await import("@/app/api/municipalities/route");
 const { POST: RETRY } = await import("@/app/api/municipalities/[id]/retry/route");
 
@@ -190,7 +192,23 @@ const createRequest = (body: unknown) =>
     body: JSON.stringify(body),
   });
 
-const listRequest = () => new Request(`http://${PLATFORM_HOST}/api/municipalities`);
+/**
+ * The list read as one actually arrives: carrying ADR-0004's scope key,
+ * appended from the same resolved context `serverApiFetch` reads it from
+ * (ticket #32). A platform read is keyed too — its identity is "no tenant, no
+ * role, no scope", which is a scope of its own. A request that resolved to no
+ * actor has no key to carry, and its refusal comes before the key is read.
+ */
+const listRequest = async () => {
+  const url = new URL(`http://${PLATFORM_HOST}/api/municipalities`);
+  const key = await currentScopeKey();
+
+  if (key !== null) {
+    url.searchParams.set(SCOPE_KEY_PARAM, key);
+  }
+
+  return new Request(url);
+};
 
 const retry = (id: string) =>
   RETRY(
@@ -343,7 +361,7 @@ describe("when Clerk fails (ADR-0005's reason for PROVISIONING)", () => {
 
     await duringClerkOutage(() => POST(createRequest(BACOOR)));
 
-    const { data } = (await (await GET(listRequest())).json()) as ListBody;
+    const { data } = (await (await GET(await listRequest())).json()) as ListBody;
     const listed = data.municipalities.find((row) => row.psgcCode === BACOOR.psgcCode);
 
     expect(listed).toMatchObject({ status: "PROVISIONING", clerkOrgId: null });
@@ -415,7 +433,7 @@ describe("when the activation itself fails", () => {
     const events = await db.select().from(auditLogs).where(eq(auditLogs.entityId, second.id));
     expect(events.map((event) => event.action)).toEqual(["municipality.created"]);
 
-    const { data: listed } = (await (await GET(listRequest())).json()) as ListBody;
+    const { data: listed } = (await (await GET(await listRequest())).json()) as ListBody;
     expect(listed.municipalities.find((entry) => entry.id === second.id)).toMatchObject({
       status: "PROVISIONING",
     });
@@ -540,7 +558,7 @@ describe("who may reach the operation (§21.4, CODING_STANDARDS 8.2)", () => {
     signIn({ userId: "user_2nobody" });
 
     expect((await POST(createRequest(BACOOR))).status).toBe(403);
-    expect((await GET(listRequest())).status).toBe(403);
+    expect((await GET(await listRequest())).status).toBe(403);
   });
 
   it("refuses an unauthenticated request before anything else", async () => {
@@ -609,7 +627,7 @@ describe("the register the retry is performed from", () => {
 
     await POST(createRequest(BACOOR));
 
-    const { data } = (await (await GET(listRequest())).json()) as ListBody;
+    const { data } = (await (await GET(await listRequest())).json()) as ListBody;
     const [newest] = await db
       .select({ psgcCode: municipalities.psgcCode })
       .from(municipalities)
