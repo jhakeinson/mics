@@ -55,10 +55,10 @@ export type Scope =
  * The absent scope, modelled as `null` from the start.
  *
  * A barangay role holds no barangay until one is assigned in MICS (§22.1,
- * §56.1), and the assignment lives in the `users` mirror, which is Phase 5.
- * So an absent scope is the *normal* state of a barangay role today, not an
- * error — and it resolves to no access rather than to all access
- * (CODING_STANDARDS 1.4).
+ * §56.1), and the assignment lives on the actor's `users` row. A newly accepted
+ * member therefore has a role and no barangay, so an absent scope is an ordinary
+ * state rather than an error — and it resolves to no access rather than to all
+ * access (CODING_STANDARDS 1.4).
  */
 export type MaybeScope = Scope | null;
 

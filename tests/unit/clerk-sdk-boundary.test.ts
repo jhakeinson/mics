@@ -14,6 +14,9 @@ import { describe, expect, it } from "vitest";
  * reads a claim and skips the §20 reconciliation or the account-status check
  * (CODING_STANDARDS 1.7, 1.8). Both are enforced by pinning which files may
  * reach the SDK at all; a new one is a reviewable diff rather than an accident.
+ *
+ * `src/modules/auth/account-status.ts` came *off* the list in #59: the status is
+ * `users.status` now (§56.2), so the seam reads the mirror and touches no SDK.
  */
 
 const SOURCE_ROOT = join(process.cwd(), "src");
@@ -31,8 +34,6 @@ const CLERK_SERVER_IMPORTERS = [
   // The one resolution: `auth()` for the claims, `clerkClient()` for the
   // membership the §20.1 re-scoping needs.
   "src/modules/auth/session.ts",
-  // The account-status seam, whose source Phase 5 repoints at `users.status`.
-  "src/modules/auth/account-status.ts",
   // The §21.1 platform grant, re-read on every platform-scoped call (#27).
   "src/modules/auth/super-admin.ts",
   // The Clerk half of ADR-0005: the Organization a municipality is provisioned

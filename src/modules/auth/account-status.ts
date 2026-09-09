@@ -1,48 +1,51 @@
-import { clerkClient } from "@clerk/nextjs/server";
+import { actorMemberships } from "@/modules/users";
 
 /**
- * Whether the actor's MICS account is still allowed to act (PRD §16.5,
+ * Whether the actor's MICS account is still allowed to act (PRD §16.5, §56.2,
  * CODING_STANDARDS 1.8).
  *
- * This exists as its own seam because its *source* is temporary and its
- * *call site* is not. §56.2 makes `users.status` the authority, checked
- * server-side on every request so a deactivation beats session-token refresh —
- * but the `users` mirror is Phase 5. Until then the status lives in Clerk user
- * metadata, and Phase 5 replaces the body of this function with a
- * `users.status` read keyed by the same `clerkUserId`, without
- * `resolveRequestContext` moving the call.
+ * The one status check in the codebase, and the reason it is its own seam: the
+ * *source* of the answer changed once already — it read Clerk user metadata
+ * until the `users` mirror existed — and its call site in
+ * `src/modules/auth/session.ts` did not move when it did. A second check
+ * somewhere else is the divergence 1.8 exists to prevent, so there is none.
  */
 
-/** Phase 5's `users.status` values, as far as access is concerned. */
+/** The two states `users.status` has, as far as access is concerned (§56.2). */
 export type AccountStatus = "ACTIVE" | "INACTIVE";
 
 /**
- * The Clerk public-metadata key the status is written under.
+ * Reads the actor's status from the mirror, keyed by the Clerk user id the
+ * verified session named.
  *
- * Public rather than private metadata: it is not a secret, the UI may want to
- * show it, and either way only the Backend API can write it — a client cannot
- * mark itself active (CODING_STANDARDS 2.2). Exported so provisioning code and
- * tests name it once.
- */
-export const ACCOUNT_STATUS_METADATA_KEY = "micsStatus";
-
-/**
- * Reads the actor's status through the Clerk SDK.
+ * The read is the request's one mirror read, memoized with the rest of the
+ * resolution (`actorMemberships`, ADR-0002), so this costs no query of its own.
  *
- * Two readings are deliberate. Absent metadata is `ACTIVE`: in this phase
- * nothing writes the key, and treating silence as inactive would refuse every
- * user in the platform. Any *present* value that is not exactly `ACTIVE` is
- * `INACTIVE`: a status we do not recognise is untrusted input, and the safe
- * reading of it is no access (CODING_STANDARDS 1.4, 2.1).
+ * Two readings are deliberate, and both follow from `users.status` being a
+ * column on a *membership* rather than on a person (§16.2, §56.2).
+ *
+ * An actor holding memberships is `INACTIVE` only when **none** of them is
+ * active. Refusing on any one inactive row would lock §20.1's multi-municipality
+ * user out everywhere the moment one of their memberships was closed out — and
+ * it would never be right, because §56.2 revokes the Clerk organization
+ * membership alongside the status flip, so the municipality whose row went
+ * inactive already refuses them as `NOT_A_MEMBER`.
+ *
+ * An actor with **no** mirror row at all is not deactivated, and is not refused
+ * here. The platform's own hostname legitimately serves a user who holds no
+ * organization membership — §21.1's super administrator is granted in Clerk
+ * user metadata, not by a membership (§20.2). A *tenant* request from an
+ * unmirrored actor is refused after reconciliation, by `NOT_MIRRORED`, which is
+ * a statement about the actor existing rather than about their status.
  */
 export async function readAccountStatus(clerkUserId: string): Promise<AccountStatus> {
-  const client = await clerkClient();
-  const user = await client.users.getUser(clerkUserId);
-  const status = user.publicMetadata[ACCOUNT_STATUS_METADATA_KEY];
+  const memberships = await actorMemberships(clerkUserId);
 
-  if (status === undefined || status === null) {
+  if (memberships.length === 0) {
     return "ACTIVE";
   }
 
-  return status === "ACTIVE" ? "ACTIVE" : "INACTIVE";
+  return memberships.some((membership) => membership.status === "ACTIVE")
+    ? "ACTIVE"
+    : "INACTIVE";
 }

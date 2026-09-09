@@ -15,7 +15,7 @@ repository function, so omitting it fails to compile.
   guarantee, but it needs a session-scoped connection, which the `neon-http`
   driver and the pooler do not give us (§4.3, §4.4).
 
-## Where each part comes from, in Phase 2
+## Where each part comes from
 
 `resolveRequestContext` in `src/modules/auth/session.ts` is the one place a
 context is built. The tenant is the hostname's (§14), the actor and their role
@@ -24,16 +24,22 @@ session token (§16.1), and the correlation id is a copy of the one
 `correlationId()` already holds — a second minting site would give one request
 two ids (§86).
 
-The account-status check (CODING_STANDARDS 1.8, §56.2) reads Clerk user
-metadata rather than `users.status`, because the `users` mirror is Phase 5. This
-is a deliberate, temporary deviation from a MUST: 1.8 exists so a deactivation
-beats session-token refresh, and metadata is written server-side and read on
-every request, so it beats it too — but it is not yet the authority 1.8 names.
-`readAccountStatus` in `src/modules/auth/account-status.ts` exists to be the
-single place that changes: Phase 5 replaces its body with a `users.status` read
-keyed by the same `clerkUserId` and moves no call site.
+The account-status check (CODING_STANDARDS 1.8, §56.2) read Clerk user metadata
+until Phase 5, because the `users` mirror did not exist. It reads `users.status`
+now. `readAccountStatus` in `src/modules/auth/account-status.ts` was written to
+be the single place that changed, and it was: the body is a mirror read keyed by
+the same `clerkUserId`, and the call site in `resolveSession` did not move. There
+is still exactly one status check in the codebase, which is what 1.8 is for.
 
-Scope is possibly absent from the start, and an absent scope resolves to no
-access rather than all access (CODING_STANDARDS 1.4, §56.1). A barangay role
-therefore reaches nothing until Phase 5 assigns it a barangay, which is the
-correct reading of §22.1 rather than a gap.
+`actorId`, `actorRole` and the barangay a scope narrows by come from that same
+mirror row (§16.2, §22.1, §46). "Resolved once per request" therefore has to mean
+one mirror query, not one per question: `actorMemberships` in
+`src/modules/users/actor.ts` is memoized with React's `cache`, and both the
+status check and the actor row read it. An actor Clerk asserts a membership for
+and the mirror has no row for is refused — `NOT_MIRRORED` — rather than served
+with an invented actor and a widened scope.
+
+Scope is possibly absent, and an absent scope resolves to no access rather than
+all access (CODING_STANDARDS 1.4, §56.1). A barangay role reaches nothing until
+a barangay is assigned to its mirror row, which is the correct reading of §22.1
+rather than a gap.

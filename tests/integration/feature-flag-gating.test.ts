@@ -94,6 +94,7 @@ const { SCOPE_KEY_PARAM } = await import("@/lib/api/scope-key");
 const { AUDIT_HISTORY_FLAG } = await import("@/modules/reports");
 const { GET } = await import("@/app/api/audit-logs/route");
 const { GET: GET_ENTRY } = await import("@/app/api/audit-logs/[id]/route");
+const { mirrorMembership } = await import("../helpers/mirror");
 
 const CORRELATION_ID = "3f2504e0-4f89-41d3-9a0c-0305e82c3339";
 
@@ -140,11 +141,11 @@ function beginRequest(host: string): void {
  * One signed-in member of the hostname's municipality, holding whichever role
  * and whichever §21.3 permissions.
  */
-function signInAt(
+async function signInAt(
   host: string,
   orgId: string,
   { role = MUNICIPAL_ADMIN, permissions = [AUDIT_READ] } = {},
-): void {
+): Promise<void> {
   beginRequest(host);
   clerk.session = {
     userId: "user_2admin",
@@ -152,6 +153,15 @@ function signInAt(
     orgRole: role,
     orgPermissions: permissions,
   };
+
+  // The mirror row behind the membership Clerk asserts: session resolution
+  // names its actor from `users`, and a tenant request with no row is refused
+  // before this surface (§16.2, #59).
+  await mirrorMembership(db, {
+    clerkOrgId: orgId,
+    clerkUserId: "user_2admin",
+    role,
+  });
 }
 
 /** The URL a read arrives at, carrying ADR-0004's scope key. */
@@ -237,7 +247,7 @@ describe("the flag decides whether the endpoint is there (§33)", () => {
   it("answers the authorized reader once the capability is on", async () => {
     await override(sanRoqueId, true);
 
-    signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG);
+    await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG);
 
     const response = await read();
 
@@ -252,10 +262,10 @@ describe("the flag decides whether the endpoint is there (§33)", () => {
     // (§14, CODING_STANDARDS 1.1).
     await override(sanRoqueId, true);
 
-    signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG);
+    await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG);
     expect((await read()).status).toBe(200);
 
-    signInAt(EXAMPLE_CITY_HOST, EXAMPLE_CITY_ORG);
+    await signInAt(EXAMPLE_CITY_HOST, EXAMPLE_CITY_ORG);
     const refused = await read();
 
     // A 404, whose message is word for word what a record that does not exist
@@ -274,7 +284,7 @@ describe("the flag decides whether the endpoint is there (§33)", () => {
       .where(eq(featureFlags.key, AUDIT_HISTORY_FLAG));
     await override(sanRoqueId, false);
 
-    signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG);
+    await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG);
 
     expect((await read()).status).toBe(404);
   });
@@ -283,7 +293,7 @@ describe("the flag decides whether the endpoint is there (§33)", () => {
     // Both audit routes go through one authorizer, so a capability that is
     // absent is absent by id as well. An endpoint that stayed reachable by id
     // would be the gap the seam exists to close.
-    signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG);
+    await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG);
 
     const response = await GET_ENTRY(new Request(await readUrl()), {
       params: Promise.resolve({ id: "0192f0e1-4c2a-7f3b-8a11-0000000000a1" }),
@@ -310,7 +320,7 @@ describe("the flag grants nothing (§33, CODING_STANDARDS 1.5)", () => {
   });
 
   it("still denies an actor who does not hold org:audit:read", async () => {
-    signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG, { permissions: [] });
+    await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG, { permissions: [] });
 
     const response = await read();
 
@@ -324,7 +334,7 @@ describe("the flag grants nothing (§33, CODING_STANDARDS 1.5)", () => {
   it("still denies an actor holding a neighbouring permission", async () => {
     // Administering the flags is not reading the trail, and holding both
     // feature-flag grants is not holding `org:audit:read` (§21.3).
-    signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG, {
+    await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG, {
       permissions: ["org:feature_flag:read", "org:feature_flag:update"],
     });
 
@@ -335,7 +345,7 @@ describe("the flag grants nothing (§33, CODING_STANDARDS 1.5)", () => {
     // A barangay role holds no barangay until Phase 5 assigns one (§22.1,
     // §56.1), so its scope is absent — and absent denies. The flag being on
     // does not widen it.
-    signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG, {
+    await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG, {
       role: BARANGAY_EMPLOYEE,
       permissions: [AUDIT_READ],
     });
@@ -344,7 +354,7 @@ describe("the flag grants nothing (§33, CODING_STANDARDS 1.5)", () => {
   });
 
   it("still refuses a member of another municipality on this hostname (§20.1)", async () => {
-    signInAt(SAN_ROQUE_HOST, EXAMPLE_CITY_ORG);
+    await signInAt(SAN_ROQUE_HOST, EXAMPLE_CITY_ORG);
 
     const response = await read();
 
@@ -356,10 +366,10 @@ describe("the flag grants nothing (§33, CODING_STANDARDS 1.5)", () => {
     // What an actor without the permission is told must not depend on the
     // rollout: otherwise the refusal is a probe for which municipalities have
     // the capability.
-    signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG, { permissions: [] });
+    await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG, { permissions: [] });
     const whileOn = await read();
 
-    signInAt(EXAMPLE_CITY_HOST, EXAMPLE_CITY_ORG, { permissions: [] });
+    await signInAt(EXAMPLE_CITY_HOST, EXAMPLE_CITY_ORG, { permissions: [] });
     const whileOff = await read();
 
     expect(whileOn.status).toBe(whileOff.status);
@@ -374,10 +384,10 @@ describe("§27's targeting narrows the capability, never the permission", () => 
     // not there for them — not because of anything about their permissions.
     await override(sanRoqueId, true, { [ROLE_TARGETING_KEY]: [MUNICIPAL_ADMIN] });
 
-    signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG, { role: MUNICIPAL_ADMIN });
+    await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG, { role: MUNICIPAL_ADMIN });
     expect((await read()).status).toBe(200);
 
-    signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG, { role: "org:municipal_employee" });
+    await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG, { role: "org:municipal_employee" });
     const refused = await read();
 
     expect(refused.status).toBe(404);

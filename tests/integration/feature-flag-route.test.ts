@@ -85,6 +85,7 @@ const { trustedRequestHeaders } = await import("@/proxy");
 const { currentScopeKey } = await import("@/lib/api/server-fetch");
 const { SCOPE_KEY_PARAM } = await import("@/lib/api/scope-key");
 const { GET } = await import("@/app/api/feature-flags/route");
+const { mirrorMembership } = await import("../helpers/mirror");
 
 const CORRELATION_ID = "3f2504e0-4f89-41d3-9a0c-0305e82c3339";
 
@@ -127,9 +128,18 @@ function beginRequest(host: string): void {
 }
 
 /** One signed-in member of the hostname's municipality, holding whichever role. */
-function signInAt(host: string, orgId: string, orgRole = MUNICIPAL_ADMIN): void {
+async function signInAt(
+  host: string,
+  orgId: string,
+  orgRole = MUNICIPAL_ADMIN,
+): Promise<void> {
   beginRequest(host);
   clerk.session = { userId: "user_2admin", orgId, orgRole, orgPermissions: [] };
+
+  // The mirror row behind the membership Clerk asserts: session resolution
+  // names its actor from `users`, and a tenant request with no row is refused
+  // before this surface (§16.2, #59).
+  await mirrorMembership(db, { clerkOrgId: orgId, clerkUserId: "user_2admin", role: orgRole });
 }
 
 /** The URL a read arrives at, carrying ADR-0004's scope key. */
@@ -217,10 +227,10 @@ describe("the hostname decides the answer (§29, §31)", () => {
   it("is on for the municipality it was switched on for and off for the other", async () => {
     await override(sanRoqueId, true);
 
-    signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG);
+    await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG);
     const atSanRoque = await flagsOf(await read());
 
-    signInAt(EXAMPLE_CITY_HOST, EXAMPLE_CITY_ORG);
+    await signInAt(EXAMPLE_CITY_HOST, EXAMPLE_CITY_ORG);
     const atExampleCity = await flagsOf(await read());
 
     // The same user, the same route, the same method, the same everything but
@@ -230,7 +240,7 @@ describe("the hostname decides the answer (§29, §31)", () => {
   });
 
   it("answers the seeded global default for a tenant with no override", async () => {
-    signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG);
+    await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG);
 
     const flags = await flagsOf(await read());
 
@@ -247,7 +257,7 @@ describe("the hostname decides the answer (§29, §31)", () => {
   it("hands back §28's config as stored, for the feature to parse", async () => {
     await override(sanRoqueId, true, { defaultView: "table" });
 
-    signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG);
+    await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG);
 
     expect((await flagsOf(await read())).household_registry).toEqual({
       key: "household_registry",
@@ -259,10 +269,10 @@ describe("the hostname decides the answer (§29, §31)", () => {
   it("narrows a municipality-on flag by the actor's role (§27)", async () => {
     await override(sanRoqueId, true, { [ROLE_TARGETING_KEY]: [MUNICIPAL_ADMIN] });
 
-    signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG, MUNICIPAL_ADMIN);
+    await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG, MUNICIPAL_ADMIN);
     expect((await flagsOf(await read())).household_registry!.enabled).toBe(true);
 
-    signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG, BARANGAY_EMPLOYEE);
+    await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG, BARANGAY_EMPLOYEE);
     expect((await flagsOf(await read())).household_registry!.enabled).toBe(false);
   });
 });
@@ -274,7 +284,7 @@ describe("what crosses to the browser (§32)", () => {
       defaultView: "table",
     });
 
-    signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG, MUNICIPAL_ADMIN);
+    await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG, MUNICIPAL_ADMIN);
 
     // The capability is on for this actor and its parameters travel; who else
     // is in the rollout is the platform's business (§36), not theirs.
@@ -288,7 +298,7 @@ describe("what crosses to the browser (§32)", () => {
   it("publishes no configuration for a capability that is off", async () => {
     await override(sanRoqueId, false, { defaultView: "table" });
 
-    signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG);
+    await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG);
 
     expect((await flagsOf(await read())).household_registry).toEqual({
       key: "household_registry",
@@ -305,7 +315,7 @@ describe("what crosses to the browser (§32)", () => {
       enabled: true,
     });
 
-    signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG);
+    await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG);
 
     // Development runs ahead of production, and a `production` row is not this
     // deployment's to read.
@@ -317,7 +327,7 @@ describe("what the client sends takes no part (§14, CODING_STANDARDS 1.1)", () 
   it("ignores a municipality id appended to the query string", async () => {
     await override(exampleCityId, true);
 
-    signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG);
+    await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG);
 
     const url = await readUrl();
 
@@ -341,6 +351,11 @@ describe("what the client sends takes no part (§14, CODING_STANDARDS 1.1)", () 
       orgRole: MUNICIPAL_ADMIN,
       orgPermissions: [],
     };
+    await mirrorMembership(db, {
+      clerkOrgId: SAN_ROQUE_ORG,
+      clerkUserId: "user_2admin",
+      role: MUNICIPAL_ADMIN,
+    });
 
     expect((await flagsOf(await read())).household_registry!.enabled).toBe(false);
   });
@@ -360,7 +375,7 @@ describe("refusals", () => {
 
     // Signed in, active in Example City's organization, asking on San Roque's
     // hostname: the hostname wins, and they are not a member of it.
-    signInAt(SAN_ROQUE_HOST, EXAMPLE_CITY_ORG);
+    await signInAt(SAN_ROQUE_HOST, EXAMPLE_CITY_ORG);
 
     const response = await read();
 

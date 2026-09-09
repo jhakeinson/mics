@@ -122,6 +122,7 @@ const { PUT: WRITE_OVERRIDE } = await import(
   "@/app/api/platform/feature-flags/[key]/municipalities/[municipalityId]/route"
 );
 const { GET: TENANT_FLAGS } = await import("@/app/api/feature-flags/route");
+const { mirrorMembership } = await import("../helpers/mirror");
 
 const CORRELATION_ID = "6f2504e0-4f89-41d3-9a0c-0305e82c3351";
 
@@ -208,24 +209,35 @@ function beginRequest(host: string, path = "/api/platform/feature-flags"): void 
   request.headers = headers;
 }
 
-function signIn(session: {
+async function signIn(session: {
   userId: string;
   orgId?: string;
   orgRole?: string;
   orgPermissions?: string[];
-}): void {
+}): Promise<void> {
   clerk.session = {
     userId: session.userId,
     orgId: session.orgId,
     orgRole: session.orgRole,
     orgPermissions: session.orgPermissions,
   };
+
+  // The mirror row behind the membership Clerk asserts: session resolution
+  // names its actor from `users`, and a tenant request with no row is refused
+  // before this surface (§16.2, #59).
+  if (session.orgId) {
+    await mirrorMembership(db, {
+      clerkOrgId: session.orgId,
+      clerkUserId: session.userId,
+      role: session.orgRole ?? "org:municipal_employee",
+    });
+  }
 }
 
 /** The one actor §21.4 admits, on the platform's own hostname (§20.2). */
-function asSuperAdmin(): void {
+async function asSuperAdmin(): Promise<void> {
   beginRequest(PLATFORM_HOST);
-  signIn({ userId: "user_2super" });
+  await signIn({ userId: "user_2super" });
   clerk.publicMetadata = { [PLATFORM_ROLE_METADATA_KEY]: SUPER_ADMIN_ROLE };
 }
 
@@ -281,7 +293,7 @@ const writeOverride = (key: string, municipalityId: string, body: unknown) =>
 /** The tenant-facing read, on a municipality's own hostname (§31, §32). */
 async function readAsMember(host: string, organizationId: string, role = MUNICIPAL_ADMIN) {
   beginRequest(host, "/api/feature-flags");
-  signIn({ userId: "user_2admin", orgId: organizationId, orgRole: role, orgPermissions: [] });
+  await signIn({ userId: "user_2admin", orgId: organizationId, orgRole: role, orgPermissions: [] });
   clerk.publicMetadata = {};
 
   const response = await TENANT_FLAGS(new Request(await readUrl("/api/feature-flags")));
@@ -376,7 +388,7 @@ afterAll(async () => {
 
 describe("governing a rollout (§36)", () => {
   it("gives a capability a global default, so it starts off for everyone", async () => {
-    asSuperAdmin();
+    await asSuperAdmin();
 
     const response = await writeDefault(KEY, { environment: ENVIRONMENT, enabled: false });
     const { data } = (await response.json()) as WriteBody;
@@ -388,7 +400,7 @@ describe("governing a rollout (§36)", () => {
   });
 
   it("turns it on for one pilot municipality and nobody else (§26)", async () => {
-    asSuperAdmin();
+    await asSuperAdmin();
 
     await writeOverride(KEY, sanRoqueId, { environment: ENVIRONMENT, enabled: true });
 
@@ -399,7 +411,7 @@ describe("governing a rollout (§36)", () => {
   });
 
   it("sets a different value per environment, so development runs ahead of production", async () => {
-    asSuperAdmin();
+    await asSuperAdmin();
 
     await writeDefault(KEY, { environment: "development", enabled: true });
     await writeDefault(KEY, { environment: "production", enabled: false });
@@ -412,7 +424,7 @@ describe("governing a rollout (§36)", () => {
   });
 
   it("targets a flag by role, releasing administrative functionality first (§27)", async () => {
-    asSuperAdmin();
+    await asSuperAdmin();
 
     await writeOverride(KEY, sanRoqueId, {
       environment: ENVIRONMENT,
@@ -434,7 +446,7 @@ describe("governing a rollout (§36)", () => {
   });
 
   it("attaches JSON configuration without a deployment (§28)", async () => {
-    asSuperAdmin();
+    await asSuperAdmin();
 
     await writeDefault("bulk_import", {
       environment: ENVIRONMENT,
@@ -449,7 +461,7 @@ describe("governing a rollout (§36)", () => {
   });
 
   it("keeps a feature's parameters and its role targeting apart (ADR-0009)", async () => {
-    asSuperAdmin();
+    await asSuperAdmin();
 
     await writeOverride("bulk_import", sanRoqueId, {
       environment: ENVIRONMENT,
@@ -470,7 +482,7 @@ describe("governing a rollout (§36)", () => {
   });
 
   it("removes the targeting on request, leaving the layer below to stand", async () => {
-    asSuperAdmin();
+    await asSuperAdmin();
 
     await writeDefault(KEY, { environment: ENVIRONMENT, enabled: true, roles: [MUNICIPAL_ADMIN] });
     await writeDefault(KEY, { environment: ENVIRONMENT, roles: null });
@@ -486,7 +498,7 @@ describe("governing a rollout (§36)", () => {
 
 describe("rollout status (§36)", () => {
   it("answers which municipalities have the flag on, in one response", async () => {
-    asSuperAdmin();
+    await asSuperAdmin();
 
     await writeOverride(KEY, sanRoqueId, { environment: ENVIRONMENT, enabled: true });
 
@@ -506,7 +518,7 @@ describe("rollout status (§36)", () => {
   });
 
   it("shows every environment at once, which is what per-environment rollout is for", async () => {
-    asSuperAdmin();
+    await asSuperAdmin();
 
     await writeDefault(KEY, { environment: "development", enabled: true });
 
@@ -531,7 +543,7 @@ describe("rollout status (§36)", () => {
   });
 
   it("lists every declared key with its counts (§88)", async () => {
-    asSuperAdmin();
+    await asSuperAdmin();
 
     await writeOverride(KEY, sanRoqueId, { environment: ENVIRONMENT, enabled: true });
 
@@ -548,7 +560,7 @@ describe("rollout status (§36)", () => {
   });
 
   it("refuses a key §88 does not declare", async () => {
-    asSuperAdmin();
+    await asSuperAdmin();
 
     const response = await rolloutOf("teleportation");
 
@@ -561,14 +573,14 @@ describe("rollout status (§36)", () => {
 
 describe("turning a flag off (§36: without a release)", () => {
   it("takes effect on the next evaluation in the writing instance", async () => {
-    asSuperAdmin();
+    await asSuperAdmin();
 
     await writeOverride(KEY, sanRoqueId, { environment: ENVIRONMENT, enabled: true });
     expect(await readAsMember(SAN_ROQUE_HOST, SAN_ROQUE_ORG)).toMatchObject({ [KEY]: true });
 
     const invalidate = vi.spyOn(featureFlagRowCache, "invalidate");
 
-    asSuperAdmin();
+    await asSuperAdmin();
     await writeOverride(KEY, sanRoqueId, { environment: ENVIRONMENT, enabled: false });
 
     // The write drops this instance's §34 cache, so the administrator's own
@@ -584,7 +596,7 @@ describe("turning a flag off (§36: without a release)", () => {
 
 describe("the audit row every change leaves (§37, §84)", () => {
   it("records a creation with the whole of the new state", async () => {
-    asSuperAdmin();
+    await asSuperAdmin();
 
     // `household_registry` has a seeded global row, so a *municipality* row is
     // the one that does not exist yet.
@@ -609,7 +621,7 @@ describe("the audit row every change leaves (§37, §84)", () => {
   });
 
   it("records an enablement and a disablement by the transition, not the route", async () => {
-    asSuperAdmin();
+    await asSuperAdmin();
 
     await writeDefault(KEY, { environment: ENVIRONMENT, enabled: true });
     await writeDefault(KEY, { environment: ENVIRONMENT, enabled: false });
@@ -631,7 +643,7 @@ describe("the audit row every change leaves (§37, §84)", () => {
   });
 
   it("names role targeting as the field that changed, not the column (ADR-0009)", async () => {
-    asSuperAdmin();
+    await asSuperAdmin();
 
     await writeDefault(KEY, { environment: ENVIRONMENT, enabled: true });
     await writeDefault(KEY, { environment: ENVIRONMENT, roles: [MUNICIPAL_ADMIN] });
@@ -647,7 +659,7 @@ describe("the audit row every change leaves (§37, §84)", () => {
   });
 
   it("records a write that changes nothing, because the invocation is the fact", async () => {
-    asSuperAdmin();
+    await asSuperAdmin();
 
     await writeDefault(KEY, { environment: ENVIRONMENT, enabled: true });
     // The same value again: the contract admits it — the caller named a field
@@ -668,7 +680,7 @@ describe("the audit row every change leaves (§37, §84)", () => {
   });
 
   it("records a configuration change as an update, with both values", async () => {
-    asSuperAdmin();
+    await asSuperAdmin();
 
     await writeDefault("bulk_import", {
       environment: ENVIRONMENT,
@@ -689,7 +701,7 @@ describe("the audit row every change leaves (§37, §84)", () => {
   });
 
   it("leaves no audit row when the write itself fails (CODING_STANDARDS 4.2)", async () => {
-    asSuperAdmin();
+    await asSuperAdmin();
 
     // A NUL character is valid JSON and cannot be stored in `jsonb`, so the
     // write fails inside the transaction — a genuine mid-write failure rather
@@ -706,7 +718,7 @@ describe("the audit row every change leaves (§37, §84)", () => {
   });
 
   it("rolls the change back when the audit row fails (§84)", async () => {
-    asSuperAdmin();
+    await asSuperAdmin();
 
     audit.failWith = new Error("audit_logs is unavailable");
 
@@ -723,7 +735,7 @@ describe("the audit row every change leaves (§37, §84)", () => {
 describe("who may do any of this (§21.4, CODING_STANDARDS 8.2)", () => {
   it("refuses a caller holding no platform grant", async () => {
     beginRequest(PLATFORM_HOST);
-    signIn({ userId: "user_2nobody" });
+    await signIn({ userId: "user_2nobody" });
 
     const write = await writeDefault(KEY, { environment: ENVIRONMENT, enabled: true });
 
@@ -736,7 +748,7 @@ describe("who may do any of this (§21.4, CODING_STANDARDS 8.2)", () => {
 
   it("refuses the same call inside a tenant hostname, however privileged the membership", async () => {
     beginRequest(SAN_ROQUE_HOST);
-    signIn({
+    await signIn({
       userId: "user_2super",
       orgId: SAN_ROQUE_ORG,
       orgRole: MUNICIPAL_ADMIN,
@@ -754,7 +766,7 @@ describe("who may do any of this (§21.4, CODING_STANDARDS 8.2)", () => {
 
   it("gains nothing from the same-named organization permission", async () => {
     beginRequest(PLATFORM_HOST);
-    signIn({
+    await signIn({
       userId: "user_2admin",
       orgId: SAN_ROQUE_ORG,
       orgRole: MUNICIPAL_ADMIN,
@@ -774,7 +786,7 @@ describe("who may do any of this (§21.4, CODING_STANDARDS 8.2)", () => {
 
 describe("what a write may say (CODING_STANDARDS 2.4)", () => {
   it("refuses an unknown flag key", async () => {
-    asSuperAdmin();
+    await asSuperAdmin();
 
     const response = await writeDefault("teleportation", {
       environment: ENVIRONMENT,
@@ -786,7 +798,7 @@ describe("what a write may say (CODING_STANDARDS 2.4)", () => {
   });
 
   it("refuses an unknown environment", async () => {
-    asSuperAdmin();
+    await asSuperAdmin();
 
     const response = await writeDefault(KEY, { environment: "staging", enabled: true });
 
@@ -795,7 +807,7 @@ describe("what a write may say (CODING_STANDARDS 2.4)", () => {
   });
 
   it("refuses a config that is not an object", async () => {
-    asSuperAdmin();
+    await asSuperAdmin();
 
     for (const config of [["a"], "config", 5]) {
       expect((await writeDefault(KEY, { environment: ENVIRONMENT, config })).status).toBe(422);
@@ -805,7 +817,7 @@ describe("what a write may say (CODING_STANDARDS 2.4)", () => {
   });
 
   it("refuses a patch that changes nothing", async () => {
-    asSuperAdmin();
+    await asSuperAdmin();
 
     const response = await writeDefault(KEY, { environment: ENVIRONMENT });
 
@@ -815,7 +827,7 @@ describe("what a write may say (CODING_STANDARDS 2.4)", () => {
   });
 
   it("refuses an override for a municipality that does not exist", async () => {
-    asSuperAdmin();
+    await asSuperAdmin();
 
     const response = await writeOverride(KEY, "0195a1b2-c3d4-7abc-8def-0123456789ab", {
       environment: ENVIRONMENT,
@@ -827,7 +839,7 @@ describe("what a write may say (CODING_STANDARDS 2.4)", () => {
   });
 
   it("still configures a withdrawn municipality, and says it is withdrawn", async () => {
-    asSuperAdmin();
+    await asSuperAdmin();
 
     await db
       .update(municipalities)
@@ -844,7 +856,7 @@ describe("what a write may say (CODING_STANDARDS 2.4)", () => {
     // is the status, so a tenant nobody is serving is not read as a live one.
     expect(response.status).toBe(200);
 
-    asSuperAdmin();
+    await asSuperAdmin();
 
     const { data } = (await (await rolloutOf(KEY)).json()) as RolloutBody;
     const environment = data?.environments.find((entry) => entry.environment === ENVIRONMENT);

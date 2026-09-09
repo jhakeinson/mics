@@ -25,11 +25,18 @@ import { statusAfter, type MembershipEvent } from "./membership-event";
  * shape `src/modules/audit/writer.ts` has: an insert writes a tenant, it does
  * not filter by one.
  *
- * So there is no untenanted *read* of a tenant-owned table here, and there is
- * deliberately no read of `users` at all: a query answering "who are this
- * tenant's users" needs the predicate and therefore needs a request context, so
- * it belongs to §56's surface and the ticket that builds it — not here, where
- * there would be no context to apply.
+ * The one read of `users` below is the same shape of exception, and the only
+ * one: `findActorMemberships` is keyed by the `clerk_user_id` the *verified
+ * session* named, and it exists because §16.5's status check runs before the
+ * hostname has been resolved, so there is no tenant in hand to filter by — the
+ * whole point of checking status first is that the answer is the same on every
+ * hostname and cannot be used to probe which municipalities exist (§15).
+ * `users_clerk_user_id_idx` is declared for exactly this lookup. It is not a
+ * hole: the key is the actor's own identity rather than anything a caller sent,
+ * and every row it can return is one of that actor's own memberships. A query
+ * answering "who are *this tenant's* users" is a different question, needs the
+ * predicate and therefore needs a request context, and belongs to §56's surface
+ * and the ticket that builds it.
  */
 
 export type { UserStatus };
@@ -139,4 +146,54 @@ export async function upsertMirroredMembership(
     .returning({ id: users.id });
 
   return applied.length > 0;
+}
+
+/**
+ * One of the actor's mirrored memberships (§16.2).
+ *
+ * A read model and never an authorization: the role is here for §56's listing
+ * and for the `actor_role` §46 records, and the permission decision is still the
+ * session claims read through the SDK (§16.1). `barangayId` is the one field
+ * that is MICS's own and that Clerk cannot answer (§22.1), which is what session
+ * resolution narrows an actor's scope by.
+ */
+export type MirroredMembership = {
+  readonly id: string;
+  readonly municipalityId: string;
+  readonly clerkOrgId: string;
+  readonly role: string;
+  readonly barangayId: string | null;
+  readonly status: UserStatus;
+};
+
+/**
+ * Every membership the mirror holds for one Clerk user.
+ *
+ * All of them rather than the one organization's, because the two questions
+ * session resolution asks arrive at different moments and must not cost two
+ * queries: §16.5's status check runs before the hostname is resolved, and the
+ * actor row that names `actor_id`, `actor_role` and the barangay scope is only
+ * choosable once reconciliation has settled which organization is serving the
+ * request (§20.1). One read answers both, memoized for the request by
+ * `./actor` (ADR-0002).
+ *
+ * Closed-out memberships are included. A row whose status is `INACTIVE` is
+ * retained deliberately (§46, `statusAfter`), and hiding it here would make the
+ * status check unable to see the state it exists to refuse.
+ */
+export async function findActorMemberships(
+  db: SchemaDatabase,
+  clerkUserId: string,
+): Promise<MirroredMembership[]> {
+  return db
+    .select({
+      id: users.id,
+      municipalityId: users.municipalityId,
+      clerkOrgId: users.clerkOrgId,
+      role: users.role,
+      barangayId: users.barangayId,
+      status: users.status,
+    })
+    .from(users)
+    .where(eq(users.clerkUserId, clerkUserId));
 }

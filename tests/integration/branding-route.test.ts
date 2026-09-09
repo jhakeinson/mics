@@ -130,6 +130,7 @@ const { currentScopeKey } = await import("@/lib/api/server-fetch");
 const { SCOPE_KEY_PARAM } = await import("@/lib/api/scope-key");
 const { GET, PATCH } = await import("@/app/api/branding/route");
 const { tenantCacheTag } = await import("@/lib/api/tenant-cache");
+const { mirrorMembership } = await import("../helpers/mirror");
 
 const CORRELATION_ID = "3f2504e0-4f89-41d3-9a0c-0305e82c3339";
 
@@ -184,24 +185,39 @@ function beginRequest(host: string, inbound: Record<string, string> = {}): void 
   request.headers = headers;
 }
 
-function signIn(session: {
+async function signIn(session: {
   userId: string;
   orgId?: string;
   orgRole?: string;
   orgPermissions?: string[];
-}): void {
+}): Promise<void> {
   clerk.session = {
     userId: session.userId,
     orgId: session.orgId,
     orgRole: session.orgRole,
     orgPermissions: session.orgPermissions,
   };
+
+  // The mirror row behind the membership Clerk asserts: session resolution
+  // names its actor from `users`, and a tenant request with no row is refused
+  // before this surface (§16.2, #59).
+  if (session.orgId) {
+    await mirrorMembership(db, {
+      municipalityId: session.orgId === SAN_ROQUE_ORG ? sanRoqueId : exampleCityId,
+      clerkOrgId: session.orgId,
+      clerkUserId: session.userId,
+      role: session.orgRole ?? "org:municipal_employee",
+    });
+  }
 }
 
 /** A San Roque municipal administrator, holding whichever grants a case needs. */
-function signInAtSanRoque(orgPermissions: string[], orgRole = "org:municipal_admin"): void {
+async function signInAtSanRoque(
+  orgPermissions: string[],
+  orgRole = "org:municipal_admin",
+): Promise<void> {
   beginRequest(SAN_ROQUE_HOST);
-  signIn({ userId: "user_2admin", orgId: SAN_ROQUE_ORG, orgRole, orgPermissions });
+  await signIn({ userId: "user_2admin", orgId: SAN_ROQUE_ORG, orgRole, orgPermissions });
 }
 
 /**
@@ -303,7 +319,7 @@ afterAll(async () => {
 
 describe("reading the tenant's branding", () => {
   it("answers the hostname's own branding to an actor holding org:branding:read", async () => {
-    signInAtSanRoque(BRANDING_READER);
+    await signInAtSanRoque(BRANDING_READER);
 
     const response = await read();
 
@@ -315,7 +331,7 @@ describe("reading the tenant's branding", () => {
   });
 
   it("refuses an actor who does not hold org:branding:read", async () => {
-    signInAtSanRoque(["org:resident:read"]);
+    await signInAtSanRoque(["org:resident:read"]);
 
     const response = await read();
 
@@ -328,7 +344,7 @@ describe("reading the tenant's branding", () => {
       .delete(municipalityBranding)
       .where(eq(municipalityBranding.municipalityId, sanRoqueId));
 
-    signInAtSanRoque(BRANDING_READER);
+    await signInAtSanRoque(BRANDING_READER);
 
     const response = await read();
 
@@ -337,7 +353,7 @@ describe("reading the tenant's branding", () => {
   });
 
   it("never answers another municipality's branding, whatever the body or query says", async () => {
-    signInAtSanRoque(BRANDING_READER);
+    await signInAtSanRoque(BRANDING_READER);
 
     const url = await readUrl();
 
@@ -353,7 +369,7 @@ describe("reading the tenant's branding", () => {
 
 describe("updating the tenant's branding", () => {
   it("requires org:branding:update, which reading does not grant", async () => {
-    signInAtSanRoque(BRANDING_READER);
+    await signInAtSanRoque(BRANDING_READER);
 
     const response = await update({ appName: "San Roque Portal" });
 
@@ -365,7 +381,7 @@ describe("updating the tenant's branding", () => {
   });
 
   it("persists what the patch names and leaves the rest alone", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     const response = await update({ appName: "San Roque Portal", primaryColor: "#0e7490" });
 
@@ -379,7 +395,7 @@ describe("updating the tenant's branding", () => {
   });
 
   it("writes the branding row and its audit row in one transaction (§84)", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     await update({ headerText: "Municipality of San Roque, Northern Samar" });
 
@@ -398,7 +414,7 @@ describe("updating the tenant's branding", () => {
   });
 
   it("rolls the branding row back when its audit row cannot be written (§84)", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
     audit.failure = new Error("the audit row could not be written");
 
     const response = await update({ appName: "San Roque Portal" });
@@ -417,7 +433,7 @@ describe("updating the tenant's branding", () => {
       .delete(municipalityBranding)
       .where(eq(municipalityBranding.municipalityId, sanRoqueId));
 
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
     audit.failure = new Error("the audit row could not be written");
 
     await update({ appName: "San Roque Portal" });
@@ -426,7 +442,7 @@ describe("updating the tenant's branding", () => {
   });
 
   it("records the before and after values of what changed (story 16)", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     // `footerText` is re-sent unchanged on purpose: a field the administrator
     // retyped identically is not a change, and must not appear in the trail.
@@ -443,7 +459,7 @@ describe("updating the tenant's branding", () => {
   });
 
   it("rejects an unreadable colour and writes neither row (story 7)", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     const response = await update({ primaryColor: "#767676" });
 
@@ -456,7 +472,7 @@ describe("updating the tenant's branding", () => {
   });
 
   it("rejects a colour crafted to escape the style declaration", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     const response = await update({
       accentColor: "#0e7490; background-image: url(https://evil.example/x)",
@@ -469,7 +485,7 @@ describe("updating the tenant's branding", () => {
   });
 
   it("refuses a patch that names no field at all", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     const response = await update({});
 
@@ -482,7 +498,7 @@ describe("updating the tenant's branding", () => {
       .delete(municipalityBranding)
       .where(eq(municipalityBranding.municipalityId, sanRoqueId));
 
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     const response = await update({ appName: "San Roque Portal" });
 
@@ -493,7 +509,7 @@ describe("updating the tenant's branding", () => {
   });
 
   it("clears a colour back to the platform theme when the patch sends null", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     await update({ primaryColor: null });
 
@@ -509,7 +525,7 @@ describe("a save reaching the application's rendering", () => {
    * saves a palette and is handed back the one they replaced.
    */
   it("invalidates the tenant's cached reads once the save has committed", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     await update({ primaryColor: "#0e7490" });
 
@@ -517,7 +533,7 @@ describe("a save reaching the application's rendering", () => {
   });
 
   it("invalidates nothing when the save was refused", async () => {
-    signInAtSanRoque(BRANDING_READER);
+    await signInAtSanRoque(BRANDING_READER);
 
     await update({ primaryColor: "#0e7490" });
 
@@ -525,7 +541,7 @@ describe("a save reaching the application's rendering", () => {
   });
 
   it("invalidates nothing when the transaction rolled back", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
     audit.failure = new Error("the audit row could not be written");
 
     await update({ primaryColor: "#0e7490" });
@@ -537,7 +553,7 @@ describe("a save reaching the application's rendering", () => {
   });
 
   it("never invalidates another municipality's reads", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     await update({ primaryColor: "#0e7490" });
 
@@ -547,7 +563,7 @@ describe("a save reaching the application's rendering", () => {
 
 describe("an update naming another municipality", () => {
   it("changes the hostname's tenant, never the id in the body (§14)", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     await update({ municipalityId: exampleCityId, appName: "Not Example City" });
 
@@ -561,7 +577,7 @@ describe("an update naming another municipality", () => {
     // A San Roque administrator who reaches Example City's hostname: a member
     // of neither the organization nor the municipality there.
     beginRequest(EXAMPLE_CITY_HOST);
-    signIn({
+    await signIn({
       userId: "user_2admin",
       orgId: SAN_ROQUE_ORG,
       orgRole: "org:municipal_admin",
@@ -573,7 +589,7 @@ describe("an update naming another municipality", () => {
     // The same answer a hostname that names no municipality at all gets
     // (§15, CODING_STANDARDS 7.2).
     beginRequest("nowhere.localhost:3000");
-    signIn({ userId: "user_2admin", orgId: SAN_ROQUE_ORG, orgRole: "org:municipal_admin" });
+    await signIn({ userId: "user_2admin", orgId: SAN_ROQUE_ORG, orgRole: "org:municipal_admin" });
 
     const unknown = await update({ appName: "Not Anywhere" });
 
@@ -589,7 +605,7 @@ describe("an actor whose scope reaches no municipality-wide row", () => {
   it("is refused even holding the permission (CODING_STANDARDS 1.3, 1.4)", async () => {
     // A barangay role holds no barangay until Phase 5 assigns one (§56.1), so
     // its scope is absent — and an absent scope denies rather than widens.
-    signInAtSanRoque(BRANDING_EDITOR, "org:barangay_admin");
+    await signInAtSanRoque(BRANDING_EDITOR, "org:barangay_admin");
 
     const response = await update({ appName: "San Roque Portal" });
 

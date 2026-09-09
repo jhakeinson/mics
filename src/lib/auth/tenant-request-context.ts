@@ -74,10 +74,9 @@ export type ScopedRequestContext = TenantRequestContext & { readonly scope: Scop
  *
  * `FORBIDDEN`, not `NOT_FOUND`: the actor is a member of this municipality and
  * already knows it exists, so refusing them discloses nothing about another
- * tenant (CODING_STANDARDS 7.2). For the whole of Phase 2 this is every
- * barangay-scoped role, because the assignment lives in the `users` mirror
- * (§56.1) — no access, which is the correct reading of an unassigned role
- * rather than a gap.
+ * tenant (CODING_STANDARDS 7.2). It catches a barangay-scoped role whose mirror
+ * row carries no barangay yet (§56.1) — no access, which is the correct reading
+ * of an unassigned role rather than a gap.
  */
 export function requireScope(context: TenantRequestContext): ScopedRequestContext {
   if (context.scope === null) {
@@ -99,8 +98,8 @@ export function requireScope(context: TenantRequestContext): ScopedRequestContex
  * served: neither `municipality_branding` nor `feature_flags` carries a
  * `barangay_id`, and treating a row without one as everyone's row is precisely
  * the silent match-everything CODING_STANDARDS 1.4 warns about. An absent
- * scope — every barangay role until Phase 5 assigns one (§56.1) — is refused
- * by `requireScope` before this is reached.
+ * scope — a barangay role with no barangay assigned (§56.1) — is refused by
+ * `requireScope` before this is reached.
  *
  * `FORBIDDEN`, not `NOT_FOUND`: the actor is a member of this municipality and
  * already knows it exists, so refusing them discloses nothing about another

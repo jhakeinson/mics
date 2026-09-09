@@ -7,9 +7,12 @@
  * `upsertMirroredMembership` directly could mirror a membership with nothing
  * recording that the delivery had been applied, which is the whole mechanism.
  *
- * Nothing reads the mirror in production yet: this ticket ends with rows that
- * are correct under replay and reordering, and the next one points session
- * resolution at them (§16.5, §22.1).
+ * The read half is `actorMemberships`, and it is the only one: session
+ * resolution asks for the current actor's own memberships, once per request, and
+ * gets the status §16.5 refuses on, the `actor_id` and `actor_role` §46 records,
+ * and the barangay §22.1 narrows scope by. A query answering "who are this
+ * tenant's users" is §56's surface and needs a request context to carry the
+ * tenant predicate, so it is not here.
  */
 export { verifyClerkWebhook, SVIX_MESSAGE_ID_HEADER } from "./clerk-signature";
 export {
@@ -26,4 +29,5 @@ export {
   type MembershipMirrorOutcome,
   type WebhookDeliveryOutcome,
 } from "./mirror";
-export type { UserStatus } from "./repository";
+export { actorMemberships } from "./actor";
+export type { MirroredMembership, UserStatus } from "./repository";

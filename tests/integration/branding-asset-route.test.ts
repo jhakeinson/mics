@@ -147,6 +147,7 @@ const { POST } = await import("@/app/api/branding/assets/route");
 const { PATCH } = await import("@/app/api/branding/route");
 const { BRANDING_ASSET_SPECS } = await import("@/modules/branding/asset");
 const { tenantCacheTag } = await import("@/lib/api/tenant-cache");
+const { mirrorMembership } = await import("../helpers/mirror");
 
 const CORRELATION_ID = "3f2504e0-4f89-41d3-9a0c-0305e82c3339";
 
@@ -195,13 +196,31 @@ function beginRequest(host: string): void {
   request.headers = headers;
 }
 
-function signInAt(host: string, orgId: string, orgPermissions: string[], orgRole = "org:municipal_admin"): void {
+async function signInAt(
+  host: string,
+  orgId: string,
+  orgPermissions: string[],
+  orgRole = "org:municipal_admin",
+): Promise<void> {
   beginRequest(host);
   clerk.session = { userId: "user_2admin", orgId, orgRole, orgPermissions };
+
+  // The mirror row behind the membership Clerk asserts: session resolution
+  // names its actor from `users`, and a tenant request with no row is refused
+  // before this surface (§16.2, #59).
+  await mirrorMembership(db, {
+    municipalityId: orgId === SAN_ROQUE_ORG ? sanRoqueId : exampleCityId,
+    clerkOrgId: orgId,
+    clerkUserId: "user_2admin",
+    role: orgRole,
+  });
 }
 
-function signInAtSanRoque(orgPermissions: string[], orgRole = "org:municipal_admin"): void {
-  signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG, orgPermissions, orgRole);
+async function signInAtSanRoque(
+  orgPermissions: string[],
+  orgRole = "org:municipal_admin",
+): Promise<void> {
+  await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG, orgPermissions, orgRole);
 }
 
 /** The upload as it arrives: multipart, with the two parts the route reads. */
@@ -301,7 +320,7 @@ afterAll(async () => {
 
 describe("publishing an asset", () => {
   it("stores the uploaded logo and puts the URL storage returned on the branding row", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     const response = await upload({ kind: "logo", file: pngFile() });
     const body = await bodyOf(response);
@@ -313,7 +332,7 @@ describe("publishing an asset", () => {
   });
 
   it("publishes a favicon to the favicon column and leaves the logo alone", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     const response = await upload({ kind: "favicon", file: pngFile() });
 
@@ -325,7 +344,7 @@ describe("publishing an asset", () => {
   });
 
   it("files the object under the hostname's tenant and under nobody else", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     await upload({ kind: "logo", file: pngFile() });
 
@@ -335,7 +354,7 @@ describe("publishing an asset", () => {
   });
 
   it("serves the asset as the type the bytes are, not the type the client declared", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     await upload({
       kind: "logo",
@@ -351,7 +370,7 @@ describe("publishing an asset", () => {
    * not be refused over which spelling the operating system handed over.
    */
   it("publishes an icon declared under its Microsoft media type", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     const bytes = new Uint8Array(new ArrayBuffer(64));
 
@@ -370,17 +389,17 @@ describe("publishing an asset", () => {
   });
 
   it("gives every save a fresh object, so a replaced seal is not served from cache", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     await upload({ kind: "logo", file: pngFile() });
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
     await upload({ kind: "logo", file: pngFile() });
 
     expect(blob.calls[0]!.pathname).not.toBe(blob.calls[1]!.pathname);
   });
 
   it("writes the branding row and its audit row in one transaction (§84)", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     const response = await upload({ kind: "logo", file: pngFile() });
     const events = await auditRowsFor(sanRoqueId);
@@ -397,7 +416,7 @@ describe("publishing an asset", () => {
   });
 
   it("rolls the URL back when the audit row cannot be written (§84)", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
     audit.failure = new Error("the audit row could not be written");
 
     const response = await upload({ kind: "logo", file: pngFile() });
@@ -407,7 +426,7 @@ describe("publishing an asset", () => {
   });
 
   it("invalidates the tenant's cached reads once the upload has committed", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     await upload({ kind: "logo", file: pngFile() });
 
@@ -425,7 +444,7 @@ describe("refusing an upload", () => {
   };
 
   it("refuses a wrong-typed file", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     const response = await upload({
       kind: "logo",
@@ -440,7 +459,7 @@ describe("refusing an upload", () => {
   });
 
   it("refuses an oversized file", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     const response = await upload({
       kind: "logo",
@@ -452,7 +471,7 @@ describe("refusing an upload", () => {
   });
 
   it("holds a favicon to the favicon limit, not the logo's", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     // Comfortably a valid logo, and comfortably too big for a tab icon.
     const size = BRANDING_ASSET_SPECS.favicon.maximumBytes + 1;
@@ -470,7 +489,7 @@ describe("refusing an upload", () => {
    * (CODING_STANDARDS 1.6): an SVG announced as a PNG is refused on its bytes.
    */
   it("refuses a document disguised as an image", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     const response = await upload({
       kind: "logo",
@@ -484,7 +503,7 @@ describe("refusing an upload", () => {
   });
 
   it("refuses an empty file", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     const response = await upload({
       kind: "logo",
@@ -496,7 +515,7 @@ describe("refusing an upload", () => {
   });
 
   it("refuses an upload naming no asset kind", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     const response = await upload({ file: pngFile() });
 
@@ -505,7 +524,7 @@ describe("refusing an upload", () => {
   });
 
   it("refuses a kind that is not one of ours", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     const response = await upload({ kind: "headerBackground", file: pngFile() });
 
@@ -514,7 +533,7 @@ describe("refusing an upload", () => {
   });
 
   it("refuses a file part that is text rather than a file", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     const response = await upload({ kind: "logo", file: "https://evil.example/seal.png" });
 
@@ -523,7 +542,7 @@ describe("refusing an upload", () => {
   });
 
   it("refuses a body that is not multipart at all", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     const response = await POST(
       new Request(`http://${SAN_ROQUE_HOST}/api/branding/assets`, {
@@ -538,7 +557,7 @@ describe("refusing an upload", () => {
   });
 
   it("refuses a body whose announced length is beyond any asset's limit", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     const response = await POST(
       new Request(`http://${SAN_ROQUE_HOST}/api/branding/assets`, {
@@ -559,7 +578,7 @@ describe("refusing an upload", () => {
 
 describe("who may upload", () => {
   it("refuses an actor holding only org:branding:read", async () => {
-    signInAtSanRoque(BRANDING_READER);
+    await signInAtSanRoque(BRANDING_READER);
 
     const response = await upload({ kind: "logo", file: pngFile() });
 
@@ -583,7 +602,7 @@ describe("who may upload", () => {
    * (CODING_STANDARDS 1.3, 1.4), branding included.
    */
   it("refuses a barangay-scoped actor", async () => {
-    signInAtSanRoque(BRANDING_EDITOR, "org:barangay_admin");
+    await signInAtSanRoque(BRANDING_EDITOR, "org:barangay_admin");
 
     const response = await upload({ kind: "logo", file: pngFile() });
 
@@ -597,7 +616,7 @@ describe("who may upload", () => {
    * in on Example City's hostname reaches neither municipality's branding.
    */
   it("never writes another municipality's branding from another hostname", async () => {
-    signInAt(EXAMPLE_CITY_HOST, SAN_ROQUE_ORG, BRANDING_EDITOR);
+    await signInAt(EXAMPLE_CITY_HOST, SAN_ROQUE_ORG, BRANDING_EDITOR);
 
     const response = await upload({ kind: "logo", file: pngFile() });
 
@@ -616,7 +635,7 @@ describe("the URL cannot be typed instead of uploaded", () => {
    * there is not a change, it is nothing.
    */
   it("ignores a logoUrl sent to the branding patch", async () => {
-    signInAtSanRoque(BRANDING_EDITOR);
+    await signInAtSanRoque(BRANDING_EDITOR);
 
     const response = await PATCH(
       new Request(`http://${SAN_ROQUE_HOST}/api/branding`, {

@@ -126,10 +126,12 @@ _Avoid_: Opt-in, subscription, tenant rollout, enablement
 **Users Mirror**:
 The `users` table — MICS's own copy of Clerk organization membership, plus the
 `barangay_id` Clerk has no field for (§16.2, §22.1). A **read model**: it
-answers *who are this tenant's users*, *which barangay is this one scoped to*
-and *what role did this actor hold at the time*, and it is never consulted for
-a permission decision, which comes from the session claims (§16.1). Written
-only by the membership webhook.
+answers *who are this tenant's users*, *which barangay is this one scoped to*,
+*what role did this actor hold at the time* and *is this account still active*
+(§56.2), and it is never consulted for a permission decision, which comes from
+the session claims (§16.1). Session resolution reads the current actor's own
+rows once per request, which is where a `Request Context` gets its `actorId`,
+its `actorRole` and its barangay scope. Written only by the membership webhook.
 _Avoid_: User table (understates that it is a copy), user cache, member
 directory
 

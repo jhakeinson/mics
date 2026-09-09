@@ -17,6 +17,7 @@ import {
   featureFlags,
   municipalities,
   systemSettings,
+  users,
 } from "@/db/schema";
 import { CORRELATION_HEADER } from "@/lib/logging/correlation";
 
@@ -144,6 +145,7 @@ const { GET: LIST, POST: CREATE } = await import("@/app/api/barangays/route");
 const { PATCH: EDIT } = await import("@/app/api/barangays/[id]/route");
 const { PUT: SET_STATUS } =
   await import("@/app/api/barangays/[id]/status/route");
+const { mirrorMembership } = await import("../helpers/mirror");
 
 const CORRELATION_ID = "1c9d2f45-2b7e-4f0a-9c31-4f7a2d5b8e10";
 
@@ -219,14 +221,15 @@ function beginRequest(
  * — which is the only way a request to this surface exists (§14,
  * CODING_STANDARDS 1.1).
  */
-function signIn(options: {
+async function signIn(options: {
   host: string;
   organizationId: string;
   path?: string;
   role?: string;
   permissions?: string[];
   inbound?: Record<string, string>;
-}): void {
+  barangayId?: string | null;
+}): Promise<void> {
   beginRequest(options.host, options.path ?? "/api/barangays", options.inbound);
   clerk.session = {
     userId: "user_2admin",
@@ -235,15 +238,26 @@ function signIn(options: {
     orgPermissions: options.permissions ?? ALL_GRANTS,
   };
   clerk.publicMetadata = {};
+
+  // The mirror row behind the membership Clerk is asserting: since #59 session
+  // resolution names its actor from `users`, and a tenant request with no row
+  // is refused before this surface is reached (§16.2).
+  await mirrorMembership(db, {
+    municipalityId: options.organizationId === SAN_ROQUE_ORG ? sanRoqueId : exampleCityId,
+    clerkOrgId: options.organizationId,
+    clerkUserId: "user_2admin",
+    role: options.role ?? MUNICIPAL_ADMIN,
+    barangayId: options.barangayId ?? null,
+  });
 }
 
 /** San Roque's own administrator, holding all three of §21.3's barangay grants. */
-function asSanRoqueAdmin(permissions: string[] = ALL_GRANTS): void {
-  signIn({ host: SAN_ROQUE_HOST, organizationId: SAN_ROQUE_ORG, permissions });
+async function asSanRoqueAdmin(permissions: string[] = ALL_GRANTS): Promise<void> {
+  await signIn({ host: SAN_ROQUE_HOST, organizationId: SAN_ROQUE_ORG, permissions });
 }
 
-function asExampleCityAdmin(permissions: string[] = ALL_GRANTS): void {
-  signIn({
+async function asExampleCityAdmin(permissions: string[] = ALL_GRANTS): Promise<void> {
+  await signIn({
     host: EXAMPLE_CITY_HOST,
     organizationId: EXAMPLE_CITY_ORG,
     permissions,
@@ -330,7 +344,7 @@ const barangayAudit = () =>
 async function createdBarangay(
   overrides: Record<string, unknown> = {},
 ): Promise<NonNullable<BarangayBody["data"]>> {
-  asSanRoqueAdmin();
+  await asSanRoqueAdmin();
 
   const response = await create(barangayInput(overrides));
   const { data } = (await response.json()) as BarangayBody;
@@ -391,6 +405,8 @@ beforeEach(async () => {
     ),
   );
 
+  await db.delete(users);
+
   // The seed's own barangays would make every assertion below about a roster
   // rather than about the write under test; the fixture each case needs is the
   // one it creates. `tests/integration/seed.test.ts` covers the demo rows.
@@ -413,7 +429,7 @@ describe("a name unique only within a municipality (§60)", () => {
     // The same name, a different tenant, and nothing else different: the
     // second municipality's setup must not be impossible because the first got
     // there first.
-    asExampleCityAdmin();
+    await asExampleCityAdmin();
 
     const response = await create(barangayInput(), EXAMPLE_CITY_HOST);
 
@@ -497,7 +513,7 @@ describe("a name unique only within a municipality (§60)", () => {
     // (CODING_STANDARDS 7.2, ADR-0015).
     const first = await createdBarangay();
 
-    asExampleCityAdmin();
+    await asExampleCityAdmin();
 
     const response = await create(
       { name: "Poblacion", psgcCode: first.psgcCode },
@@ -625,7 +641,7 @@ describe("managing the municipality's barangays (§55)", () => {
   });
 
   it("refuses a body with no name and no code at all", async () => {
-    asSanRoqueAdmin();
+    await asSanRoqueAdmin();
 
     expect((await create({})).status).toBe(422);
     expect((await create({ name: "  " })).status).toBe(422);
@@ -729,10 +745,10 @@ describe("deactivation is a status change, never a delete (§47)", () => {
   it("cascades to nothing: the other municipality's roster is untouched", async () => {
     const sanRoque = await createdBarangay();
 
-    asExampleCityAdmin();
+    await asExampleCityAdmin();
     await create(barangayInput(), EXAMPLE_CITY_HOST);
 
-    asSanRoqueAdmin();
+    await asSanRoqueAdmin();
     await setStatus(sanRoque.id, "INACTIVE");
 
     expect((await rowsOf(exampleCityId)).map((row) => row.status)).toEqual([
@@ -743,7 +759,7 @@ describe("deactivation is a status change, never a delete (§47)", () => {
 
 describe("the write and its audit row commit together (§84, CODING_STANDARDS 5.3)", () => {
   it("leaves no barangay behind when the audit row fails", async () => {
-    asSanRoqueAdmin();
+    await asSanRoqueAdmin();
     audit.failWith = new Error("audit unavailable");
 
     await expect(create(barangayInput())).resolves.toMatchObject({
@@ -803,7 +819,7 @@ describe("the write and its audit row commit together (§84, CODING_STANDARDS 5.
 
 describe("what a caller may not do (CODING_STANDARDS 8.2)", () => {
   it("refuses a caller without org:barangay:read", async () => {
-    asSanRoqueAdmin([CREATE_PERMISSION, UPDATE]);
+    await asSanRoqueAdmin([CREATE_PERMISSION, UPDATE]);
 
     expect((await list()).status).toBe(403);
   });
@@ -811,7 +827,7 @@ describe("what a caller may not do (CODING_STANDARDS 8.2)", () => {
   it("refuses a caller without org:barangay:create", async () => {
     // The read and the update grants on their own reach no create: §21.3
     // separates all three.
-    asSanRoqueAdmin([READ, UPDATE]);
+    await asSanRoqueAdmin([READ, UPDATE]);
 
     const response = await create(barangayInput());
 
@@ -823,7 +839,7 @@ describe("what a caller may not do (CODING_STANDARDS 8.2)", () => {
   it("refuses a caller without org:barangay:update", async () => {
     const created = await createdBarangay();
 
-    asSanRoqueAdmin([READ, CREATE_PERMISSION]);
+    await asSanRoqueAdmin([READ, CREATE_PERMISSION]);
 
     expect((await edit(created.id, { name: "Poblacion" })).status).toBe(403);
     expect((await setStatus(created.id, "INACTIVE")).status).toBe(403);
@@ -839,7 +855,7 @@ describe("what a caller may not do (CODING_STANDARDS 8.2)", () => {
   it("refuses a caller holding no barangay grant at all", async () => {
     const created = await createdBarangay();
 
-    asSanRoqueAdmin([]);
+    await asSanRoqueAdmin([]);
 
     // Authorization comes before any id or body is looked at, so the refusal
     // cannot be used to probe which barangays exist (CODING_STANDARDS 7.2).
@@ -857,7 +873,7 @@ describe("what a caller may not do (CODING_STANDARDS 8.2)", () => {
     // assigned the scope is absent, which denies rather than widens. Holding
     // every grant changes nothing: the permission is only half of
     // authorization.
-    signIn({
+    await signIn({
       host: SAN_ROQUE_HOST,
       organizationId: SAN_ROQUE_ORG,
       role: BARANGAY_ADMIN,
@@ -877,7 +893,7 @@ describe("what a caller may not do (CODING_STANDARDS 8.2)", () => {
   it("refuses another municipality's barangay id as a missing one (§15)", async () => {
     const sanRoque = await createdBarangay();
 
-    asExampleCityAdmin();
+    await asExampleCityAdmin();
 
     // The predicate is the tenant's own, so the id matches no row — and the
     // refusal is the one an id naming nothing gets, because it must not confirm
@@ -905,7 +921,7 @@ describe("what a caller may not do (CODING_STANDARDS 8.2)", () => {
   });
 
   it("writes its own municipality when the request names another", async () => {
-    asSanRoqueAdmin();
+    await asSanRoqueAdmin();
 
     // A `municipalityId` in the body is untrusted input and not a tenant
     // (CODING_STANDARDS 1.1). Nothing reads it, so the caller is not refused by
@@ -925,7 +941,7 @@ describe("what a caller may not do (CODING_STANDARDS 8.2)", () => {
   });
 
   it("ignores a tenant header and a query parameter naming another municipality", async () => {
-    signIn({
+    await signIn({
       host: SAN_ROQUE_HOST,
       organizationId: SAN_ROQUE_ORG,
       // The header the proxy sets for itself, arriving from outside: deleted
@@ -956,7 +972,7 @@ describe("what a caller may not do (CODING_STANDARDS 8.2)", () => {
     // hostname is Example City's, and §20's reconciliation resolves against the
     // hostname rather than the token (CODING_STANDARDS 1.7). They hold no
     // membership there, so they are refused.
-    signIn({ host: EXAMPLE_CITY_HOST, organizationId: SAN_ROQUE_ORG });
+    await signIn({ host: EXAMPLE_CITY_HOST, organizationId: SAN_ROQUE_ORG });
     clerk.memberships = [];
 
     expect((await list()).status).toBeGreaterThanOrEqual(400);
@@ -969,7 +985,7 @@ describe("what a caller may not do (CODING_STANDARDS 8.2)", () => {
   });
 
   it("refuses the platform's own hostname, which has no municipality to manage", async () => {
-    signIn({ host: PLATFORM_HOST, organizationId: SAN_ROQUE_ORG });
+    await signIn({ host: PLATFORM_HOST, organizationId: SAN_ROQUE_ORG });
 
     // A hostname with no tenant is refused as a missing record would be (§15,
     // CODING_STANDARDS 7.2).
@@ -978,7 +994,7 @@ describe("what a caller may not do (CODING_STANDARDS 8.2)", () => {
   });
 
   it("refuses an id that is not a UUID before it reaches a query", async () => {
-    asSanRoqueAdmin();
+    await asSanRoqueAdmin();
 
     // A path segment is untrusted input: an unparseable id reaching Postgres
     // would be a driver error and a 500 rather than the contract's answer

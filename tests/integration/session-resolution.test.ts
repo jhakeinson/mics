@@ -2,7 +2,7 @@ import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { SchemaDatabase } from "@/db/client";
-import { auditLogs, municipalities, systemSettings } from "@/db/schema";
+import { auditLogs, barangays, municipalities, systemSettings, users } from "@/db/schema";
 import type { RequestContext } from "@/lib/auth/request-context";
 import { scopeAllowsBarangay } from "@/lib/auth/scope";
 import { ERROR_MESSAGES } from "@/lib/errors/codes";
@@ -27,7 +27,7 @@ const request = vi.hoisted(() => ({
   scope: {} as object,
 }));
 
-/** The Clerk session, the user's metadata, and the memberships Clerk holds. */
+/** The Clerk session and the memberships Clerk holds. */
 const clerk = vi.hoisted(() => ({
   session: {
     userId: null as string | null,
@@ -35,10 +35,16 @@ const clerk = vi.hoisted(() => ({
     orgRole: undefined as string | undefined,
     orgPermissions: undefined as string[] | undefined,
   },
-  publicMetadata: {} as Record<string, unknown>,
   memberships: [] as { organization: { id: string }; role: string; permissions: string[] }[],
-  calls: { auth: 0, getUser: 0, membershipList: 0 },
+  calls: { auth: 0, membershipList: 0 },
 }));
+
+/**
+ * How many times the mirror was actually queried, counted at the repository
+ * rather than at the memoized reader above it — a counter on
+ * `actorMemberships` would tick on a cache hit and prove nothing (ADR-0002).
+ */
+const mirror = vi.hoisted(() => ({ reads: 0 }));
 
 vi.mock("next/headers", () => ({
   headers: async () => request.headers,
@@ -80,11 +86,6 @@ vi.mock("@clerk/nextjs/server", () => ({
   },
   clerkClient: async () => ({
     users: {
-      getUser: async (userId: string) => {
-        clerk.calls.getUser += 1;
-
-        return { id: userId, publicMetadata: clerk.publicMetadata };
-      },
       getOrganizationMembershipList: async () => {
         clerk.calls.membershipList += 1;
 
@@ -94,6 +95,26 @@ vi.mock("@clerk/nextjs/server", () => ({
   }),
 }));
 
+/**
+ * The real mirror read, counted. The rows are the database's; only the tally is
+ * the test's, which is what makes "one query per request" checkable without
+ * stubbing the thing under test.
+ */
+vi.mock("@/modules/users/repository", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/modules/users/repository")>();
+
+  return {
+    ...actual,
+    findActorMemberships: async (
+      ...args: Parameters<typeof actual.findActorMemberships>
+    ) => {
+      mirror.reads += 1;
+
+      return actual.findActorMemberships(...args);
+    },
+  };
+});
+
 const { db: appDb, closeClient } = await import("@/db/client");
 const { seed, DEMO_MUNICIPALITIES } = await import("@/db/seed");
 const { apiRoute } = await import("@/lib/api/route");
@@ -101,6 +122,7 @@ const { apiSuccess } = await import("@/lib/api/response");
 const { GET: diagnostics } = await import("@/app/api/diagnostics/route");
 const { currentScopeKey } = await import("@/lib/api/server-fetch");
 const { SCOPE_KEY_PARAM } = await import("@/lib/api/scope-key");
+const { mirrorMembership } = await import("../helpers/mirror");
 
 const db: SchemaDatabase = appDb;
 
@@ -113,7 +135,9 @@ const EXAMPLE_CITY_HOST = "examplecity.localhost:3000";
 /** A hostname no domain row names, so the tenant lookup misses (§13). */
 const UNKNOWN_HOST = "nowhere.localhost:3000";
 
-const BARANGAY = "0192f0e1-4c2a-7f3b-8a11-000000000012";
+/** Two of San Roque's seeded barangays, read in `beforeAll` (§55). */
+let sanRoqueBarangayOne = "";
+let sanRoqueBarangayTwo = "";
 
 /** The contexts the handler was reached with. Empty is the proof it was not. */
 let reached: RequestContext[] = [];
@@ -150,19 +174,55 @@ function beginRequest(host: string): void {
   });
 }
 
-/** The signed-in Clerk session for the request. */
-function signIn(session: {
+/** Which municipality each demo organization belongs to. */
+const municipalityOf = (clerkOrgId: string) =>
+  clerkOrgId === SAN_ROQUE_ORG ? sanRoqueId : exampleCityId;
+
+/** One membership as the mirror holds it (§16.2). */
+type Mirrored = {
+  clerkOrgId: string;
+  role?: string;
+  barangayId?: string | null;
+  status?: "ACTIVE" | "INACTIVE";
+};
+
+/**
+ * The signed-in Clerk session for the request, and the mirror rows behind it.
+ *
+ * Both, because since #59 they are one fact seen from two systems: Clerk
+ * asserts the membership and the mirror names the actor, and a session
+ * resolution test that set one up without the other would be testing a state
+ * the platform refuses (`NOT_MIRRORED`). By default the mirror agrees with the
+ * claim; a case that wants them to disagree says so.
+ */
+async function signIn(session: {
   userId: string;
   orgId?: string;
   orgRole?: string;
   orgPermissions?: string[];
-}): void {
+  mirrored?: Mirrored[];
+}): Promise<void> {
   clerk.session = {
     userId: session.userId,
     orgId: session.orgId,
     orgRole: session.orgRole,
     orgPermissions: session.orgPermissions,
   };
+
+  const rows =
+    session.mirrored ??
+    (session.orgId ? [{ clerkOrgId: session.orgId, role: session.orgRole }] : []);
+
+  for (const row of rows) {
+    await mirrorMembership(db, {
+      municipalityId: municipalityOf(row.clerkOrgId),
+      clerkOrgId: row.clerkOrgId,
+      clerkUserId: session.userId,
+      role: row.role ?? "org:municipal_employee",
+      barangayId: row.barangayId ?? null,
+      status: row.status ?? "ACTIVE",
+    });
+  }
 }
 
 /**
@@ -211,6 +271,18 @@ beforeAll(async () => {
       return row!.id;
     }),
   );
+
+  const seededBarangays = await db
+    .select({ id: barangays.id })
+    .from(barangays)
+    .where(eq(barangays.municipalityId, sanRoqueId))
+    .orderBy(barangays.name)
+    .limit(2);
+
+  [sanRoqueBarangayOne, sanRoqueBarangayTwo] = seededBarangays.map((row) => row.id) as [
+    string,
+    string,
+  ];
 });
 
 beforeEach(async () => {
@@ -218,9 +290,13 @@ beforeEach(async () => {
 
   reached = [];
   clerk.session = { userId: null, orgId: undefined, orgRole: undefined, orgPermissions: undefined };
-  clerk.publicMetadata = {};
   clerk.memberships = [];
-  clerk.calls = { auth: 0, getUser: 0, membershipList: 0 };
+  clerk.calls = { auth: 0, membershipList: 0 };
+  mirror.reads = 0;
+
+  // The mirror is per-case: `signIn` writes the rows the case needs, and a
+  // case about an unmirrored member needs the table genuinely empty.
+  await db.delete(users);
 
   // The seed leaves `clerk_org_id` null, as its comment says: "a ticket that
   // needs a real organization attaches one to these rows". §20 needs one, and
@@ -246,7 +322,7 @@ afterAll(async () => {
 describe("a member of the hostname's municipality", () => {
   it("is served that municipality, with the role and permissions of its organization", async () => {
     beginRequest(SAN_ROQUE_HOST);
-    signIn({
+    await signIn({
       userId: "user_2local",
       orgId: SAN_ROQUE_ORG,
       orgRole: "org:municipal_employee",
@@ -264,8 +340,9 @@ describe("a member of the hostname's municipality", () => {
       permissions: ["org:resident:read"],
       scope: { kind: "MUNICIPALITY" },
       clerkUserId: "user_2local",
-      // The mirror is Phase 5 (§16.2), so an audit row names no `users` row.
-      actorId: null,
+      // The actor is the mirror row, so an audit entry names a `users` row that
+      // exists (§16.2, §46).
+      actorId: expect.any(String),
       ipAddress: "203.0.113.7",
       userAgent: "vitest",
     });
@@ -273,7 +350,7 @@ describe("a member of the hostname's municipality", () => {
 
   it("reads its claims through the SDK, from a request carrying no token (§16.1)", async () => {
     beginRequest(SAN_ROQUE_HOST);
-    signIn({ userId: "user_2local", orgId: SAN_ROQUE_ORG, orgRole: "org:municipal_admin" });
+    await signIn({ userId: "user_2local", orgId: SAN_ROQUE_ORG, orgRole: "org:municipal_admin" });
 
     await get();
 
@@ -285,22 +362,22 @@ describe("a member of the hostname's municipality", () => {
 
   it("is resolved once per request however many callers ask (ADR-0002)", async () => {
     beginRequest(SAN_ROQUE_HOST);
-    signIn({ userId: "user_2local", orgId: SAN_ROQUE_ORG, orgRole: "org:municipal_admin" });
+    await signIn({ userId: "user_2local", orgId: SAN_ROQUE_ORG, orgRole: "org:municipal_admin" });
 
     const [first, second] = await Promise.all([get(), get()]);
 
     expect(first.status).toBe(200);
     expect(second.status).toBe(200);
-    // One `auth()`, one status read, and the two handlers ran behind the same
+    // One `auth()`, one mirror read, and the two handlers ran behind the same
     // context object — not two resolutions that happened to agree.
     expect(clerk.calls.auth).toBe(1);
-    expect(clerk.calls.getUser).toBe(1);
+    expect(mirror.reads).toBe(1);
     expect(reached[0]).toBe(reached[1]);
   });
 
   it("carries the request's correlation id rather than minting a second one (§86)", async () => {
     beginRequest(SAN_ROQUE_HOST);
-    signIn({ userId: "user_2local", orgId: SAN_ROQUE_ORG, orgRole: "org:municipal_admin" });
+    await signIn({ userId: "user_2local", orgId: SAN_ROQUE_ORG, orgRole: "org:municipal_admin" });
 
     const response = await get();
     const body = (await response.json()) as { data: { correlationId: string } };
@@ -312,13 +389,17 @@ describe("a member of the hostname's municipality", () => {
 });
 
 describe("a multi-organization user (§20.1)", () => {
-  /** Active in Example City, a member of both. */
-  function transferredStaff(): void {
-    signIn({
+  /** Active in Example City, a member of both, and mirrored in both. */
+  async function transferredStaff(): Promise<void> {
+    await signIn({
       userId: "user_2consultant",
       orgId: EXAMPLE_CITY_ORG,
       orgRole: "org:municipal_admin",
       orgPermissions: ["org:resident:read", "org:resident:update"],
+      mirrored: [
+        { clerkOrgId: EXAMPLE_CITY_ORG, role: "org:municipal_admin" },
+        { clerkOrgId: SAN_ROQUE_ORG, role: "org:municipal_employee" },
+      ],
     });
     clerk.memberships = [
       {
@@ -336,7 +417,7 @@ describe("a multi-organization user (§20.1)", () => {
 
   it("is re-scoped to the hostname's municipality, not to the active organization", async () => {
     beginRequest(SAN_ROQUE_HOST);
-    transferredStaff();
+    await transferredStaff();
 
     const response = await get();
 
@@ -359,7 +440,7 @@ describe("a multi-organization user (§20.1)", () => {
 
   it("is refused on a municipality it does not belong to, without a lookup of its rows", async () => {
     beginRequest(EXAMPLE_CITY_HOST);
-    signIn({
+    await signIn({
       userId: "user_2local",
       orgId: SAN_ROQUE_ORG,
       orgRole: "org:municipal_admin",
@@ -383,22 +464,35 @@ describe("a multi-organization user (§20.1)", () => {
 });
 
 describe("a refusal about the tenant", () => {
-  /** The four ways a tenant request is refused, each set up on its own request. */
+  /** The five ways a tenant request is refused, each set up on its own request. */
   const cases = {
     async NOT_A_MEMBER() {
       beginRequest(EXAMPLE_CITY_HOST);
-      signIn({ userId: "user_2local", orgId: SAN_ROQUE_ORG, orgRole: "org:municipal_admin" });
+      await signIn({ userId: "user_2local", orgId: SAN_ROQUE_ORG, orgRole: "org:municipal_admin" });
       clerk.memberships = [
         { organization: { id: SAN_ROQUE_ORG }, role: "org:municipal_admin", permissions: [] },
       ];
     },
+    /**
+     * Clerk asserts the membership; the mirror has never heard of it, which is
+     * the member whose `organizationMembership.created` has not landed (§16.3).
+     */
+    async NOT_MIRRORED() {
+      beginRequest(SAN_ROQUE_HOST);
+      await signIn({
+        userId: "user_2newhire",
+        orgId: SAN_ROQUE_ORG,
+        orgRole: "org:municipal_admin",
+        mirrored: [],
+      });
+    },
     async NO_TENANT() {
       beginRequest(UNKNOWN_HOST);
-      signIn({ userId: "user_2local", orgId: SAN_ROQUE_ORG, orgRole: "org:municipal_admin" });
+      await signIn({ userId: "user_2local", orgId: SAN_ROQUE_ORG, orgRole: "org:municipal_admin" });
     },
     async NO_ACTIVE_ORGANIZATION() {
       beginRequest(SAN_ROQUE_HOST);
-      signIn({ userId: "user_2local" });
+      await signIn({ userId: "user_2local" });
       // Even though Clerk would list a membership: a session with no active
       // organization carries no role and no permissions to serve it with.
       clerk.memberships = [
@@ -407,7 +501,7 @@ describe("a refusal about the tenant", () => {
     },
     async TENANT_NOT_PROVISIONED() {
       beginRequest(SAN_ROQUE_HOST);
-      signIn({ userId: "user_2local", orgId: SAN_ROQUE_ORG, orgRole: "org:municipal_admin" });
+      await signIn({ userId: "user_2local", orgId: SAN_ROQUE_ORG, orgRole: "org:municipal_admin" });
       await db
         .update(municipalities)
         .set({ clerkOrgId: null })
@@ -427,7 +521,7 @@ describe("a refusal about the tenant", () => {
     },
   );
 
-  it("answers all four identically — status, body and headers (§15, CODING_STANDARDS 7.2)", async () => {
+  it("answers all five identically — status, body and headers (§15, CODING_STANDARDS 7.2)", async () => {
     const answers: { status: number; body: string; headers: [string, string][] }[] = [];
 
     for (const name of Object.keys(cases) as (keyof typeof cases)[]) {
@@ -443,7 +537,8 @@ describe("a refusal about the tenant", () => {
     }
 
     // A signed-in user cannot tell "not one of yours" from "no such
-    // municipality" from "not finished provisioning" by anything on the wire.
+    // municipality" from "not finished provisioning" from "the webhook has not
+    // landed yet" by anything on the wire.
     for (const answer of answers.slice(1)) {
       expect(answer).toEqual(answers[0]);
     }
@@ -463,34 +558,42 @@ describe("a refusal about the tenant", () => {
     expect(JSON.stringify(body)).not.toMatch(/san\s*roque|example\s*city/i);
   });
 
-  it("logs the reason the response withheld, under the request's id (§86)", async () => {
-    const lines: string[] = [];
-    vi.spyOn(console, "log").mockImplementation((line: string) => void lines.push(line));
+  it.each(["NOT_A_MEMBER", "NOT_MIRRORED"] as const)(
+    "logs %s, the reason the response withheld, under the request's id (§86)",
+    async (reason) => {
+      const lines: string[] = [];
+      vi.spyOn(console, "log").mockImplementation((line: string) => void lines.push(line));
 
-    await cases.NOT_A_MEMBER();
-    await get();
+      await cases[reason]();
+      await get();
 
-    const logged = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
-    expect(logged).toContainEqual(
-      expect.objectContaining({
-        refusalReason: "NOT_A_MEMBER",
-        correlationId: CORRELATION_ID,
-        path: "/api/probe",
-      }),
-    );
-  });
+      const logged = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(logged).toContainEqual(
+        expect.objectContaining({
+          refusalReason: reason,
+          correlationId: CORRELATION_ID,
+          path: "/api/probe",
+        }),
+      );
+    },
+  );
 });
 
 describe("a deactivated account (§16.5, §56.2)", () => {
-  it("is refused on its own municipality even with a valid token", async () => {
-    beginRequest(SAN_ROQUE_HOST);
-    signIn({
+  /** Signed in, mirrored, and closed out in the database — a still-valid token. */
+  async function deactivated(host: string): Promise<void> {
+    beginRequest(host);
+    await signIn({
       userId: "user_2local",
       orgId: SAN_ROQUE_ORG,
       orgRole: "org:municipal_admin",
       orgPermissions: ["org:resident:update"],
+      mirrored: [{ clerkOrgId: SAN_ROQUE_ORG, role: "org:municipal_admin", status: "INACTIVE" }],
     });
-    clerk.publicMetadata = { micsStatus: "INACTIVE" };
+  }
+
+  it("is refused on its own municipality even with a valid token", async () => {
+    await deactivated(SAN_ROQUE_HOST);
 
     const response = await get();
 
@@ -500,9 +603,7 @@ describe("a deactivated account (§16.5, §56.2)", () => {
 
   it("is refused before the hostname is looked at, so it discloses no tenant", async () => {
     for (const host of [SAN_ROQUE_HOST, EXAMPLE_CITY_HOST, UNKNOWN_HOST]) {
-      beginRequest(host);
-      signIn({ userId: "user_2local", orgId: SAN_ROQUE_ORG, orgRole: "org:municipal_admin" });
-      clerk.publicMetadata = { micsStatus: "INACTIVE" };
+      await deactivated(host);
 
       const response = await get();
 
@@ -512,13 +613,51 @@ describe("a deactivated account (§16.5, §56.2)", () => {
     expect(reached).toEqual([]);
   });
 
-  it("treats a status it does not recognise as inactive (CODING_STANDARDS 1.4)", async () => {
+  it("refuses the *next* request when the status is flipped mid-session (§16.5)", async () => {
+    // One session, two requests, and nothing about the token changes between
+    // them: the only difference is a column, which is what makes `users.status`
+    // the immediate authority rather than the claim (CODING_STANDARDS 1.8).
     beginRequest(SAN_ROQUE_HOST);
-    signIn({ userId: "user_2local", orgId: SAN_ROQUE_ORG, orgRole: "org:municipal_admin" });
-    clerk.publicMetadata = { micsStatus: "PENDING_REVIEW" };
+    await signIn({
+      userId: "user_2local",
+      orgId: SAN_ROQUE_ORG,
+      orgRole: "org:municipal_admin",
+      orgPermissions: ["org:resident:update"],
+    });
+
+    expect((await get()).status).toBe(200);
+    expect(reached).toHaveLength(1);
+
+    await db
+      .update(users)
+      .set({ status: "INACTIVE" })
+      .where(eq(users.clerkUserId, "user_2local"));
+
+    // A new request, the same session object and the same claims.
+    beginRequest(SAN_ROQUE_HOST);
 
     expect((await get()).status).toBe(403);
-    expect(reached).toEqual([]);
+    expect(reached).toHaveLength(1);
+  });
+
+  it("keeps §20.1's other membership, which one closed-out row does not revoke", async () => {
+    // Deactivation is a column on a *membership* (§56.2), so a consultant
+    // removed from Example City is still San Roque's employee. Refusing them
+    // everywhere would be the one inactive row deciding for all of them.
+    beginRequest(SAN_ROQUE_HOST);
+    await signIn({
+      userId: "user_2consultant",
+      orgId: SAN_ROQUE_ORG,
+      orgRole: "org:municipal_employee",
+      orgPermissions: ["org:resident:read"],
+      mirrored: [
+        { clerkOrgId: SAN_ROQUE_ORG, role: "org:municipal_employee" },
+        { clerkOrgId: EXAMPLE_CITY_ORG, role: "org:municipal_admin", status: "INACTIVE" },
+      ],
+    });
+
+    expect((await get()).status).toBe(200);
+    expect(reached[0]).toMatchObject({ municipalityId: sanRoqueId });
   });
 });
 
@@ -544,33 +683,91 @@ describe("no session at all", () => {
   });
 });
 
-describe("a barangay role with no barangay assigned (§56.1)", () => {
-  it("is served its municipality but reaches no barangay's rows", async () => {
+describe("a barangay role (§22.1, §56.1)", () => {
+  it("with no barangay assigned, is served its municipality but reaches no rows", async () => {
     beginRequest(SAN_ROQUE_HOST);
-    signIn({
+    await signIn({
       userId: "user_2barangay",
       orgId: SAN_ROQUE_ORG,
       orgRole: "org:barangay_employee",
       orgPermissions: ["org:resident:read"],
+      mirrored: [{ clerkOrgId: SAN_ROQUE_ORG, role: "org:barangay_employee" }],
     });
 
     const response = await get();
     const context = reached[0]!;
 
     expect(response.status).toBe(200);
-    // The permission is held; the scope is absent, and absent denies rather
-    // than widens (CODING_STANDARDS 1.3, 1.4). The assignment arrives with the
-    // `users` mirror in Phase 5.
+    // The permission is held and the mirror row exists; the assignment is what
+    // is missing, and absent scope denies rather than widens
+    // (CODING_STANDARDS 1.3, 1.4).
     expect(context.permissions).toEqual(["org:resident:read"]);
     expect(context.scope).toBeNull();
-    expect(scopeAllowsBarangay(context.scope, BARANGAY)).toBe(false);
+    expect(scopeAllowsBarangay(context.scope, sanRoqueBarangayOne)).toBe(false);
+  });
+
+  it("with one assigned, is scoped to it and to no other barangay", async () => {
+    beginRequest(SAN_ROQUE_HOST);
+    await signIn({
+      userId: "user_2barangay",
+      orgId: SAN_ROQUE_ORG,
+      orgRole: "org:barangay_employee",
+      orgPermissions: ["org:resident:read"],
+      mirrored: [
+        {
+          clerkOrgId: SAN_ROQUE_ORG,
+          role: "org:barangay_employee",
+          barangayId: sanRoqueBarangayOne,
+        },
+      ],
+    });
+
+    const response = await get();
+    const context = reached[0]!;
+
+    expect(response.status).toBe(200);
+    expect(context.scope).toEqual({ kind: "BARANGAY", barangayId: sanRoqueBarangayOne });
+    expect(scopeAllowsBarangay(context.scope, sanRoqueBarangayOne)).toBe(true);
+    expect(scopeAllowsBarangay(context.scope, sanRoqueBarangayTwo)).toBe(false);
+    // The mirror named the actor as well as the barangay, so an audit row has
+    // a `users` row to point at (§16.2, §46).
+    expect(context.actorId).not.toBeNull();
+    expect(context.actorRole).toBe("org:barangay_employee");
+  });
+
+  it("takes the barangay from the mirror and the role from Clerk (§16.1, §22.1)", async () => {
+    // The mirror lags a role change until its webhook lands; the claim is what
+    // authorizes. So a claim that says municipality-wide is served
+    // municipality-wide even though the row still carries a barangay, and the
+    // row is still what `actor_role` records (§46).
+    beginRequest(SAN_ROQUE_HOST);
+    await signIn({
+      userId: "user_2promoted",
+      orgId: SAN_ROQUE_ORG,
+      orgRole: "org:municipal_employee",
+      orgPermissions: ["org:resident:read"],
+      mirrored: [
+        {
+          clerkOrgId: SAN_ROQUE_ORG,
+          role: "org:barangay_employee",
+          barangayId: sanRoqueBarangayOne,
+        },
+      ],
+    });
+
+    await get();
+
+    expect(reached[0]).toMatchObject({
+      scope: { kind: "MUNICIPALITY" },
+      actorRole: "org:barangay_employee",
+    });
   });
 });
 
 describe("the platform's own hostname (§20.2)", () => {
   it("serves a signed-in user with no active organization, with no tenant and no scope", async () => {
     beginRequest("localhost:3000");
-    signIn({ userId: "user_2super" });
+    await signIn({ userId: "user_2super" });
 
     const response = await get();
 
