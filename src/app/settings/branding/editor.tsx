@@ -16,7 +16,9 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { apiFetch } from "@/lib/api/fetch";
+import type { BrandingAssetKind } from "@/modules/branding/asset";
 
+import { BrandingAssetUploads, type BrandingAssetUrls } from "./assets";
 import { BrandingFieldInputs } from "./fields";
 import {
   brandingFormValues,
@@ -54,6 +56,14 @@ export function BrandingEditor({
   municipalityName: string;
 }) {
   const [values, setValues] = useState<BrandingFormValues>(() => brandingFormValues(initial));
+  // The two assets are not form fields — each uploads on its own route the
+  // moment it is chosen (#41) — but the preview beside the form has to show
+  // the seal that was just published, so their URLs live here rather than in
+  // the upload component.
+  const [assets, setAssets] = useState<BrandingAssetUrls>(() => ({
+    logo: initial?.logoUrl ?? null,
+    favicon: initial?.faviconUrl ?? null,
+  }));
   const [errors, setErrors] = useState<BrandingFormErrors>({});
   const [pending, startTransition] = useTransition();
   const router = useRouter();
@@ -110,8 +120,23 @@ export function BrandingEditor({
             Leave a field empty to fall back to the platform&rsquo;s own.
           </CardDescription>
         </CardHeader>
+        {/* Outside the form on purpose: an asset is published on its own
+            route the moment it is chosen, so it is not one of the details the
+            save button commits (#41). */}
+        <CardContent>
+          <BrandingAssetUploads
+            assets={assets}
+            onPublished={(kind: BrandingAssetKind, url: string) => {
+              setAssets((current) => ({ ...current, [kind]: url }));
+              toast.success(kind === "logo" ? "Seal published." : "Tab icon published.");
+              // Server-rendered chrome again (§64.1): without this the header
+              // and the tab keep the asset that was just replaced.
+              router.refresh();
+            }}
+          />
+        </CardContent>
         <form onSubmit={submit}>
-          <CardContent>
+          <CardContent className="mt-6">
             <BrandingFieldInputs
               values={values}
               errors={errors}
@@ -137,11 +162,11 @@ export function BrandingEditor({
           municipalityName={municipalityName}
           branding={{
             ...values,
-            // The seal is not one of these inputs — an asset is uploaded and
-            // its URL is what the upload returns (#41) — but it is part of the
-            // chrome that will be published, so the preview shows the one the
-            // tenant already has rather than a header with no seal in it.
-            logoUrl: initial?.logoUrl,
+            // The seal is not one of these inputs — it uploads on its own
+            // route the moment it is chosen (#41) — but it is part of the
+            // chrome being judged, so the preview shows the published one, and
+            // shows a new one as soon as it is published.
+            logoUrl: assets.logo,
           }}
         />
       </section>

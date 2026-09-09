@@ -103,6 +103,10 @@ jobs:
       NEXT_PUBLIC_ROOT_DOMAIN: localhost:3000
       NEXT_PUBLIC_APP_URL: http://localhost:3000
       PLATFORM_HOSTNAMES: localhost:3000
+      # A placeholder, not a secret: the branding upload suite fakes
+      # `@vercel/blob`, but the route reads the token through `serverEnv()` and
+      # treats an absent one as "uploads are not configured here" (#41).
+      BLOB_READ_WRITE_TOKEN: vercel_blob_rw_placeholder-not-a-real-token
       RESIDENT_MINOR_MAX_AGE: "17"
       RESIDENT_SENIOR_MIN_AGE: "60"
       LOG_LEVEL: warn

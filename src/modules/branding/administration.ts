@@ -2,8 +2,15 @@ import type { SchemaDatabase } from "@/db/client";
 import type { TenantRequestContext } from "@/lib/auth/tenant-request-context";
 import { buildAuditDiff, writeAuditLog } from "@/modules/audit";
 
+import type { BrandingAssetKind } from "./asset";
 import type { UpdateBrandingInput } from "./contract";
-import { applyBrandingPatch, lockBranding, type BrandingRecord } from "./repository";
+import {
+  applyBrandingPatch,
+  lockBranding,
+  type BrandingAssetPatch,
+  type BrandingRecord,
+  type BrandingWritePatch,
+} from "./repository";
 
 /**
  * Changing a municipality's appearance (PRD §17, §19), which is one operation
@@ -39,6 +46,47 @@ export async function updateBranding(
   context: TenantRequestContext,
   db: SchemaDatabase,
   patch: UpdateBrandingInput,
+): Promise<BrandingRecord> {
+  return writeBranding(context, db, patch);
+}
+
+/**
+ * Publishes an uploaded asset's URL to the column its kind owns (#41, stories
+ * 2, 3).
+ *
+ * The same transaction and the same audit event as any other branding change,
+ * because from §46's side it is one: a seal that changed without an actor and
+ * a time is as unattributable as a colour that did. The kind decides the
+ * column rather than the caller naming it, so a `logo` upload can only ever
+ * reach `logo_url`.
+ *
+ * The URL is the one storage returned. Nothing here parses it, because nothing
+ * here received it from a client — the alternative, an administrator typing a
+ * URL, is the thing this route exists to replace.
+ */
+export async function publishBrandingAsset(
+  context: TenantRequestContext,
+  db: SchemaDatabase,
+  kind: BrandingAssetKind,
+  url: string,
+): Promise<BrandingRecord> {
+  return writeBranding(context, db, ASSET_PATCHES[kind](url));
+}
+
+/**
+ * Which column each kind publishes to, as a total map rather than a branch, so
+ * a third asset is a compile error here instead of one silently written to a
+ * favicon.
+ */
+const ASSET_PATCHES: Readonly<Record<BrandingAssetKind, (url: string) => BrandingAssetPatch>> = {
+  logo: (url) => ({ logoUrl: url }),
+  favicon: (url) => ({ faviconUrl: url }),
+};
+
+async function writeBranding(
+  context: TenantRequestContext,
+  db: SchemaDatabase,
+  patch: BrandingWritePatch,
 ): Promise<BrandingRecord> {
   return db.transaction(async (tx) => {
     const previous = await lockBranding(context, tx);

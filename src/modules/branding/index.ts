@@ -10,6 +10,7 @@
 export {
   BRANDING_ENTITY_TYPE,
   BRANDING_UPDATED,
+  publishBrandingAsset,
   updateBranding,
 } from "./administration";
 export { findBranding, type BrandingRecord } from "./repository";

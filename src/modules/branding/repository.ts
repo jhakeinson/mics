@@ -113,6 +113,21 @@ export async function lockBranding(
 }
 
 /**
+ * The one asset column an upload publishes to, and the URL it publishes.
+ *
+ * A separate type from `UpdateBrandingInput` because the two arrive by
+ * different doors. `contract.ts` deliberately has no `logoUrl` or `faviconUrl`
+ * — a free-text URL there would let an administrator point the header at
+ * anything on the internet (#41) — so the only way a URL reaches this column
+ * is an upload that produced it, and the type says so by not being a string
+ * the contract could have parsed.
+ */
+export type BrandingAssetPatch = { logoUrl: string } | { faviconUrl: string };
+
+/** Everything that may be written to the branding row, by either door. */
+export type BrandingWritePatch = UpdateBrandingInput | BrandingAssetPatch;
+
+/**
  * Applies the patch to the tenant's branding.
  *
  * The patch is the parsed contract, so a key it does not carry is not supplied
@@ -122,7 +137,7 @@ export async function lockBranding(
 export async function applyBrandingPatch(
   context: TenantRequestContext,
   tx: SchemaDatabase,
-  patch: UpdateBrandingInput,
+  patch: BrandingWritePatch,
 ): Promise<BrandingRecord> {
   const [row] = await tx
     .update(municipalityBranding)
