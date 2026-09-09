@@ -113,8 +113,8 @@ export function AssignSubdomainDialog({
               onChange={(event) => setHostname(event.target.value)}
             />
             <FieldDescription>
-              A single label under {rootDomain}. A municipality&apos;s own domain is
-              verified separately.
+              The whole hostname — one label under {rootDomain}, as shown. A
+              municipality&apos;s own domain is verified separately.
             </FieldDescription>
             <FieldError>{error}</FieldError>
           </Field>
