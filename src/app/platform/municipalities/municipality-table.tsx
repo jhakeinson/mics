@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import type { MunicipalityPayload } from "@/app/api/municipalities/payload";
+import type { DomainPayload, MunicipalityPayload } from "@/app/api/municipalities/payload";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/table";
 import { apiFetch } from "@/lib/api/fetch";
 
+import { AssignSubdomainDialog } from "./assign-subdomain-dialog";
 import { reportProvisioningOutcome } from "./outcome";
 
 /**
@@ -48,12 +49,48 @@ const STATUS_LABEL: Record<MunicipalityState, string> = {
   ARCHIVED: "Archived",
 };
 
+/**
+ * One municipality's hostnames, primary first — the order the register read
+ * already returns them in, preserved by filtering rather than re-sorting.
+ */
+function hostnamesOf(domains: DomainPayload[], municipalityId: string): DomainPayload[] {
+  return domains.filter((domain) => domain.municipalityId === municipalityId);
+}
+
+/**
+ * A municipality with no hostname yet is the row an administrator came here to
+ * give one to, so it says so rather than showing an empty cell.
+ */
+function Hostnames({ domains }: { domains: DomainPayload[] }) {
+  if (domains.length === 0) {
+    return <span className="text-muted-foreground">Not assigned</span>;
+  }
+
+  return (
+    <ul>
+      {domains.map((domain) => (
+        <li key={domain.id}>
+          {domain.hostname}
+          {domain.isPrimary ? <span className="text-muted-foreground"> · primary</span> : null}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function MunicipalityTable({
   municipalities,
+  domains,
+  rootDomain,
   onRetried,
+  onAssigned,
 }: {
   municipalities: MunicipalityPayload[];
+  /** Every municipality's hostnames, joined to its row by `municipalityId` (§12). */
+  domains: DomainPayload[];
+  rootDomain: string;
   onRetried: (municipality: MunicipalityPayload) => void;
+  onAssigned: (domain: DomainPayload) => void;
 }) {
   /**
    * The row a retry is in flight for, which is both the pending flag and the
@@ -97,6 +134,7 @@ export function MunicipalityTable({
           <TableHead>Region</TableHead>
           <TableHead>PSGC</TableHead>
           <TableHead>Status</TableHead>
+          <TableHead>Hostnames</TableHead>
           <TableHead>Organization</TableHead>
           <TableHead className="text-right">Action</TableHead>
         </TableRow>
@@ -116,9 +154,12 @@ export function MunicipalityTable({
               </Badge>
             </TableCell>
             <TableCell className="font-mono text-xs">
+              <Hostnames domains={hostnamesOf(domains, municipality.id)} />
+            </TableCell>
+            <TableCell className="font-mono text-xs">
               {municipality.clerkOrgId ?? "—"}
             </TableCell>
-            <TableCell className="text-right">
+            <TableCell className="space-x-2 text-right">
               {municipality.status === "PROVISIONING" ? (
                 <Button
                   size="sm"
@@ -129,6 +170,11 @@ export function MunicipalityTable({
                   {retrying === municipality.id ? "Retrying…" : "Retry"}
                 </Button>
               ) : null}
+              <AssignSubdomainDialog
+                municipality={municipality}
+                rootDomain={rootDomain}
+                onAssigned={onAssigned}
+              />
             </TableCell>
           </TableRow>
         ))}

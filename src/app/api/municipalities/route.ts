@@ -2,13 +2,14 @@ import { db, transactionalDb } from "@/db/client";
 import { readJsonBody } from "@/lib/api/body";
 import { apiSuccess } from "@/lib/api/response";
 import { platformRoute } from "@/lib/api/platform-route";
+import { listPlatformDomains } from "@/modules/domains";
 import {
   createMunicipality,
   createMunicipalityInput,
   listMunicipalities,
 } from "@/modules/municipalities";
 
-import { municipalityPayload } from "./payload";
+import { domainPayload, municipalityPayload } from "./payload";
 
 /**
  * The platform's municipalities (PRD §57, §62) — the first platform-scoped
@@ -25,9 +26,18 @@ import { municipalityPayload } from "./payload";
  * changing.
  */
 export const GET = platformRoute("municipality.read", async (context) => {
-  const municipalities = await listMunicipalities(context, db);
+  // Two reads rather than a join: the hostnames belong to the same answer
+  // (#31), and a municipality with no domain must still be listed — which is
+  // the row an administrator is looking for when they come here to assign one.
+  const [municipalities, domains] = await Promise.all([
+    listMunicipalities(context, db),
+    listPlatformDomains(context, db),
+  ]);
 
-  return apiSuccess({ municipalities: municipalities.map(municipalityPayload) });
+  return apiSuccess({
+    municipalities: municipalities.map(municipalityPayload),
+    domains: domains.map(domainPayload),
+  });
 });
 
 /**

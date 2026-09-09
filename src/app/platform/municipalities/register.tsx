@@ -2,21 +2,34 @@
 
 import { useState } from "react";
 
-import type { MunicipalityPayload } from "@/app/api/municipalities/payload";
+import type {
+  DomainPayload,
+  MunicipalityListPayload,
+  MunicipalityPayload,
+} from "@/app/api/municipalities/payload";
 
 import { CreateMunicipalityForm } from "./create-form";
 import { MunicipalityTable } from "./municipality-table";
 
 /**
- * The register's client state, so the row a create or a retry answers with
- * replaces the one on screen without a round trip through the server render.
+ * The register's client state, so the row a create or a retry answers with —
+ * and the hostname an assignment answers with (#31) — replaces the one on
+ * screen without a round trip through the server render.
  *
  * The list is seeded from the server's own read of `/api/municipalities`
  * (ADR-0001's amendment), so the first paint is the authorized answer rather
  * than a loading state.
  */
-export function MunicipalityRegister({ initial }: { initial: MunicipalityPayload[] }) {
-  const [municipalities, setMunicipalities] = useState(initial);
+export function MunicipalityRegister({
+  initial,
+  rootDomain,
+}: {
+  initial: MunicipalityListPayload;
+  /** This deployment's root domain, read from the environment on the server (§8.2). */
+  rootDomain: string;
+}) {
+  const [municipalities, setMunicipalities] = useState(initial.municipalities);
+  const [domains, setDomains] = useState(initial.domains);
 
   /**
    * A row already on screen is replaced where it is — a retry changes its
@@ -31,10 +44,24 @@ export function MunicipalityRegister({ initial }: { initial: MunicipalityPayload
         : [municipality, ...current],
     );
 
+  /**
+   * A newly assigned hostname is appended, and the one it replaces — there is
+   * none, because assigning is the only thing that writes here — is not looked
+   * for. Prepending would contradict the read's primary-first order.
+   */
+  const addDomain = (domain: DomainPayload) =>
+    setDomains((current) => [...current, domain]);
+
   return (
     <>
       <CreateMunicipalityForm onProvisioned={upsert} />
-      <MunicipalityTable municipalities={municipalities} onRetried={upsert} />
+      <MunicipalityTable
+        municipalities={municipalities}
+        domains={domains}
+        rootDomain={rootDomain}
+        onRetried={upsert}
+        onAssigned={addDomain}
+      />
     </>
   );
 }

@@ -2,10 +2,9 @@ import { headers } from "next/headers";
 import { cache } from "react";
 
 import { db } from "@/db/client";
-import { serverEnv } from "@/lib/env";
 import { requestLogger } from "@/lib/logging/server";
+import { hostnameConfig } from "@/lib/tenant/config";
 import { inboundHostname } from "@/lib/tenant/headers";
-import type { HostnameConfig } from "@/lib/tenant/hostname";
 
 import { type TenantResolution, resolveTenant } from "./resolution";
 
@@ -18,16 +17,6 @@ import { type TenantResolution, resolveTenant } from "./resolution";
  * reads, through `inboundHostname`, so the tenant a request is served as and
  * the tenant its trusted headers name cannot come from two different places.
  */
-
-/** The hostname configuration, read through `serverEnv()` (CODING_STANDARDS 3.1). */
-function hostnameConfig(): HostnameConfig {
-  const env = serverEnv();
-
-  return {
-    platformHostnames: env.PLATFORM_HOSTNAMES,
-    rootDomain: env.NEXT_PUBLIC_ROOT_DOMAIN,
-  };
-}
 
 /**
  * One resolution, logged if it fails.
