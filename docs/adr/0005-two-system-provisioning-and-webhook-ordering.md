@@ -85,3 +85,53 @@ needs them does not rediscover them:
   is the wanted loudness: the signature proved Clerk sent it, so the shape
   changing is a contract change between Clerk and us, and the alternative —
   swallowing it as processed — would lose the membership silently instead.
+
+## Amendment: the first of those two gaps is closed by a command (#62)
+
+The reconciliation the previous amendment deferred is built, and it is a command
+rather than the screen that amendment imagined: `pnpm db:mirror:check` and
+`pnpm db:mirror:reconcile`. It re-reads a municipality's Clerk organization,
+compares the memberships against the mirror, and converges — a membership with
+no row gets one, a drifted role is corrected, and a membership Clerk no longer
+has is closed out by status rather than deleted (§47,
+CODING_STANDARDS 4.5). §56's user-management surface can call it later; nothing
+about it needs a screen first, and a repair tool that arrives with the phase
+that broke the mirror is worth more than one that waits for a button.
+
+Three choices are worth recording.
+
+**It shares the webhook's upsert, including the ordering guard.** The plan is
+computed from a read of both sides, so a webhook that lands between the read and
+the write leaves the row holding a newer event; the guard suppresses the repair
+and the run reports the step as `SUPERSEDED` rather than as applied. That is why
+a close-out is stamped with the moment the *Clerk read* began rather than with
+the write's own clock — a membership created after the read has a later
+`updated_at`, so its `created` webhook beats the close-out, which is the right
+way round. Stamping the close-out with `now()` would deactivate a membership
+that exists.
+
+**It converges on Clerk only where Clerk is the authority.** `barangay_id` is
+MICS's (§22.1) and is absent from the write by construction. `users.status` is
+MICS's too, and this is the sharper case: §56.2's deactivation sets the status
+*and* revokes the Clerk membership, so Clerk still holding a membership MICS
+deactivated is exactly the half-done state a repair would meet — and converging
+on Clerk there would return a closed account to active. So the reconciliation's
+writer inserts `ACTIVE` and, on an existing row, leaves `status` alone; the
+mismatch is reported as a notice for a human to resolve in one system or the
+other. Reinstating an account is not a mirror repair.
+
+**It is not reachable from a request, and that is pinned rather than assumed**
+(`tests/unit/mirror-reconciliation-boundary.test.ts`). It takes a municipality
+id no hostname vouched for, and it is the only writer of a mirror row with no
+signed Clerk delivery behind it; as a route handler it would breach
+CODING_STANDARDS 1.1 twice over. A later phase that wants a button changes that
+file in the same commit, having decided what permission gates it.
+
+It writes no audit row, for the reason the webhook writes none: the mirror is a
+read model, and §46 audits the actions that use it. The run's report is the
+record, which is why the report carries the steps whole — "one role corrected"
+is a repair, and a promotion nobody made is an incident, and only the second
+reading survives if the step does.
+
+The second gap the previous amendment named — a malformed membership payload
+retried until Svix gives up — is untouched and still open.

@@ -1,4 +1,4 @@
-import { eq, lte, sql } from "drizzle-orm";
+import { eq, isNotNull, lte, sql } from "drizzle-orm";
 
 import type { SchemaDatabase } from "@/db/client";
 import {
@@ -9,6 +9,7 @@ import {
 } from "@/db/schema";
 
 import { statusAfter, type MembershipEvent } from "./membership-event";
+import type { MirroredMembership } from "./reconciliation-plan";
 
 /**
  * The mirror's storage (PRD §16.2) and the ledger that makes writing it safe to
@@ -25,11 +26,13 @@ import { statusAfter, type MembershipEvent } from "./membership-event";
  * shape `src/modules/audit/writer.ts` has: an insert writes a tenant, it does
  * not filter by one.
  *
- * So there is no untenanted *read* of a tenant-owned table here, and there is
- * deliberately no read of `users` at all: a query answering "who are this
- * tenant's users" needs the predicate and therefore needs a request context, so
- * it belongs to §56's surface and the ticket that builds it — not here, where
- * there would be no context to apply.
+ * So there is no untenanted *read* of a tenant-owned table here. There was
+ * deliberately no read of `users` at all until #62, on the reasoning that a
+ * query answering "who are this tenant's users" needs the predicate and
+ * therefore needs a request context. `listMirroredMemberships` is that read,
+ * and it does not weaken the reasoning: it carries the predicate, and what
+ * stands in for the request context is an operator naming a municipality on a
+ * command line. §56's request-time list is still that surface's, not this one's.
  */
 
 export type { UserStatus };
@@ -87,8 +90,25 @@ export async function claimWebhookEvent(
 }
 
 /**
- * Writes one membership into the mirror, and reports whether the event was
- * applied or was older than what the row already held.
+ * What a mirror row asserts about one membership — the shape every writer below
+ * builds, so there is one place that knows how a row is made.
+ *
+ * `municipality_id` and `barangay_id` are absent by construction rather than by
+ * being omitted from a `set` clause: no writer is given a way to name them. The
+ * tenant is the argument the lookup produced, and the barangay is MICS's own
+ * (§22.1) and belongs to §56.1's assignment.
+ */
+type MirrorRow = {
+  readonly clerkOrgId: string;
+  readonly clerkUserId: string;
+  readonly role: string;
+  readonly status: UserStatus;
+  readonly lastEventAt: Date;
+};
+
+/**
+ * The mirror's one write, and reports whether it was applied or was older than
+ * what the row already held.
  *
  * One statement, and both of ADR-0005's hazards are in it.
  *
@@ -110,27 +130,24 @@ export async function claimWebhookEvent(
  * re-asserted either: the row's tenant is where its barangay assignment and
  * Phase 6's residents live, and an organization remapped to another
  * municipality is a migration, not a webhook.
+ *
+ * `status` is a third when `keepMirrorStatus` is set, and only the
+ * reconciliation (#62) sets it — see `convergeMirroredMembership`.
  */
-export async function upsertMirroredMembership(
+async function upsertMirrorRow(
   db: SchemaDatabase,
   municipalityId: string,
-  event: MembershipEvent,
+  row: MirrorRow,
+  { keepMirrorStatus }: { readonly keepMirrorStatus: boolean },
 ): Promise<boolean> {
   const applied = await db
     .insert(users)
-    .values({
-      municipalityId,
-      clerkOrgId: event.clerkOrgId,
-      clerkUserId: event.clerkUserId,
-      role: event.role,
-      status: statusAfter(event.type),
-      lastEventAt: event.eventAt,
-    })
+    .values({ municipalityId, ...row })
     .onConflictDoUpdate({
       target: [users.clerkOrgId, users.clerkUserId],
       set: {
         role: sql`excluded.role`,
-        status: sql`excluded.status`,
+        ...(keepMirrorStatus ? {} : { status: sql`excluded.status` }),
         lastEventAt: sql`excluded.last_event_at`,
         updatedAt: sql`now()`,
       },
@@ -139,4 +156,191 @@ export async function upsertMirroredMembership(
     .returning({ id: users.id });
 
   return applied.length > 0;
+}
+
+/**
+ * Writes one delivered membership event into the mirror (§16.3).
+ *
+ * The webhook's writer, and the one that takes Clerk's `status` assertion: a
+ * `deleted` closes the row out and a later `created` for a re-invited member
+ * opens it again, both under the ordering guard.
+ */
+export async function upsertMirroredMembership(
+  db: SchemaDatabase,
+  municipalityId: string,
+  event: MembershipEvent,
+): Promise<boolean> {
+  return upsertMirrorRow(
+    db,
+    municipalityId,
+    {
+      clerkOrgId: event.clerkOrgId,
+      clerkUserId: event.clerkUserId,
+      role: event.role,
+      status: statusAfter(event.type),
+      lastEventAt: event.eventAt,
+    },
+    { keepMirrorStatus: false },
+  );
+}
+
+/**
+ * Converges one row on a membership Clerk currently has (#62).
+ *
+ * `ACTIVE` in the insert and `status` left alone in the update, which is the
+ * whole of the ticket's second invariant expressed in the one statement: a row
+ * that does not exist yet is opened active, and a row that does keeps whatever
+ * MICS says about it. A reconciliation must not return a §56.2 deactivation to
+ * active — Clerk holding a membership MICS revoked is precisely the state that
+ * arises when the revoke or its webhook failed, and converging on Clerk there
+ * would reinstate a closed account. It is reported as a notice instead.
+ */
+export async function convergeMirroredMembership(
+  db: SchemaDatabase,
+  municipalityId: string,
+  membership: {
+    readonly clerkOrgId: string;
+    readonly clerkUserId: string;
+    readonly role: string;
+    readonly eventAt: Date;
+  },
+): Promise<boolean> {
+  return upsertMirrorRow(
+    db,
+    municipalityId,
+    {
+      clerkOrgId: membership.clerkOrgId,
+      clerkUserId: membership.clerkUserId,
+      role: membership.role,
+      status: "ACTIVE",
+      lastEventAt: membership.eventAt,
+    },
+    { keepMirrorStatus: true },
+  );
+}
+
+/**
+ * Closes out one row for a membership Clerk no longer has (#62).
+ *
+ * By status and not by `delete` (§47, CODING_STANDARDS 4.5) — the same reason
+ * `organizationMembership.deleted` does not delete. The role is the row's own,
+ * carried in so this is the same upsert as the others rather than a second
+ * statement shape; it is a no-op on the update path, where only `status` and
+ * the stamp move.
+ */
+export async function closeOutMirroredMembership(
+  db: SchemaDatabase,
+  municipalityId: string,
+  membership: {
+    readonly clerkOrgId: string;
+    readonly clerkUserId: string;
+    readonly role: string;
+    readonly eventAt: Date;
+  },
+): Promise<boolean> {
+  return upsertMirrorRow(
+    db,
+    municipalityId,
+    {
+      clerkOrgId: membership.clerkOrgId,
+      clerkUserId: membership.clerkUserId,
+      role: membership.role,
+      status: "INACTIVE",
+      lastEventAt: membership.eventAt,
+    },
+    { keepMirrorStatus: false },
+  );
+}
+
+/**
+ * Every mirror row of one municipality, for the reconciliation to compare
+ * against Clerk (#62).
+ *
+ * The one read of `users` in this file, and the exception the header above
+ * anticipated rather than a hole in it. It carries the `municipality_id`
+ * predicate CODING_STANDARDS 1.2 requires; what it does not have is a request
+ * to derive that id *from*, because there is no request — the caller is an
+ * operator's command with the database credentials in hand
+ * (`scripts/db-reconcile-mirror.mts`), and 1.1 governs a municipality id
+ * arriving from a client, not one an operator names on a command line. The
+ * pin in `tests/unit/mirror-reconciliation-boundary.test.ts` is what keeps that
+ * distinction true: nothing a session can reach imports this.
+ *
+ * Rows under any organization id, not only the one being reconciled. The
+ * planner needs to see the others to report them (§ADR-0005's remapping is a
+ * migration) rather than mistake their absence from Clerk's list for a
+ * departure.
+ */
+export async function listMirroredMemberships(
+  db: SchemaDatabase,
+  municipalityId: string,
+): Promise<readonly MirroredMembership[]> {
+  return db
+    .select({
+      clerkOrgId: users.clerkOrgId,
+      clerkUserId: users.clerkUserId,
+      role: users.role,
+      status: users.status,
+      lastEventAt: users.lastEventAt,
+    })
+    .from(users)
+    .where(eq(users.municipalityId, municipalityId));
+}
+
+/**
+ * The municipality an operator named, and its organization if it has one (#62).
+ *
+ * Any status, for `findMunicipalityIdByClerkOrgId`'s reasons: a `PROVISIONING`
+ * municipality's first memberships are as much a part of the mirror as an
+ * `ACTIVE` one's, and an `ARCHIVED` municipality's rows are all retained (§47).
+ * `clerkOrgId` is returned as it is, `null` and all, so the refusal is the
+ * caller's decision to state rather than an empty result to guess at.
+ */
+export async function findMunicipalityForReconciliation(
+  db: SchemaDatabase,
+  municipalityId: string,
+): Promise<{
+  readonly id: string;
+  readonly name: string;
+  readonly clerkOrgId: string | null;
+} | null> {
+  const [row] = await db
+    .select({
+      id: municipalities.id,
+      name: municipalities.name,
+      clerkOrgId: municipalities.clerkOrgId,
+    })
+    .from(municipalities)
+    .where(eq(municipalities.id, municipalityId))
+    .limit(1);
+
+  return row ?? null;
+}
+
+/**
+ * Every municipality the reconciliation can run against, in name order (#62).
+ *
+ * `clerk_org_id is not null` is the selection and not a filter applied after
+ * the fact: a municipality without one is mid-provisioning (ADR-0005), which is
+ * not drift and has no organization to read. A municipality named *explicitly*
+ * is refused instead of skipped — see `findMunicipalityForReconciliation`.
+ */
+export async function listReconcilableMunicipalities(db: SchemaDatabase): Promise<
+  readonly { readonly id: string; readonly name: string; readonly clerkOrgId: string }[]
+> {
+  const rows = await db
+    .select({
+      id: municipalities.id,
+      name: municipalities.name,
+      clerkOrgId: municipalities.clerkOrgId,
+    })
+    .from(municipalities)
+    .where(isNotNull(municipalities.clerkOrgId))
+    .orderBy(municipalities.name);
+
+  // Narrowed rather than asserted: the predicate above is what makes it true,
+  // and Drizzle cannot express that in the column's type.
+  return rows.flatMap((row) =>
+    row.clerkOrgId === null ? [] : [{ ...row, clerkOrgId: row.clerkOrgId }],
+  );
 }
