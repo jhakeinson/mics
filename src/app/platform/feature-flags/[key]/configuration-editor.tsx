@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from "react";
 
+import { applyFlagWrite } from "@/components/feature-flags/apply-write";
 import { Button } from "@/components/ui/button";
 import {
   Field,
@@ -14,8 +15,6 @@ import type { FeatureFlagEnvironment } from "@/lib/feature-flags/environment";
 import type { FeatureFlagKey } from "@/lib/feature-flags/registry";
 import { ROLE_TARGETING_KEY } from "@/lib/feature-flags/targeting";
 import { writeFeatureFlagInput } from "@/modules/feature-flags/contract";
-
-import { applyFeatureFlagWrite } from "../apply";
 
 /**
  * §28's per-feature parameters, edited without a deployment (PRD §36).
@@ -76,7 +75,20 @@ export function ConfigurationEditor({
   onWritten: () => void;
 }) {
   const stored = configurationText(config);
-  const [text, setText] = useState(stored);
+  /**
+   * The edit in progress, and the stored value it was started from.
+   *
+   * Both, because `router.refresh()` re-renders this component without
+   * remounting it: a write that changed the configuration — this
+   * administrator's own save, or another's — arrives as a new `stored` while
+   * `text` still holds what was typed against the old one. Comparing `base`
+   * to `stored` is how that is noticed, and the answer is to show what is
+   * actually configured rather than an edit against a value that no longer
+   * exists.
+   */
+  const [edit, setEdit] = useState({ base: stored, text: stored });
+  const text = edit.base === stored ? edit.text : stored;
+  const setText = (next: string) => setEdit({ base: stored, text: next });
   const [message, setMessage] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
 
@@ -93,7 +105,7 @@ export function ConfigurationEditor({
         <Textarea
           id={`config-${flagKey}-${environment}`}
           readOnly
-          value={stored === "" ? "" : stored}
+          value={stored}
           placeholder="No parameters are configured."
           rows={5}
           className="font-mono text-xs"
@@ -138,7 +150,7 @@ export function ConfigurationEditor({
     setMessage(null);
 
     startTransition(async () => {
-      const landed = await applyFeatureFlagWrite(
+      const landed = await applyFlagWrite(
         `/api/platform/feature-flags/${flagKey}`,
         checked.data,
         trimmed === ""
@@ -178,7 +190,7 @@ export function ConfigurationEditor({
           variant="outline"
           disabled={pending || text === stored}
           onClick={() => {
-            setText(stored);
+            setEdit({ base: stored, text: stored });
             setMessage(null);
           }}
         >

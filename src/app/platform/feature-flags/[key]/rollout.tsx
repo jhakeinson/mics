@@ -1,16 +1,13 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useTransition } from "react";
 
-import type {
-  EnvironmentRolloutPayload,
-  FeatureFlagRolloutPayload,
-} from "@/app/api/platform/feature-flags/payload";
+import type { EnvironmentRolloutPayload } from "@/app/api/platform/feature-flags/payload";
+import { applyFlagWrite } from "@/components/feature-flags/apply-write";
+import { FlagToggle } from "@/components/feature-flags/flag-toggle";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Table,
   TableBody,
@@ -19,21 +16,18 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import type { FeatureFlagEnvironment } from "@/lib/feature-flags/environment";
 import { featureFlagEnvironmentLabel } from "@/lib/feature-flags/labels";
+import type { FeatureFlagKey } from "@/lib/feature-flags/registry";
 
-import { applyFeatureFlagWrite } from "../apply";
 import { ConfigurationEditor } from "./configuration-editor";
 
 /**
- * One flag's rollout, across §30's environments and every municipality
- * (PRD §36, §29).
+ * One flag's rollout in one environment: the platform-wide default, its
+ * parameters, and every municipality's answer (PRD §36, §29).
  *
- * Environments are tabs and not four stacked tables, because §36's reason for
- * having them is that development runs ahead of production — an administrator
- * is looking at one of them at a time, and the one they are looking at is the
- * one their next write lands in. Which is also why the tab label is the
- * environment's own value: the write says `production` and so does the tab.
+ * Which environment is the page's decision, from the URL
+ * (CODING_STANDARDS 6.5), so this component renders one and never four. The
+ * environment it writes in is the one it was handed.
  *
  * No count is recomputed here after a write. Turning the platform-wide default
  * off changes the answer for every municipality that was inheriting it, so a
@@ -43,7 +37,7 @@ import { ConfigurationEditor } from "./configuration-editor";
  */
 
 /** How a municipality came by its answer (§29) — the difference between a
- * decision the tenant or the platform made. */
+ * decision the tenant made and one the platform made for it. */
 function Source({ overridden }: { overridden: boolean }) {
   return overridden ? (
     <Badge variant="secondary">Own override</Badge>
@@ -53,9 +47,7 @@ function Source({ overridden }: { overridden: boolean }) {
 }
 
 function StateBadge({ enabled }: { enabled: boolean }) {
-  return (
-    <Badge variant={enabled ? "default" : "outline"}>{enabled ? "On" : "Off"}</Badge>
-  );
+  return <Badge variant={enabled ? "default" : "outline"}>{enabled ? "On" : "Off"}</Badge>;
 }
 
 /**
@@ -89,34 +81,33 @@ function Targeting({ roles }: { roles: string[] | null }) {
   );
 }
 
-function EnvironmentPanel({
+export function FeatureFlagRollout({
   flagKey,
   environment,
   mayUpdate,
-  onWritten,
 }: {
-  flagKey: FeatureFlagRolloutPayload["key"];
+  flagKey: FeatureFlagKey;
+  /** The one environment the URL selected, already resolved by the page. */
   environment: EnvironmentRolloutPayload;
+  /**
+   * Whether this caller holds `platform.feature_flag.update` (§21.4). Without
+   * it the rollout is readable and no control is rendered; the routes refuse
+   * the writes regardless (§63, CODING_STANDARDS 1.6).
+   */
   mayUpdate: boolean;
-  onWritten: () => void;
 }) {
-  /** The one row a write is in flight for: a municipality id, or the default. */
-  const [writing, setWriting] = useState<string | null>(null);
-  const busy = (row: string) => writing === row;
+  const router = useRouter();
+  const [refreshing, startRefresh] = useTransition();
 
-  const write = async (row: string, path: string, enabled: boolean, succeeded: string) => {
-    setWriting(row);
-
-    const landed = await applyFeatureFlagWrite(
+  const write = async (path: string, enabled: boolean, succeeded: string) => {
+    const landed = await applyFlagWrite(
       path,
       { environment: environment.environment, enabled },
       succeeded,
     );
 
-    setWriting(null);
-
     if (landed) {
-      onWritten();
+      startRefresh(() => router.refresh());
     }
   };
 
@@ -131,27 +122,19 @@ function EnvironmentPanel({
             <StateBadge enabled={environment.default.enabled} />
           </CardTitle>
           {mayUpdate ? (
-            <Button
-              size="sm"
-              variant={environment.default.enabled ? "destructive" : "outline"}
-              disabled={busy("default")}
-              onClick={() =>
-                void write(
-                  "default",
+            <FlagToggle
+              enabled={environment.default.enabled}
+              disabled={refreshing}
+              onToggle={(next) =>
+                write(
                   `/api/platform/feature-flags/${flagKey}`,
-                  !environment.default.enabled,
-                  environment.default.enabled
-                    ? `Off by default in ${environment.environment}.`
-                    : `On by default in ${environment.environment}.`,
+                  next,
+                  next
+                    ? `On by default in ${environment.environment}.`
+                    : `Off by default in ${environment.environment}.`,
                 )
               }
-            >
-              {busy("default")
-                ? "Saving…"
-                : environment.default.enabled
-                  ? "Turn off"
-                  : "Turn on"}
-            </Button>
+            />
           ) : null}
         </CardHeader>
         <CardContent className="flex flex-col gap-6">
@@ -177,7 +160,7 @@ function EnvironmentPanel({
             environment={environment.environment}
             config={environment.default.config}
             mayUpdate={mayUpdate}
-            onWritten={onWritten}
+            onWritten={() => startRefresh(() => router.refresh())}
           />
         </CardContent>
       </Card>
@@ -206,7 +189,7 @@ function EnvironmentPanel({
                   <TableHead>Capability</TableHead>
                   <TableHead>Decided by</TableHead>
                   {mayUpdate ? (
-                    <TableHead className="text-right">Override</TableHead>
+                    <TableHead className="text-right">Change</TableHead>
                   ) : null}
                 </TableRow>
               </TableHeader>
@@ -234,27 +217,19 @@ function EnvironmentPanel({
                     </TableCell>
                     {mayUpdate ? (
                       <TableCell className="text-right">
-                        <Button
-                          size="sm"
-                          variant={municipality.state.enabled ? "destructive" : "outline"}
-                          disabled={busy(municipality.id)}
-                          onClick={() =>
-                            void write(
-                              municipality.id,
+                        <FlagToggle
+                          enabled={municipality.state.enabled}
+                          disabled={refreshing}
+                          onToggle={(next) =>
+                            write(
                               `/api/platform/feature-flags/${flagKey}/municipalities/${municipality.id}`,
-                              !municipality.state.enabled,
-                              municipality.state.enabled
-                                ? `Off for ${municipality.name}.`
-                                : `On for ${municipality.name}.`,
+                              next,
+                              next
+                                ? `On for ${municipality.name}.`
+                                : `Off for ${municipality.name}.`,
                             )
                           }
-                        >
-                          {busy(municipality.id)
-                            ? "Saving…"
-                            : municipality.state.enabled
-                              ? "Turn off"
-                              : "Turn on"}
-                        </Button>
+                        />
                       </TableCell>
                     ) : null}
                   </TableRow>
@@ -265,51 +240,5 @@ function EnvironmentPanel({
         </CardContent>
       </Card>
     </div>
-  );
-}
-
-export function FeatureFlagRollout({
-  rollout,
-  mayUpdate,
-}: {
-  rollout: FeatureFlagRolloutPayload;
-  /**
-   * Whether this caller holds `platform.feature_flag.update` (§21.4). Without
-   * it the rollout is readable and none of the controls are rendered; the
-   * routes refuse the writes regardless (§63, CODING_STANDARDS 1.6).
-   */
-  mayUpdate: boolean;
-}) {
-  const router = useRouter();
-  const [, startRefresh] = useTransition();
-  const refresh = () => startRefresh(() => router.refresh());
-
-  const environments = rollout.environments;
-  const first: FeatureFlagEnvironment | undefined = environments[0]?.environment;
-
-  if (first === undefined) {
-    return <p className="text-sm text-muted-foreground">No environments are declared.</p>;
-  }
-
-  return (
-    <Tabs defaultValue={first} className="gap-6">
-      <TabsList>
-        {environments.map((environment) => (
-          <TabsTrigger key={environment.environment} value={environment.environment}>
-            {featureFlagEnvironmentLabel(environment.environment)}
-          </TabsTrigger>
-        ))}
-      </TabsList>
-      {environments.map((environment) => (
-        <TabsContent key={environment.environment} value={environment.environment}>
-          <EnvironmentPanel
-            flagKey={rollout.key}
-            environment={environment}
-            mayUpdate={mayUpdate}
-            onWritten={refresh}
-          />
-        </TabsContent>
-      ))}
-    </Tabs>
   );
 }

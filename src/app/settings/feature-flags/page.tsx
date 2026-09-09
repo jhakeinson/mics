@@ -4,10 +4,8 @@ import type { DelegatedFeatureFlagsReadPayload } from "@/app/api/feature-flags/s
 import { ApiErrorAlert } from "@/components/failure/api-error-alert";
 import { FailureState } from "@/components/failure/failure-state";
 import { serverApiFetch } from "@/lib/api/server-fetch";
-import { hasPermission } from "@/lib/authorization/permissions";
-import { isTenantRequestContext } from "@/lib/auth/tenant-request-context";
-import { resolveRequestContext } from "@/modules/auth";
 
+import { delegatedFlagAccess } from "./access";
 import { DelegatedFeatureFlags } from "./delegated-flags";
 
 export const metadata: Metadata = {
@@ -37,48 +35,6 @@ export const metadata: Metadata = {
  * the resolved context (§61, CODING_STANDARDS 1.1) — so this screen has no way
  * to spell another municipality's row.
  */
-
-/**
- * What this request may do with the municipality's optional capabilities, or
- * nothing at all.
- *
- * Both halves of authorization, in the pairing
- * `src/app/api/feature-flags/settings/authorize.ts` applies: the permission
- * answers *may they do this at all* and the scope answers *which rows* (§22.1,
- * CODING_STANDARDS 1.3). A barangay-scoped actor reaches no municipality-wide
- * row, so they reach no page — otherwise they would be handed toggles whose
- * every save the route refuses. An absent scope denies rather than widens
- * (1.4).
- *
- * `org:feature_flag:read` and `org:feature_flag:update` are asked separately
- * because §21.3 grants them separately: an actor who may see what their
- * municipality has adopted without adopting another sees the list and no
- * toggles, and neither the page nor the route changes to allow it.
- *
- * Every refusal collapses into one `null`. A resolution that refused, and a
- * hostname that names no municipality, are a signed-in visitor on the
- * platform's own hostname or on a hostname belonging to nobody, and neither
- * may learn anything about a municipality from which page they were served
- * (§15, CODING_STANDARDS 7.2).
- */
-async function delegatedFlagAccess(): Promise<{ mayUpdate: boolean } | null> {
-  const resolution = await resolveRequestContext();
-
-  if (resolution.kind !== "RESOLVED" || !isTenantRequestContext(resolution.context)) {
-    return null;
-  }
-
-  const { context } = resolution;
-
-  if (
-    !hasPermission(context, "org:feature_flag:read") ||
-    context.scope?.kind !== "MUNICIPALITY"
-  ) {
-    return null;
-  }
-
-  return { mayUpdate: hasPermission(context, "org:feature_flag:update") };
-}
 
 export default async function OptionalFeaturesPage() {
   const access = await delegatedFlagAccess();

@@ -1,18 +1,13 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
-import { toast } from "sonner";
+import { useTransition } from "react";
 
-import type {
-  DelegatedFeatureFlagPayload,
-  DelegatedFeatureFlagWritePayload,
-} from "@/app/api/feature-flags/settings/payload";
-import { reportApiFailure } from "@/components/failure/report-api-failure";
+import type { DelegatedFeatureFlagPayload } from "@/app/api/feature-flags/settings/payload";
+import { applyFlagWrite } from "@/components/feature-flags/apply-write";
+import { FlagToggle } from "@/components/feature-flags/flag-toggle";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { apiFetch } from "@/lib/api/fetch";
 import { featureFlagLabel } from "@/lib/feature-flags/labels";
 import { delegatedFeatureFlagInput } from "@/modules/feature-flags/contract";
 
@@ -31,6 +26,12 @@ import { delegatedFeatureFlagInput } from "@/modules/feature-flags/contract";
  *
  * `@/modules/feature-flags/contract` and not the module barrel, which would
  * pull the repository and `pg` into the browser bundle (CODING_STANDARDS 6.6).
+ *
+ * The write goes through the same `applyFlagWrite` the platform's screens use.
+ * The bodies differ — §36 delegates `enabled` and nothing else — but the
+ * request, the §37 event it reports and the §85 refusal it renders are one
+ * shape, and two copies of that is how one of them comes to show a status code
+ * instead of a message.
  */
 
 /**
@@ -61,44 +62,26 @@ export function DelegatedFeatureFlags({
   mayUpdate: boolean;
 }) {
   const router = useRouter();
-  /** The one flag a write is in flight for; a second flag is a second request. */
-  const [writing, setWriting] = useState<string | null>(null);
   const [refreshing, startRefresh] = useTransition();
 
-  const toggle = async (flag: DelegatedFeatureFlagPayload) => {
-    setWriting(flag.key);
-
-    const result = await apiFetch<DelegatedFeatureFlagWritePayload>(
+  const toggle = async (flag: DelegatedFeatureFlagPayload, enabled: boolean) => {
+    const landed = await applyFlagWrite(
       `/api/feature-flags/settings/${flag.key}`,
-      {
-        method: "PUT",
-        headers: { "content-type": "application/json" },
-        // Through the contract the route parses, so the browser cannot send a
-        // body the route would refuse (CODING_STANDARDS 2.4 is still the
-        // route's check; this is the honest request, 1.6).
-        body: JSON.stringify(delegatedFeatureFlagInput.parse({ enabled: !flag.enabled })),
-      },
-    );
-
-    setWriting(null);
-
-    if (!result.ok) {
-      reportApiFailure(result.error);
-
-      return;
-    }
-
-    toast.success(
-      result.data.enabled
+      // Through the contract the route parses, so the browser cannot send a
+      // body the route would refuse (CODING_STANDARDS 2.4 is still the route's
+      // check; this is the honest request, 1.6).
+      delegatedFeatureFlagInput.parse({ enabled }),
+      enabled
         ? `${featureFlagLabel(flag.key)} is on for your municipality.`
         : `${featureFlagLabel(flag.key)} is off for your municipality.`,
-      { description: `Recorded as ${result.data.action}.` },
     );
 
-    // Re-rendered from the server rather than patched here: whether the
-    // municipality now carries a row of its own is §29's layering, and the
-    // server is where that is decided.
-    startRefresh(() => router.refresh());
+    if (landed) {
+      // Re-rendered from the server rather than patched here: whether the
+      // municipality now carries a row of its own is §29's layering, and the
+      // server is where that is decided.
+      startRefresh(() => router.refresh());
+    }
   };
 
   if (flags.length === 0) {
@@ -111,50 +94,43 @@ export function DelegatedFeatureFlags({
 
   return (
     <div className="flex flex-col gap-4">
-      {flags.map((flag) => {
-        const busy = writing === flag.key || refreshing;
-
-        return (
-          <Card key={flag.key}>
-            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-              <CardTitle className="flex items-center gap-2">
-                {featureFlagLabel(flag.key)}
-                <Badge variant={flag.enabled ? "default" : "outline"}>
-                  {flag.enabled ? "On" : "Off"}
-                </Badge>
-              </CardTitle>
-              {mayUpdate ? (
-                <Button
-                  size="sm"
-                  variant={flag.enabled ? "destructive" : "outline"}
-                  disabled={busy}
-                  onClick={() => void toggle(flag)}
-                >
-                  {busy ? "Saving…" : flag.enabled ? "Turn off" : "Turn on"}
-                </Button>
-              ) : null}
-            </CardHeader>
-            <CardContent className="flex flex-col gap-2 text-sm">
-              {DESCRIPTION[flag.key] === undefined ? null : (
-                <p className="text-muted-foreground">{DESCRIPTION[flag.key]}</p>
-              )}
-              <p className="text-muted-foreground">
-                {/*
-                  The difference between "we chose this" and "the platform
-                  chose it for us" (§29), which is the whole of what a
-                  delegated administrator is deciding about.
-                */}
-                {flag.overridden
-                  ? "Your municipality chose this."
-                  : "Following the platform's default."}
-                {flag.updatedAt === null
-                  ? null
-                  : ` Last changed ${new Date(flag.updatedAt).toLocaleDateString()}.`}
-              </p>
-            </CardContent>
-          </Card>
-        );
-      })}
+      {flags.map((flag) => (
+        <Card key={flag.key}>
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+            <CardTitle className="flex items-center gap-2">
+              {featureFlagLabel(flag.key)}
+              <Badge variant={flag.enabled ? "default" : "outline"}>
+                {flag.enabled ? "On" : "Off"}
+              </Badge>
+            </CardTitle>
+            {mayUpdate ? (
+              <FlagToggle
+                enabled={flag.enabled}
+                disabled={refreshing}
+                onToggle={(next) => toggle(flag, next)}
+              />
+            ) : null}
+          </CardHeader>
+          <CardContent className="flex flex-col gap-2 text-sm">
+            {DESCRIPTION[flag.key] === undefined ? null : (
+              <p className="text-muted-foreground">{DESCRIPTION[flag.key]}</p>
+            )}
+            <p className="text-muted-foreground">
+              {/*
+                The difference between "we chose this" and "the platform chose
+                it for us" (§29), which is the whole of what a delegated
+                administrator is deciding about.
+              */}
+              {flag.overridden
+                ? "Your municipality chose this."
+                : "Following the platform's default."}
+              {flag.updatedAt === null
+                ? null
+                : ` Last changed ${new Date(flag.updatedAt).toLocaleDateString()}.`}
+            </p>
+          </CardContent>
+        </Card>
+      ))}
     </div>
   );
 }

@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import type {
-  FeatureFlagRolloutPayload,
+  EnvironmentRolloutPayload,
   FeatureFlagSummaryPayload,
 } from "@/app/api/platform/feature-flags/payload";
 
@@ -54,39 +54,45 @@ const SUMMARY: FeatureFlagSummaryPayload = {
 
 const DELEGABLE: FeatureFlagSummaryPayload = { ...SUMMARY, key: "bulk_import", delegable: true };
 
-const ROLLOUT: FeatureFlagRolloutPayload = {
-  key: "household_registry",
-  delegable: false,
-  environments: [
+/** One environment's rollout, which is what the page hands the component now
+ * that the environment is settled in the URL (CODING_STANDARDS 6.5). */
+const ENVIRONMENT: EnvironmentRolloutPayload = {
+  environment: "production",
+  default: {
+    ...OFF,
+    config: { maxImportRows: 5000, roles: ["org:municipal_admin"] },
+    roles: ["org:municipal_admin"],
+  },
+  municipalities: [
     {
-      environment: "production",
-      default: { ...OFF, config: { maxImportRows: 5000, roles: ["org:municipal_admin"] }, roles: ["org:municipal_admin"] },
-      municipalities: [
-        {
-          id: SAN_ROQUE_ID,
-          name: "San Roque",
-          status: "ACTIVE",
-          overridden: true,
-          state: { ...OFF, enabled: true, layer: "MUNICIPALITY" },
-        },
-        {
-          id: BAYAN_ID,
-          name: "Bayan ng Liwanag",
-          status: "ARCHIVED",
-          overridden: false,
-          state: OFF,
-        },
-      ],
-      enabledMunicipalityIds: [SAN_ROQUE_ID],
+      id: SAN_ROQUE_ID,
+      name: "San Roque",
+      status: "ACTIVE",
+      overridden: true,
+      state: { ...OFF, enabled: true, layer: "MUNICIPALITY" },
+    },
+    {
+      id: BAYAN_ID,
+      name: "Bayan ng Liwanag",
+      status: "ARCHIVED",
+      overridden: false,
+      state: OFF,
     },
   ],
+  enabledMunicipalityIds: [SAN_ROQUE_ID],
 };
 
 const index = (mayUpdate: boolean) =>
   renderToStaticMarkup(<FeatureFlagIndex initial={[SUMMARY, DELEGABLE]} mayUpdate={mayUpdate} />);
 
 const rollout = (mayUpdate: boolean) =>
-  renderToStaticMarkup(<FeatureFlagRollout rollout={ROLLOUT} mayUpdate={mayUpdate} />);
+  renderToStaticMarkup(
+    <FeatureFlagRollout
+      flagKey="household_registry"
+      environment={ENVIRONMENT}
+      mayUpdate={mayUpdate}
+    />,
+  );
 
 describe("the flag index", () => {
   it("shows each flag's global default in each of §30's environments", () => {
@@ -112,6 +118,14 @@ describe("the flag index", () => {
 
     expect(markup).toContain("Platform controlled");
     expect(markup).toContain("Municipality may choose");
+  });
+
+  it("links each environment to the municipalities it is about", () => {
+    // The count is the glance; the names are one click away, in the
+    // environment the row is about (CODING_STANDARDS 6.5).
+    expect(index(true)).toContain(
+      "/platform/feature-flags/household_registry?environment=production",
+    );
   });
 
   it("offers the one-action withdrawal §36 asks for", () => {

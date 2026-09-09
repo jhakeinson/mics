@@ -44,6 +44,10 @@ vi.mock("@/modules/auth", () => ({
   readIsSuperAdmin: () => session.isSuperAdmin(),
 }));
 
+vi.mock("@/lib/env", () => ({
+  serverEnv: () => ({ FEATURE_FLAG_ENVIRONMENT: "development" }),
+}));
+
 vi.mock("@/lib/api/server-fetch", () => ({
   serverApiFetch: (path: string) => {
     reads.push(path);
@@ -160,11 +164,14 @@ async function indexMarkup(): Promise<string> {
   return renderToStaticMarkup((await IndexPage()) as ReactElement);
 }
 
-async function rolloutMarkup(key: string): Promise<string> {
+async function rolloutMarkup(
+  key: string,
+  query: Record<string, string> = {},
+): Promise<string> {
   return renderToStaticMarkup(
     (await RolloutPage({
       params: Promise.resolve({ key }),
-      searchParams: Promise.resolve({}),
+      searchParams: Promise.resolve(query),
     } as never)) as ReactElement,
   );
 }
@@ -222,10 +229,53 @@ describe("one flag's rollout status", () => {
   });
 
   it("answers which municipalities have it on, in one read", async () => {
-    await rolloutMarkup("household_registry");
+    await rolloutMarkup("household_registry", { environment: "production" });
 
     expect(reads).toEqual(["/api/platform/feature-flags/household_registry"]);
-    expect(rolloutProps.calls[0]).toMatchObject({ rollout: ROLLOUT, mayUpdate: true });
+    expect(rolloutProps.calls[0]).toMatchObject({
+      flagKey: "household_registry",
+      environment: ROLLOUT.environments[0],
+      mayUpdate: true,
+    });
+  });
+
+  it("takes the environment from the URL, so the reading is shareable (6.5)", async () => {
+    // The read answers every environment at once; which one is on screen is
+    // the URL's, not client state a refresh could lose.
+    await rolloutMarkup("household_registry", { environment: "production" });
+
+    expect(rolloutProps.calls[0]).toMatchObject({
+      environment: { environment: "production" },
+    });
+  });
+
+  it("falls back to the deployment's own environment rather than throwing (2.1)", async () => {
+    // An unrecognised query value is untrusted input with a safe answer, and
+    // the safe answer is §30's configured environment — which this read does
+    // not carry, so the page says so in §85's terms instead of showing an
+    // empty table that would read as "nobody has this".
+    const rendered = await rolloutMarkup("household_registry", {
+      environment: "productionn",
+    });
+
+    expect(rendered).toContain("This environment is not configured");
+    expect(rolloutProps.calls).toHaveLength(0);
+  });
+
+  it("offers every environment as a link, with the one being read marked", async () => {
+    const rendered = await rolloutMarkup("household_registry", {
+      environment: "production",
+    });
+
+    for (const environment of ["development", "test", "preview", "production"]) {
+      expect(rendered).toContain(
+        `/platform/feature-flags/household_registry?environment=${environment}`,
+      );
+    }
+
+    // Exactly one, and it is the environment the URL named.
+    expect(rendered.match(/aria-current="page"/g)).toHaveLength(1);
+    expect(rendered).toMatch(/aria-current="page"[\s\S]{0,2000}?>Production</);
   });
 
   it("has no page for a capability the platform does not declare", async () => {
@@ -243,9 +293,9 @@ describe("one flag's rollout status", () => {
       },
     });
 
-    expect(await rolloutMarkup("household_registry")).toContain(
-      "We could not load this rollout. Please try again.",
-    );
+    expect(
+      await rolloutMarkup("household_registry", { environment: "production" }),
+    ).toContain("We could not load this rollout. Please try again.");
     expect(rolloutProps.calls).toHaveLength(0);
   });
 });
@@ -291,9 +341,9 @@ describe("a caller with no platform grant", () => {
     // same answer for a caller with no grant.
     signedIn({ isSuperAdmin: false });
 
-    expect(await rolloutMarkup("household_registry")).toContain(
-      "This page is not available",
-    );
+    expect(
+      await rolloutMarkup("household_registry", { environment: "production" }),
+    ).toContain("This page is not available");
     expect(await rolloutMarkup("nwe_dashbaord")).toContain("This page is not available");
     expect(reads).toEqual([]);
   });
