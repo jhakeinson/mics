@@ -8,10 +8,11 @@ import {
   platformAuditContext,
   writeAuditLog,
   type AuditRecord,
+  type AuditRequestContext,
 } from "@/modules/audit";
 import { findMunicipality, listMunicipalities } from "@/modules/municipalities";
 
-import type { WriteFeatureFlagInput } from "./contract";
+import type { FeatureFlagPatch, WriteFeatureFlagInput } from "./contract";
 import {
   insertFeatureFlagRow,
   listFeatureFlagRows,
@@ -21,6 +22,7 @@ import {
   type FeatureFlagRow,
   type FeatureFlagRowKey,
   type FeatureFlagValues,
+  type FeatureFlagWriteContext,
 } from "./repository";
 import {
   featureFlagRollout,
@@ -39,9 +41,16 @@ import { featureFlagRowCache } from "./source";
  * OpenFeature, and deliberately so. CODING_STANDARDS 5.1 is about *reading* a
  * flag — a capability check goes through the client so the storage stays
  * replaceable (§24) — and there is no evaluation abstraction that could stand
- * in for changing a row. Every function here takes a `PlatformContext`, so a
- * caller that has not passed `platformRoute`'s §21.4 check cannot construct the
- * argument (§21.1, ADR-0002).
+ * in for changing a row. Every function a route reaches here takes a
+ * `PlatformContext`, so a caller that has not passed `platformRoute`'s §21.4
+ * check cannot construct the argument (§21.1, ADR-0002).
+ *
+ * `commitFeatureFlagWrite` is the exception, and it is not a way round that
+ * check: it is this file's own write, shared with `./delegation.ts` so §36's
+ * delegated half moves a row exactly the way the platform's does. It is not on
+ * the module's public surface — nothing outside `src/modules/feature-flags`
+ * can import it — and its caller has to have decided already which row it may
+ * touch and what §46 should record about the actor.
  *
  * Every write is one transaction holding the mutation and its audit row (§37,
  * §84, CODING_STANDARDS 4.2, 5.3), and the cache is dropped once it commits.
@@ -103,10 +112,6 @@ export type FeatureFlagWrite = {
  * that matched has already said which. Splitting them would be three
  * transactions, three audit call sites and three chances for one of them to
  * forget the audit row.
- *
- * The row is taken under its write lock before anything is computed, so the
- * `previous` value the audit row claims is the one the change was applied to
- * even when two administrators toggle the same flag at once (§46).
  */
 export async function writeFeatureFlag(
   context: PlatformContext,
@@ -120,39 +125,82 @@ export async function writeFeatureFlag(
     environment: input.environment,
   };
 
+  const { municipalityId } = target;
+
+  return commitFeatureFlagWrite(context, db, rowKey, input, {
+    // The tenant an override belongs to, so §37's "Municipality: San Roque"
+    // is on the row and a trail read per tenant finds it. Null for a global
+    // default, which belongs to no tenant.
+    audit: platformAuditContext(context, municipalityId),
+    beforeWrite:
+      municipalityId === null
+        ? undefined
+        : (tx) => requireMunicipality(context, tx, municipalityId),
+  });
+}
+
+/**
+ * The write itself: one transaction holding the row change and the §37 event
+ * that describes it, and the dropped cache once it commits.
+ *
+ * Separate from `writeFeatureFlag` above so §36's two halves cannot drift
+ * apart. A municipal administrator adopting a capability for their own tenant
+ * (#52) moves the same row a super administrator does, under the same lock,
+ * and appends the same event — the only differences are which row they are
+ * allowed to name and what §46 records about them, and both of those are the
+ * caller's to settle before calling. A second transaction written beside this
+ * one would be the one that eventually forgot the audit row.
+ *
+ * `rowKey` and not a target: it is the caller that knows whether the
+ * municipality in it came from a platform route's path parameter or from the
+ * hostname-resolved tenant, and nothing here could tell the two apart
+ * (CODING_STANDARDS 1.1).
+ *
+ * The row is taken under its write lock before anything is computed, so the
+ * `previous` value the audit row claims is the one the change was applied to
+ * even when two administrators toggle the same flag at once (§46).
+ */
+export async function commitFeatureFlagWrite(
+  context: FeatureFlagWriteContext,
+  db: SchemaDatabase,
+  rowKey: FeatureFlagRowKey,
+  patch: FeatureFlagPatch,
+  options: {
+    /** What §46 records about the actor behind this change. */
+    readonly audit: AuditRequestContext;
+    /**
+     * A check that must pass inside the transaction, before the row is taken.
+     * The platform's override write uses it to refuse a municipality that is
+     * not there; a delegated write has no such check to make, because its
+     * municipality is the one the hostname resolved.
+     */
+    readonly beforeWrite?: (tx: SchemaDatabase) => Promise<void>;
+  },
+): Promise<FeatureFlagWrite> {
   const write = await db.transaction(async (tx) => {
-    if (target.municipalityId !== null) {
-      await requireMunicipality(context, tx, target.municipalityId);
-    }
+    await options.beforeWrite?.(tx);
 
     const locked = await lockFeatureFlagRow(context, tx, rowKey);
-    const { row, previous, values } = await applyPatch(context, tx, rowKey, locked, input);
+    const { row, previous, values } = await applyPatch(context, tx, rowKey, locked, patch);
     const action = eventFor(previous, row);
 
-    await writeAuditLog(
-      // The tenant an override belongs to, so §37's "Municipality: San Roque"
-      // is on the row and a trail read per tenant finds it. Null for a global
-      // default, which belongs to no tenant.
-      platformAuditContext(context, target.municipalityId),
-      tx,
-      {
-        entityType: FEATURE_FLAG_ENTITY_TYPE,
-        entityId: row.id,
-        action,
-        // Diffed over the three dimensions the administrator writes rather
-        // than over §28's two columns. `config` and `roles` share one column
-        // (ADR-0009), so a column diff would report a rollout's role list
-        // changing as `changedFields: ["config"]` and hide the dimension the
-        // boundary deliberately separates — and §46's trail is meant to name
-        // what was changed. The row's other columns are absent for the same
-        // reason: `updated_at` and the three identifying columns are not
-        // anyone's edit.
-        diff: buildAuditDiff(
-          previous === null ? null : auditableValues(previous),
-          auditableValues(values),
-        ),
-      },
-    );
+    await writeAuditLog(options.audit, tx, {
+      entityType: FEATURE_FLAG_ENTITY_TYPE,
+      entityId: row.id,
+      action,
+      // Diffed over the three dimensions the administrator writes rather
+      // than over §28's two columns. `config` and `roles` share one column
+      // (ADR-0009), so a column diff would report a rollout's role list
+      // changing as `changedFields: ["config"]` and hide the dimension the
+      // boundary deliberately separates — and §46's trail is meant to name
+      // what was changed. The row's other columns are absent for the same
+      // reason: `updated_at` and the three identifying columns are not
+      // anyone's edit.
+      diff: buildAuditDiff(
+        previous === null ? null : auditableValues(previous),
+        auditableValues(values),
+      ),
+    });
 
     return { row, action };
   });
@@ -278,7 +326,7 @@ function auditableValues(values: { enabled: boolean; config: unknown }): AuditRe
  * otherwise be a rollout decision silently undone by an edit to a feature's
  * settings.
  */
-function nextValues(previous: FeatureFlagRow | null, input: WriteFeatureFlagInput): FeatureFlagValues {
+function nextValues(previous: FeatureFlagRow | null, input: FeatureFlagPatch): FeatureFlagValues {
   const stored = asConfigObject(previous?.config);
   const parameters =
     input.config !== undefined ? (input.config ?? {}) : withoutTargeting(stored);
@@ -334,11 +382,11 @@ function withoutTargeting(config: Record<string, unknown>): Record<string, unkno
  * nothing it first found.
  */
 async function applyPatch(
-  context: PlatformContext,
+  context: FeatureFlagWriteContext,
   tx: SchemaDatabase,
   rowKey: FeatureFlagRowKey,
   locked: FeatureFlagRow | null,
-  input: WriteFeatureFlagInput,
+  input: FeatureFlagPatch,
 ): Promise<{ row: FeatureFlagRow; previous: FeatureFlagRow | null; values: FeatureFlagValues }> {
   const values = nextValues(locked, input);
 

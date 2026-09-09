@@ -83,3 +83,20 @@ municipality's staff are told it is off — with one deliberate difference: it
 *reports* role targeting rather than applying it, because there is no actor
 whose role the last layer could be applied for.
 _Avoid_: Flag matrix, enablement report, flag state (that is one row's)
+
+**Delegable Flag**:
+A flag whose definition lets a municipal administrator write it for their own
+municipality (§36). A property of the flag in `@/lib/feature-flags/registry`,
+read at every call, never a role check at a route — so opening a capability to
+tenants is a registry change and nothing else. The flags that are not delegable
+are *platform controlled*: absent from the delegated read for every role, and
+refused there exactly as an undeclared key is (ADR-0012).
+_Avoid_: Tenant flag, municipal flag, self-service flag, exposed flag
+
+**Adoption**:
+A municipality turning a delegable capability on or off for itself (§36) — one
+row of §28's table at the municipality layer, written by the tenant's own
+administrator rather than by the platform, and audited as any other flag change
+is (§37). Distinct from a *rollout*, which is the platform's decision about
+which tenants a capability reaches.
+_Avoid_: Opt-in, subscription, tenant rollout, enablement

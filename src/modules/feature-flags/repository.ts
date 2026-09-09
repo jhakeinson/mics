@@ -95,12 +95,34 @@ export async function listApplicableFeatureFlags(
  * deliberately different queries against one table rather than one query with
  * a flag: the evaluation query carries a tenant predicate it must never lose
  * (CODING_STANDARDS 1.2), and a rollout view is by definition the read that
- * spans tenants. A `PlatformContext` is the first argument of every one of
- * them, so a caller that has not passed `platformRoute`'s §21.4 check cannot
- * construct the argument — the same discipline
+ * spans tenants. The reads that span them take a `PlatformContext`, so a
+ * caller that has not passed `platformRoute`'s §21.4 check cannot construct
+ * the argument — the same discipline
  * `src/modules/municipalities/repository.ts` uses for the one other table that
- * has no tenant of its own to filter by.
+ * has no tenant of its own to filter by. The writes take one context wider
+ * than that, because §36 delegates some of them to a municipal administrator;
+ * see `FeatureFlagWriteContext` below for what still holds them to one row.
  */
+
+/**
+ * The authority a write to §28's configuration is made under: a platform
+ * caller past §21.4, or a tenant caller writing its own municipality's row
+ * (§36, #52).
+ *
+ * Be clear about what this type does and does not prove. It is a union of the
+ * two contexts a route wrapper can hand out, so the callers who may reach a
+ * write stay written down and a helper with no context at all cannot call one.
+ * That is all: none of the three statements below reads it, and it cannot
+ * distinguish one tenant's context from another's.
+ *
+ * What confines a delegated write to one row is where the row key comes from.
+ * `./delegation.ts` builds it from `context.municipalityId` — the
+ * hostname-resolved tenant — and has no parameter that could carry another
+ * (CODING_STANDARDS 1.1); `tests/integration/delegated-feature-flag-administration.test.ts`
+ * is what holds that. A platform caller may name any municipality, which is
+ * §29's override and the one legitimate place an id is a parameter.
+ */
+export type FeatureFlagWriteContext = PlatformContext | TenantRequestContext;
 
 /** A row as the administrator sees it: §28's columns, plus the id §46 records. */
 export type FeatureFlagRow = FeatureFlagRecord & { id: string };
@@ -187,7 +209,7 @@ export async function listFeatureFlagRows(
  * is that true, which is why the only caller is one.
  */
 export async function lockFeatureFlagRow(
-  context: PlatformContext,
+  context: FeatureFlagWriteContext,
   db: SchemaDatabase,
   row: FeatureFlagRowKey,
 ): Promise<FeatureFlagRow | null> {
@@ -212,7 +234,7 @@ export type FeatureFlagValues = {
  * a row this transaction never read, and audit it as a creation.
  */
 export async function insertFeatureFlagRow(
-  context: PlatformContext,
+  context: FeatureFlagWriteContext,
   db: SchemaDatabase,
   row: FeatureFlagRowKey,
   values: FeatureFlagValues,
@@ -235,7 +257,7 @@ export async function insertFeatureFlagRow(
  * previous one's audit history.
  */
 export async function updateFeatureFlagRow(
-  context: PlatformContext,
+  context: FeatureFlagWriteContext,
   db: SchemaDatabase,
   id: string,
   values: FeatureFlagValues,

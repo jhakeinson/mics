@@ -107,6 +107,29 @@ export function layerFeatureFlag(
 }
 
 /**
+ * The two rows §29 layers for one key and one municipality, out of whatever
+ * rows a caller has to hand.
+ *
+ * Both callers — an evaluation and §36's delegated configuration read — have
+ * the same rows and want the same pair, and doing it twice is how the two come
+ * to disagree about which row is an override. The municipality is compared by
+ * id rather than taken as "the row that has one": a source that ever returned
+ * two tenants' rows would otherwise resolve to whichever came first.
+ */
+export function selectFeatureFlagLayers(
+  key: FeatureFlagKey,
+  rows: readonly FeatureFlagRecord[],
+  municipalityId: string,
+): { global: FeatureFlagRecord | undefined; override: FeatureFlagRecord | undefined } {
+  const applicable = rows.filter((row) => row.key === key);
+
+  return {
+    global: applicable.find((row) => row.municipalityId === null),
+    override: applicable.find((row) => row.municipalityId === municipalityId),
+  };
+}
+
+/**
  * Resolves one key against the rows that apply to a tenant.
  *
  * The rows are whatever `listApplicableFeatureFlags` returned — the tenant's
@@ -123,20 +146,15 @@ export function layerFeatureFlag(
  * anything the evaluation carried, which is what the provider has already
  * proved. Taking the tenant here as well as in the query is not belt and
  * braces: it is what makes the override selection say which municipality it
- * means, instead of "the row that has one" — a source that ever returned two
- * tenants' rows would otherwise resolve to whichever came first.
+ * means, and `selectFeatureFlagLayers` above is where that comparison lives.
  */
 export function resolveFeatureFlag(
   key: FeatureFlagKey,
   rows: readonly FeatureFlagRecord[],
   context: TenantRequestContext,
 ): ResolvedFeatureFlag {
-  const applicable = rows.filter((row) => row.key === key);
-  const { enabled, config, layer } = layerFeatureFlag(
-    key,
-    applicable.find((row) => row.municipalityId === null),
-    applicable.find((row) => row.municipalityId === context.municipalityId),
-  );
+  const { global, override } = selectFeatureFlagLayers(key, rows, context.municipalityId);
+  const { enabled, config, layer } = layerFeatureFlag(key, global, override);
 
   const roles = enabled ? parseRoleTargeting(config) : null;
 

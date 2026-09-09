@@ -117,3 +117,32 @@ export const FEATURE_FLAGS: {
 export function isFeatureFlagKey(value: string): value is FeatureFlagKey {
   return Object.hasOwn(FEATURE_FLAGS, value);
 }
+
+/**
+ * The keys a municipal administrator may write for their own municipality
+ * (§36), read out of the definitions at call time.
+ *
+ * A function rather than a derived constant, and derived rather than restated:
+ * §36's line between "selected municipality-level features" and the
+ * system-level flags that stay platform controlled belongs to the flag, so
+ * making a capability delegable is an edit to its definition above and to
+ * nothing else. A second list here — or a snapshot taken when this module
+ * first loaded — would be a place for that edit to fail to arrive, and the
+ * delegated surface would keep hiding a flag the registry had already opened.
+ */
+export function delegableFeatureFlagKeys(): FeatureFlagKey[] {
+  return FEATURE_FLAG_KEYS.filter((key) => FEATURE_FLAGS[key].delegable);
+}
+
+/**
+ * Whether a string is a declared key a tenant may write for itself.
+ *
+ * One predicate for both halves of the question on purpose: the delegated
+ * surface owes a caller naming `new_dashboard` and a caller naming
+ * `nwe_dashbaord` the same answer, and a call site that checked the two
+ * separately would eventually report them differently and disclose which
+ * platform-controlled flags exist (CODING_STANDARDS 7.2).
+ */
+export function isDelegableFeatureFlag(value: string): value is FeatureFlagKey {
+  return isFeatureFlagKey(value) && FEATURE_FLAGS[value].delegable;
+}

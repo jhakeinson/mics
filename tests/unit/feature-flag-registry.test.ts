@@ -4,6 +4,8 @@ import {
   FEATURE_FLAGS,
   FEATURE_FLAG_KEYS,
   type FeatureFlagKey,
+  delegableFeatureFlagKeys,
+  isDelegableFeatureFlag,
   isFeatureFlagKey,
 } from "@/lib/feature-flags/registry";
 
@@ -70,6 +72,43 @@ describe("the flag registry", () => {
     expect(FEATURE_FLAGS.new_dashboard.delegable).toBe(false);
   });
 
+  it("derives the delegable key list from the definitions (§36, #52)", () => {
+    // Derived and not restated: the delegated surface reads this, so a list
+    // kept beside the definitions would be the copy that failed to be updated.
+    expect(delegableFeatureFlagKeys()).toEqual(
+      FEATURE_FLAG_KEYS.filter((key) => FEATURE_FLAGS[key].delegable),
+    );
+  });
+
+  it("reads delegability at the call, so a registry change is enough (#52)", () => {
+    const definition = FEATURE_FLAGS.new_dashboard as { delegable: boolean };
+    const declared = definition.delegable;
+
+    expect(isDelegableFeatureFlag("new_dashboard")).toBe(false);
+    expect(delegableFeatureFlagKeys()).not.toContain("new_dashboard");
+
+    // The registry change the delegated surface is meant to be enough for,
+    // made here as the smallest possible version of it.
+    definition.delegable = true;
+
+    try {
+      expect(isDelegableFeatureFlag("new_dashboard")).toBe(true);
+      expect(delegableFeatureFlagKeys()).toContain("new_dashboard");
+    } finally {
+      // Restored to what the registry declared, not to a literal: this test
+      // must not be the thing that decides what the flag is.
+      definition.delegable = declared;
+    }
+  });
+
+  it("answers an undeclared key and a platform-controlled one alike (§36)", () => {
+    // One predicate, so the delegated surface cannot come to report the two
+    // differently and disclose which platform flags exist
+    // (CODING_STANDARDS 7.2).
+    expect(isDelegableFeatureFlag("household_registry")).toBe(false);
+    expect(isDelegableFeatureFlag("hosuehold_registry")).toBe(false);
+    expect(isDelegableFeatureFlag("advanced_reports")).toBe(true);
+  });
 });
 
 describe("recognising a key that arrived as a string", () => {
