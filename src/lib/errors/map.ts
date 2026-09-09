@@ -65,6 +65,14 @@ function invalidPaths(error: z.ZodError): string[] {
 function contract(
   code: ServerErrorCode,
   correlationId: string,
+  /**
+   * Only ever the thrower's own copy, and only from an `AppError` (ADR-0014): a
+   * zod message is authored against a schema rather than against a form and may
+   * quote the value that failed it, which is resident data (PRD §73) — and the
+   * browser parses the same schema anyway, so a `ZodError`'s paths go to the log
+   * and nothing else.
+   */
+  fieldErrors?: Record<string, string>,
 ): Pick<MappedError, "status" | "body"> {
   return {
     status: ERROR_STATUS[code],
@@ -73,6 +81,7 @@ function contract(
         code,
         message: ERROR_MESSAGES[code],
         correlationId,
+        ...(fieldErrors === undefined ? {} : { fieldErrors }),
       },
     },
   };
@@ -93,7 +102,7 @@ export function mapErrorToContract(thrown: unknown, correlationId: string): Mapp
     const status = ERROR_STATUS[thrown.code];
 
     return {
-      ...contract(thrown.code, correlationId),
+      ...contract(thrown.code, correlationId, thrown.fieldErrors),
       log: {
         // A refused request is the operator's evidence, not their alarm; only
         // a fault on our side is an error (PRD §86).
@@ -103,6 +112,11 @@ export function mapErrorToContract(thrown: unknown, correlationId: string): Mapp
           ...thrown.logFields,
           code: thrown.code,
           errorMessage: thrown.message,
+          // The field names, not the messages: the messages are on the wire
+          // already, and the log wants to say which inputs were refused.
+          ...(thrown.fieldErrors === undefined
+            ? {}
+            : { invalidPaths: Object.keys(thrown.fieldErrors) }),
           ...(thrown.cause === undefined ? {} : { cause: describeThrownValue(thrown.cause) }),
         },
       },
