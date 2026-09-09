@@ -1,5 +1,6 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 
+import type { RequestContext } from "@/lib/auth/request-context";
 import * as audit from "@/modules/audit";
 import type { AuditRequestContext } from "@/modules/audit";
 import { writeAuditLog } from "@/modules/audit/writer";
@@ -15,19 +16,24 @@ describe("writeAuditLog's signature", () => {
     expect(withoutContext).toBeTypeOf("function");
   });
 
-  it("accepts a wider context structurally, so ticket #26's RequestContext fits", () => {
-    const wider = {
+  it("takes the real RequestContext, which is what it is a view of (#26)", () => {
+    // The reconciliation #26 asked for: `AuditRequestContext` is derived from
+    // `RequestContext` rather than restated, so the two cannot drift and a
+    // route hands its context in with no adapter between.
+    expectTypeOf<RequestContext>().toExtend<AuditRequestContext>();
+  });
+
+  it("still accepts a context with no request behind it (§16.3)", () => {
+    // A Clerk webhook and a background job have no hostname and no session,
+    // and §46 still wants the row.
+    const systemEvent = {
       municipalityId: "6f9619ff-8b86-7d11-b42d-00c04fc964ff",
-      barangayId: null,
       actorId: null,
       actorRole: null,
       correlationId: "unknown",
-      ipAddress: "203.0.113.7",
-      userAgent: "vitest",
-      permissions: ["residents:write"],
     };
 
-    expectTypeOf(wider).toExtend<AuditRequestContext>();
+    expectTypeOf(systemEvent).toExtend<AuditRequestContext>();
   });
 });
 

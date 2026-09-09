@@ -24,7 +24,6 @@ export type RequestContext = {
    */
   readonly municipalityId: string | null;
 
-  /** The Clerk user (§16). The identity every check is made about. */
   readonly clerkUserId: string;
 
   /**
@@ -47,7 +46,9 @@ export type RequestContext = {
   /**
    * Clerk's organization permissions for the reconciled organization (§21.3).
    * They answer *may this user do this at all*; `scope` answers *to which
-   * rows*, and CODING_STANDARDS 1.3 requires both.
+   * rows*, and CODING_STANDARDS 1.3 requires both. Read directly rather than
+   * through a helper: the check a mutation makes is Phase 5's, and inventing
+   * its shape now would be guessing.
    */
   readonly permissions: readonly string[];
 
@@ -66,31 +67,3 @@ export type RequestContext = {
   readonly ipAddress: string | null;
   readonly userAgent: string | null;
 };
-
-/** A context serving a tenant, as opposed to the platform's own hostname. */
-export type TenantRequestContext = RequestContext & { readonly municipalityId: string };
-
-/**
- * Narrows a context to one that has a tenant.
- *
- * A repository takes `TenantRequestContext` and gets its `municipality_id`
- * predicate from a non-nullable field, so the platform-hostname case has to be
- * handled at the route rather than papered over with a `?? ""` deep in a query
- * (CODING_STANDARDS 1.2).
- */
-export function isTenantRequestContext(
-  context: RequestContext,
-): context is TenantRequestContext {
-  return context.municipalityId !== null;
-}
-
-/**
- * Whether the actor holds a Clerk permission (§21.3).
- *
- * A permission is never inferred from a role here: Clerk owns the role →
- * permission mapping (§16.4), and re-deriving it in application code would be
- * a second, stale copy of it.
- */
-export function hasPermission(context: RequestContext, permission: string): boolean {
-  return context.permissions.includes(permission);
-}

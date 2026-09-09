@@ -68,4 +68,12 @@ describe("the refusal table", () => {
       expect(ERROR_STATUS[code as keyof typeof ERROR_STATUS]).toBeLessThan(500);
     }
   });
+
+  it("never reports a refusal as TENANT_NOT_RESOLVED", () => {
+    // That code is a 400 that says "we do not serve this name", which would
+    // separate an unknown hostname from a municipality the caller does not
+    // belong to — the distinction §15 exists to deny them. See the code's own
+    // comment in `src/lib/errors/codes.ts`.
+    expect(Object.values(REFUSAL_CODES)).not.toContain("TENANT_NOT_RESOLVED");
+  });
 });

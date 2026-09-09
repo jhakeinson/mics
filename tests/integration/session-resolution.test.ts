@@ -264,6 +264,21 @@ describe("a member of the hostname's municipality", () => {
     expect(request.headers.get("authorization")).toBeNull();
   });
 
+  it("is resolved once per request however many callers ask (ADR-0002)", async () => {
+    beginRequest(SAN_ROQUE_HOST);
+    signIn({ userId: "user_2local", orgId: SAN_ROQUE_ORG, orgRole: "org:municipal_admin" });
+
+    const [first, second] = await Promise.all([get(), get()]);
+
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+    // One `auth()`, one status read, and the two handlers ran behind the same
+    // context object — not two resolutions that happened to agree.
+    expect(clerk.calls.auth).toBe(1);
+    expect(clerk.calls.getUser).toBe(1);
+    expect(reached[0]).toBe(reached[1]);
+  });
+
   it("carries the request's correlation id rather than minting a second one (§86)", async () => {
     beginRequest(SAN_ROQUE_HOST);
     signIn({ userId: "user_2local", orgId: SAN_ROQUE_ORG, orgRole: "org:municipal_admin" });

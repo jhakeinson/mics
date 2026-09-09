@@ -53,6 +53,9 @@ export function apiRoute<Args extends unknown[]>(
 
       return await handler(resolution.context, request, ...args);
     } catch (thrown) {
+      // The id is read from the headers rather than from the context: the
+      // failure being reported may be the refusal that means there is no
+      // context, and every failure has to carry the id (§86).
       const mapped = mapErrorToContract(thrown, await correlationId());
       const logger = await requestLogger();
       // Present only when this request is a server component's self-call; it

@@ -10,11 +10,8 @@
  * because it is pure, and because `src/lib/api/route.ts` needs it without
  * needing Clerk or the database.
  */
-export {
-  resolveRequestContext,
-  type SessionRefusalReason,
-  type SessionResolution,
-} from "./session";
+export { resolveRequestContext, type SessionResolution } from "./session";
+export { type SessionRefusalReason } from "@/lib/auth/refusal";
 export {
   readAccountStatus,
   ACCOUNT_STATUS_METADATA_KEY,

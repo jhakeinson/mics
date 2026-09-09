@@ -1,5 +1,6 @@
 import { auth, clerkClient } from "@clerk/nextjs/server";
 import { headers } from "next/headers";
+import { cache } from "react";
 
 import type { SessionRefusalReason } from "@/lib/auth/refusal";
 import type { RequestContext } from "@/lib/auth/request-context";
@@ -22,8 +23,6 @@ import { readAccountStatus } from "./account-status";
  * token: claim names differ between Clerk token versions (§16.1), and a
  * hand-rolled parse would also be a second, unverified verification.
  */
-
-export type { SessionRefusalReason } from "@/lib/auth/refusal";
 
 export type SessionResolution =
   | { readonly kind: "RESOLVED"; readonly context: RequestContext }
@@ -92,7 +91,7 @@ async function caller(): Promise<Pick<RequestContext, "ipAddress" | "userAgent">
  * wins: a member of the hostname's municipality is re-scoped to it, and
  * everybody else is refused identically (§20.1, CODING_STANDARDS 1.7).
  */
-export async function resolveRequestContext(): Promise<SessionResolution> {
+async function resolveSession(): Promise<SessionResolution> {
   const { userId, orgId, orgRole, orgPermissions } = await auth();
 
   if (!userId) {
@@ -160,7 +159,7 @@ export async function resolveRequestContext(): Promise<SessionResolution> {
   // permissions. Choosing one for the user server-side would be the
   // application picking a tenant, which is §14's whole prohibition; the user
   // picks one (§65) and comes back.
-  if (orgId === undefined) {
+  if (!orgId) {
     return { kind: "REFUSED", reason: "NO_ACTIVE_ORGANIZATION" };
   }
 
@@ -179,3 +178,15 @@ export async function resolveRequestContext(): Promise<SessionResolution> {
 
   return context({ municipalityId: tenant.municipalityId, membership });
 }
+
+/**
+ * Memoized for the life of the request by React's `cache`, so the resolution
+ * costs one `auth()`, one account-status read and at most one membership
+ * lookup however many callers ask — the "resolved once per request" of
+ * ADR-0002, and the same reason `currentTenant` is wrapped.
+ *
+ * `cache` and not a module-level variable: the process serves every tenant's
+ * requests, and a value cached across them would hand one actor's context to
+ * another's request.
+ */
+export const resolveRequestContext = cache(resolveSession);
