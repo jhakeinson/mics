@@ -15,6 +15,8 @@ import {
 } from "@/components/ui/table";
 import { apiFetch } from "@/lib/api/fetch";
 
+import { ArchiveMunicipalityDialog } from "./archive-dialog";
+import { EditMunicipalityDialog } from "./edit-dialog";
 import { reportProvisioningOutcome } from "./outcome";
 
 /**
@@ -50,10 +52,11 @@ const STATUS_LABEL: Record<MunicipalityState, string> = {
 
 export function MunicipalityTable({
   municipalities,
-  onRetried,
+  onChanged,
 }: {
   municipalities: MunicipalityPayload[];
-  onRetried: (municipality: MunicipalityPayload) => void;
+  /** A row a retry, an edit or an archive answered with, to replace in place. */
+  onChanged: (municipality: MunicipalityPayload) => void;
 }) {
   /**
    * The row a retry is in flight for, which is both the pending flag and the
@@ -78,7 +81,7 @@ export function MunicipalityTable({
     );
 
     if (retried !== null) {
-      onRetried(retried);
+      onChanged(retried);
     }
   };
 
@@ -98,7 +101,7 @@ export function MunicipalityTable({
           <TableHead>PSGC</TableHead>
           <TableHead>Status</TableHead>
           <TableHead>Organization</TableHead>
-          <TableHead className="text-right">Action</TableHead>
+          <TableHead className="text-right">Actions</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -118,17 +121,35 @@ export function MunicipalityTable({
             <TableCell className="font-mono text-xs">
               {municipality.clerkOrgId ?? "—"}
             </TableCell>
-            <TableCell className="text-right">
-              {municipality.status === "PROVISIONING" ? (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={retrying === municipality.id}
-                  onClick={() => void retry(municipality)}
-                >
-                  {retrying === municipality.id ? "Retrying…" : "Retry"}
-                </Button>
-              ) : null}
+            <TableCell>
+              <div className="flex justify-end gap-2">
+                {municipality.status === "PROVISIONING" ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={retrying === municipality.id}
+                    onClick={() => void retry(municipality)}
+                  >
+                    {retrying === municipality.id ? "Retrying…" : "Retry"}
+                  </Button>
+                ) : null}
+                {/*
+                  An archived municipality is read-only here: §21.4 has no
+                  permission that restores one, so offering an edit would
+                  promise a state the platform cannot return it to. Hiding both
+                  is the UX half — the handlers refuse independently (§63,
+                  CODING_STANDARDS 1.6).
+                */}
+                {municipality.status === "ARCHIVED" ? null : (
+                  <EditMunicipalityDialog municipality={municipality} onEdited={onChanged} />
+                )}
+                {municipality.status === "ACTIVE" ? (
+                  <ArchiveMunicipalityDialog
+                    municipality={municipality}
+                    onArchived={onChanged}
+                  />
+                ) : null}
+              </div>
             </TableCell>
           </TableRow>
         ))}

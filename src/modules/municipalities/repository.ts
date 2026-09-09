@@ -1,11 +1,11 @@
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 
 import type { SchemaDatabase } from "@/db/client";
 import { municipalities, type MunicipalityStatus } from "@/db/schema";
 import type { PlatformContext } from "@/lib/api/platform-route";
 import { AppError } from "@/lib/errors/app-error";
 
-import type { CreateMunicipalityInput } from "./contract";
+import type { CreateMunicipalityInput, UpdateMunicipalityInput } from "./contract";
 
 /**
  * The municipalities themselves — the one repository in the system that is not
@@ -186,4 +186,72 @@ export async function markMunicipalityActive(
   }
 
   return row;
+}
+
+/**
+ * The details §57 lets a super administrator correct, applied as a patch.
+ *
+ * The patch is passed to Drizzle as it arrived: a key the caller did not send
+ * is absent, and Drizzle leaves the column alone — the same reading
+ * `buildAuditDiff` gives it, which is why the module hands one object to both.
+ * `status` and `clerk_org_id` are not reachable from here, because the state
+ * machine is ADR-0005's and an edit is not a step in it.
+ *
+ * Returns `null` for an id that names nothing, rather than throwing: the caller
+ * decides what a missing municipality means, and for the route it is §85's
+ * `NOT_FOUND`.
+ */
+export async function applyMunicipalityPatch(
+  context: PlatformContext,
+  db: SchemaDatabase,
+  id: string,
+  patch: UpdateMunicipalityInput,
+): Promise<MunicipalityRecord | null> {
+  try {
+    const [row] = await db
+      .update(municipalities)
+      .set(patch)
+      .where(eq(municipalities.id, id))
+      .returning(RECORD_COLUMNS);
+
+    return row ?? null;
+  } catch (cause) {
+    if (isUniqueViolation(cause)) {
+      throw new AppError("CONFLICT", {
+        detail: "A municipality with that PSGC code already exists",
+        logFields: { municipalityId: id, psgcCode: patch.psgcCode },
+        cause,
+      });
+    }
+
+    throw cause;
+  }
+}
+
+/**
+ * Withdrawing a municipality (§21.4's `municipality.archive`).
+ *
+ * An `UPDATE` of the status and nothing else: no row of the municipality's own
+ * or of any tenant-owned table is touched, because archiving is how tenant data
+ * is retained rather than removed (CODING_STANDARDS 4.5, §47). What stops the
+ * archived tenant being served is `findTenantByHostname`, not the absence of
+ * rows.
+ *
+ * Guarded to `ACTIVE`, in the same statement rather than in a read before it:
+ * two concurrent archives would otherwise both see an active row and both
+ * write an audit entry claiming to have archived it. The caller distinguishes
+ * "not there" from "not active" by re-reading, which it has already done.
+ */
+export async function markMunicipalityArchived(
+  context: PlatformContext,
+  db: SchemaDatabase,
+  id: string,
+): Promise<MunicipalityRecord | null> {
+  const [row] = await db
+    .update(municipalities)
+    .set({ status: "ARCHIVED" })
+    .where(and(eq(municipalities.id, id), eq(municipalities.status, "ACTIVE")))
+    .returning(RECORD_COLUMNS);
+
+  return row ?? null;
 }

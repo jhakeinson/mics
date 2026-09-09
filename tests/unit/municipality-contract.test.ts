@@ -2,11 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   createMunicipalityInput,
-  CREATE_MUNICIPALITY_FIELDS,
+  MUNICIPALITY_FIELDS,
+  updateMunicipalityInput,
 } from "@/modules/municipalities/contract";
 
 /**
- * The two pure halves of ticket #29: what a caller may say when creating a
+ * The pure halves of tickets #29 and #30: what a caller may say when creating a
  * municipality (PRD §57), and the organization slug ADR-0005's retry is safe
  * because of. Neither needs a database or a request, so both are unit tests
  * (CODING_STANDARDS 8.1).
@@ -32,7 +33,7 @@ const VALID = {
 describe("the create-municipality contract (§57)", () => {
   it("accepts the four fields §57 names", () => {
     expect(createMunicipalityInput.parse(VALID)).toEqual(VALID);
-    expect(CREATE_MUNICIPALITY_FIELDS).toEqual(["name", "province", "region", "psgcCode"]);
+    expect(MUNICIPALITY_FIELDS).toEqual(["name", "province", "region", "psgcCode"]);
   });
 
   it("trims, so a name that is only whitespace is not a name", () => {
@@ -75,6 +76,40 @@ describe("the create-municipality contract (§57)", () => {
     // zod strips what the schema does not name, so a body claiming to be
     // already provisioned is parsed as an ordinary create.
     expect(parsed).toEqual(VALID);
+  });
+});
+
+describe("the edit contract (§57, ticket #30)", () => {
+  it("takes any one of §57's details on its own, and leaves the rest unsaid", () => {
+    expect(updateMunicipalityInput.parse({ name: "City of Bacoor" })).toEqual({
+      name: "City of Bacoor",
+    });
+
+    for (const field of MUNICIPALITY_FIELDS) {
+      expect(updateMunicipalityInput.safeParse({ [field]: VALID[field] }).success).toBe(true);
+    }
+  });
+
+  it("refuses a patch that changes nothing, rather than auditing an empty change", () => {
+    expect(updateMunicipalityInput.safeParse({}).success).toBe(false);
+  });
+
+  it("holds a supplied field to the same rules a create does", () => {
+    expect(updateMunicipalityInput.safeParse({ name: "   " }).success).toBe(false);
+    expect(updateMunicipalityInput.safeParse({ psgcCode: "04848" }).success).toBe(false);
+    expect(updateMunicipalityInput.parse({ province: "  Cavite  " })).toEqual({
+      province: "Cavite",
+    });
+  });
+
+  it("drops anything ADR-0005 owns, so an edit cannot move the state machine", () => {
+    expect(
+      updateMunicipalityInput.parse({
+        name: "City of Bacoor",
+        status: "ACTIVE",
+        clerkOrgId: "org_smuggled",
+      }),
+    ).toEqual({ name: "City of Bacoor" });
   });
 });
 

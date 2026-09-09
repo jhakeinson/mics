@@ -2,13 +2,9 @@ import type { SchemaDatabase } from "@/db/client";
 import type { PlatformContext } from "@/lib/api/platform-route";
 import { AppError } from "@/lib/errors/app-error";
 import { requestLogger } from "@/lib/logging/server";
-import {
-  buildAuditDiff,
-  writeAuditLog,
-  type AuditRequestContext,
-} from "@/modules/audit";
-import { SUPER_ADMIN_ROLE } from "@/modules/auth";
+import { buildAuditDiff, writeAuditLog } from "@/modules/audit";
 
+import { MUNICIPALITY_ENTITY_TYPE, platformAuditContext } from "./audit";
 import type { CreateMunicipalityInput } from "./contract";
 import { ensureMunicipalityOrganization } from "./organizations";
 import {
@@ -40,29 +36,6 @@ import {
 export const MUNICIPALITY_CREATED = "municipality.created";
 export const MUNICIPALITY_ACTIVATED = "municipality.activated";
 
-/** §46's entity type, in the PRD's own vocabulary (CODING_STANDARDS 9.3). */
-const ENTITY_TYPE = "municipality";
-
-/**
- * The audit context for a platform-scoped write.
- *
- * `municipalityId` is null because creating a municipality belongs to no
- * tenant — the same reason `audit_logs.municipality_id` is nullable — and the
- * new municipality is named by `entityId` instead. `actorRole` is the role the
- * actor held at the time (§46), which for a platform-scoped write is §21.1's
- * one platform role: `platformRoute` refused everyone else before this ran.
- */
-function platformAuditContext(context: PlatformContext): AuditRequestContext {
-  return {
-    municipalityId: null,
-    actorId: context.actorId,
-    actorRole: SUPER_ADMIN_ROLE,
-    correlationId: context.correlationId,
-    ipAddress: context.ipAddress,
-    userAgent: context.userAgent,
-  };
-}
-
 /**
  * Steps one and two of ADR-0005, and the row is answered with whichever state
  * it reached.
@@ -81,7 +54,7 @@ export async function createMunicipality(
     const row = await insertProvisioningMunicipality(context, tx, input);
 
     await writeAuditLog(platformAuditContext(context), tx, {
-      entityType: ENTITY_TYPE,
+      entityType: MUNICIPALITY_ENTITY_TYPE,
       entityId: row.id,
       action: MUNICIPALITY_CREATED,
       diff: buildAuditDiff(null, {
@@ -159,7 +132,7 @@ async function completeProvisioning(
       );
 
       await writeAuditLog(platformAuditContext(context), tx, {
-        entityType: ENTITY_TYPE,
+        entityType: MUNICIPALITY_ENTITY_TYPE,
         entityId: activated.id,
         action: MUNICIPALITY_ACTIVATED,
         diff: buildAuditDiff(

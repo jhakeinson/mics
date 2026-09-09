@@ -19,10 +19,10 @@ export function MunicipalityRegister({ initial }: { initial: MunicipalityPayload
   const [municipalities, setMunicipalities] = useState(initial);
 
   /**
-   * A row already on screen is replaced where it is — a retry changes its
-   * state, not its age, and moving it would contradict the repository's
-   * newest-first order. A row that is not there yet is the one just created,
-   * which is the newest there is.
+   * A row already on screen is replaced where it is — a retry, an edit or an
+   * archive changes its state, not its age, and moving it would contradict the
+   * repository's newest-first order. A row that is not there yet is the one
+   * just created, which is the newest there is.
    */
   const upsert = (municipality: MunicipalityPayload) =>
     setMunicipalities((current) =>
@@ -34,7 +34,7 @@ export function MunicipalityRegister({ initial }: { initial: MunicipalityPayload
   return (
     <>
       <CreateMunicipalityForm onProvisioned={upsert} />
-      <MunicipalityTable municipalities={municipalities} onRetried={upsert} />
+      <MunicipalityTable municipalities={municipalities} onChanged={upsert} />
     </>
   );
 }
