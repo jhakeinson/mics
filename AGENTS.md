@@ -49,6 +49,9 @@ pnpm db:migrate         # applies src/db/migrations over DATABASE_URL_UNPOOLED
 pnpm db:test:migrate    # the same, resolved through .env.test first
 pnpm db:seed            # idempotent; re-run it freely
 pnpm db:extensions      # pg_trgm + unaccent on a fresh Neon branch
+
+pnpm clerk:roles:check  # report drift between the Clerk dev instance and §21.3's matrix
+pnpm clerk:roles:apply  # reconcile it; idempotent
 ```
 
 An empty database reaches a working local state with `pnpm db:migrate && pnpm
@@ -113,6 +116,12 @@ neonctl projects list
 neonctl branches list --project-id <id>
 neonctl connection-string <branch> --project-id <id>
 ```
+
+The role-to-permission matrix (§21.3) is declared in
+`src/lib/authorization/role-matrix.ts` and the dev instance is reconciled to it
+by `pnpm clerk:roles:apply` (ADR-0014). The dashboard is not the authority for
+it; that file is. `pnpm clerk:roles:check` reports drift and exits non-zero.
+The script refuses any instance but `dev` — §Phase 12 owns production.
 
 Both CLIs act on real hosted state. `clerk` defaults to whichever instance the
 linked app resolves to, so pass `--instance dev` explicitly rather than trusting

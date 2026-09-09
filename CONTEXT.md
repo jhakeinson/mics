@@ -46,6 +46,13 @@ lowercased, tokens sorted. The single form both search and duplicate detection
 compare against.
 _Avoid_: Slug, canonical name, search key
 
+**Role Permission Matrix**:
+Which of §21.3's permissions each of §21.2's four organization roles holds.
+Declared in `@/lib/authorization/role-matrix`, and the Clerk instance is
+reconciled to it rather than being the authority for it (ADR-0014). Answers
+only *may this role act at all*; the rows it may act on are its **scope**.
+_Avoid_: Role definition, permission set, ACL, role hierarchy
+
 **Platform Scope**:
 The reach of `super_admin`: operations that belong to the platform rather than
 to any one tenant (PRD §21.4). Verified against Clerk user metadata on every

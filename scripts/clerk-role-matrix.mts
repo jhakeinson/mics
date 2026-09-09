@@ -1,0 +1,182 @@
+/**
+ * Reconciles a Clerk instance's role-to-permission edges against
+ * `ROLE_PERMISSION_MATRIX` (#56).
+ *
+ *   pnpm clerk:roles:check     # report the drift, change nothing, exit 1 if any
+ *   pnpm clerk:roles:apply     # grant and revoke until there is none
+ *
+ * Idempotent: a second run finds an empty plan and says so. That is what makes
+ * this the recorded reconciliation rather than a one-off — a fresh instance
+ * reaches the matrix by running it, and an already-correct one is unchanged.
+ *
+ * It goes through the `clerk` CLI rather than the Backend SDK, and reads no
+ * environment: the CLI is authenticated on the machine and resolves the
+ * instance's secret key itself (AGENTS.md), so nothing here holds a credential
+ * and CODING_STANDARDS 3.2 has nothing to catch. Every mutating call names an
+ * instance explicitly, and `resolveInstanceTarget` refuses production before
+ * the first read.
+ */
+import { spawn } from "node:child_process";
+
+import {
+  planRoleReconciliation,
+  resolveInstanceTarget,
+  type InstancePermission,
+  type InstanceRole,
+  type ReconciliationPlan,
+  type ReconciliationStep,
+} from "@/lib/authorization/role-reconciliation";
+
+/** Clerk paginates at ten by default, and §21.3 alone declares twenty-seven. */
+const PAGE_LIMIT = 200;
+
+type Argv = { readonly instance: string | undefined; readonly apply: boolean };
+
+function parseArgv(argv: readonly string[]): Argv {
+  const instanceFlag = argv.indexOf("--instance");
+
+  return {
+    instance: instanceFlag === -1 ? undefined : argv[instanceFlag + 1],
+    apply: argv.includes("--apply"),
+  };
+}
+
+/**
+ * One `clerk api` call, as JSON.
+ *
+ * `spawn` with stdin closed rather than `execFile`: the CLI accepts a request
+ * body on stdin, so an open pipe it will never receive anything on is a
+ * request it waits forever for. `--mode agent` keeps it out of the interactive
+ * prompts a non-TTY cannot answer, and `--yes` is what a mutating call needs
+ * for the same reason.
+ */
+async function clerkApi(instance: string, path: string, method?: "POST" | "DELETE") {
+  const args = ["api", path, "--instance", instance, "--mode", "agent"];
+
+  if (method !== undefined) {
+    args.push("--method", method, "--yes");
+  }
+
+  const stdout = await new Promise<string>((resolve, reject) => {
+    const child = spawn("clerk", args, { stdio: ["ignore", "pipe", "pipe"] });
+
+    let out = "";
+    let err = "";
+
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => (out += chunk));
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => (err += chunk));
+
+    child.on("error", reject);
+    child.on("close", (code) =>
+      code === 0
+        ? resolve(out)
+        : reject(new Error(`clerk ${args.join(" ")} exited ${code}: ${err.trim()}`)),
+    );
+  });
+
+  return stdout.trim() === "" ? null : (JSON.parse(stdout) as unknown);
+}
+
+/**
+ * Clerk's list responses wrap their rows in `data`; the shapes are narrowed to
+ * the three fields the plan needs, because everything else about a role is the
+ * instance's business (CODING_STANDARDS 2.4).
+ */
+function rows(payload: unknown): readonly Record<string, unknown>[] {
+  const data = (payload as { data?: unknown } | null)?.data;
+
+  if (!Array.isArray(data)) {
+    throw new Error("Clerk returned no `data` array; the CLI may not be authenticated");
+  }
+
+  return data as readonly Record<string, unknown>[];
+}
+
+async function readInstance(instance: string) {
+  const [rolePayload, permissionPayload] = await Promise.all([
+    clerkApi(instance, `/organization_roles?limit=${PAGE_LIMIT}`),
+    clerkApi(instance, `/organization_permissions?limit=${PAGE_LIMIT}`),
+  ]);
+
+  const roles: readonly InstanceRole[] = rows(rolePayload).map((role) => ({
+    key: String(role.key),
+    id: String(role.id),
+    permissionKeys: (Array.isArray(role.permissions) ? role.permissions : []).map(
+      (permission: { key?: unknown }) => String(permission.key),
+    ),
+  }));
+
+  const permissions: readonly InstancePermission[] = rows(permissionPayload).map((permission) => ({
+    key: String(permission.key),
+    id: String(permission.id),
+  }));
+
+  return { roles, permissions };
+}
+
+function describe(step: ReconciliationStep): string {
+  const arrow = step.kind === "GRANT" ? "+" : "-";
+
+  return `  ${arrow} ${step.role.padEnd(24)} ${step.permission}`;
+}
+
+async function execute(instance: string, step: ReconciliationStep): Promise<void> {
+  await clerkApi(
+    instance,
+    `/organization_roles/${step.roleId}/permissions/${step.permissionId}`,
+    step.kind === "GRANT" ? "POST" : "DELETE",
+  );
+}
+
+function report(plan: ReconciliationPlan): void {
+  console.log(`untouched instance roles: ${plan.untouchedRoles.join(", ") || "none"}`);
+
+  for (const blocker of plan.blockers) {
+    console.error(
+      blocker.kind === "ROLE_ABSENT"
+        ? `blocker: role ${blocker.role} does not exist on the instance (§21.2)`
+        : `blocker: permission ${blocker.permission} does not exist on the instance (§21.3)`,
+    );
+  }
+}
+
+const { instance: named, apply } = parseArgv(process.argv.slice(2));
+const target = resolveInstanceTarget(named);
+
+if (target.kind === "REFUSED") {
+  console.error(`refusing to reconcile: ${target.reason}`);
+  process.exit(2);
+}
+
+const { instance } = target;
+const plan = planRoleReconciliation(await readInstance(instance));
+
+report(plan);
+
+if (plan.blockers.length > 0) {
+  process.exit(2);
+}
+
+if (plan.steps.length === 0) {
+  console.log(`${instance}: already matches the matrix; nothing to do`);
+  process.exit(0);
+}
+
+console.log(`${instance}: ${plan.steps.length} change(s)`);
+for (const step of plan.steps) {
+  console.log(describe(step));
+}
+
+if (!apply) {
+  console.error("drift found; re-run with --apply to reconcile");
+  process.exit(1);
+}
+
+// Serially, so a failure names the step it failed on and leaves the rest
+// unattempted rather than half-applied in an order nobody can reconstruct.
+for (const step of plan.steps) {
+  await execute(instance, step);
+  console.log(`applied${describe(step)}`);
+}
+
+console.log(`${instance}: reconciled`);

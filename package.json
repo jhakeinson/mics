@@ -27,6 +27,8 @@
     "db:test:up": "docker compose up -d --wait",
     "db:test:down": "docker compose down -v",
     "db:extensions": "dotenv -e .env -- node scripts/db-extensions.mjs",
+    "clerk:roles:check": "tsx scripts/clerk-role-matrix.mts --instance dev",
+    "clerk:roles:apply": "tsx scripts/clerk-role-matrix.mts --instance dev --apply",
     "setup:worktree": "bash scripts/setup-worktree.sh",
     "db:test:prune": "bash scripts/db-test-prune.sh"
   },
