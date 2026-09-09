@@ -14,7 +14,9 @@ import {
 } from "@/components/ui/card";
 import type { ApiResult } from "@/lib/api/result";
 
-import { ApiErrorAlert, DiagnosticsFacts, type Diagnostics } from "./contract-view";
+import { ApiErrorAlert } from "@/components/failure/api-error-alert";
+
+import { DiagnosticsFacts, type Diagnostics } from "./contract-view";
 
 /**
  * The browser half of the demonstration: each button drives one branch of the
