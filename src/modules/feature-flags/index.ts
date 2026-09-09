@@ -10,8 +10,4 @@
  * client component can name a flag without this barrel pulling the database
  * client into the browser bundle (CODING_STANDARDS 6.6).
  */
-export {
-  findApplicableFeatureFlag,
-  listApplicableFeatureFlags,
-  type FeatureFlagRecord,
-} from "./repository";
+export { listApplicableFeatureFlags, type FeatureFlagRecord } from "./repository";

@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 
 import { FEATURE_FLAG_ENVIRONMENTS } from "@/lib/feature-flags/environment";
-import { FEATURE_FLAG_DEFINITIONS } from "@/lib/feature-flags/registry";
+import { FEATURE_FLAGS, FEATURE_FLAG_KEYS } from "@/lib/feature-flags/registry";
 
 import type { SchemaDatabase } from "./client";
 import {
@@ -44,8 +44,8 @@ export const PLATFORM_SETTINGS: readonly NewSystemSetting[] = [
  * The platform-wide default row for every declared flag, in every environment
  * (PRD §29, §88).
  *
- * `municipalityId` is absent, which is what makes the row global: it belongs
- * to no municipality and is the default a tenant with no override inherits.
+ * A row with no `municipalityId` is the global one: it belongs to no
+ * municipality and is the default a tenant with no override inherits.
  * `enabled` comes from the registry, where every flag's safe default is
  * `false` (CODING_STANDARDS 5.2), so the seed cannot switch a capability on by
  * accident — and the five flags §88 asks for exist as rows to be switched on
@@ -60,10 +60,10 @@ export const PLATFORM_SETTINGS: readonly NewSystemSetting[] = [
  */
 export const PLATFORM_FEATURE_FLAGS: readonly NewFeatureFlag[] =
   FEATURE_FLAG_ENVIRONMENTS.flatMap((environment) =>
-    FEATURE_FLAG_DEFINITIONS.map((definition) => ({
-      key: definition.key,
+    FEATURE_FLAG_KEYS.map((key) => ({
+      key,
       environment,
-      enabled: definition.defaultEnabled,
+      enabled: FEATURE_FLAGS[key].defaultEnabled,
     })),
   );
 

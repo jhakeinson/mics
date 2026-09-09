@@ -1,4 +1,4 @@
-import { and, asc, eq, sql } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 
 import type { SchemaDatabase } from "@/db/client";
 import { featureFlags } from "@/db/schema";
@@ -80,32 +80,4 @@ export async function listApplicableFeatureFlags(
     // and the null `municipality_id` is the global default the overrides layer
     // over.
     .orderBy(asc(featureFlags.key), sql`${featureFlags.municipalityId} asc nulls first`);
-}
-
-/**
- * One key's applicable rows, for the same tenant and environment: the same
- * read, narrowed to the flag being evaluated.
- *
- * Takes a `string` rather than a `FeatureFlagKey` so a key that has left the
- * registry is still readable — the column stores text for that reason — and
- * because an evaluation for an undeclared key is a real request the provider
- * answers with §35's failsafe rather than a compile error it cannot get.
- */
-export async function findApplicableFeatureFlag(
-  context: TenantRequestContext,
-  db: SchemaDatabase,
-  environment: FeatureFlagEnvironment,
-  key: string,
-): Promise<FeatureFlagRecord[]> {
-  return db
-    .select(RECORD_COLUMNS)
-    .from(featureFlags)
-    .where(
-      tenantOwnedOrGlobal(
-        context,
-        featureFlags,
-        and(eq(featureFlags.environment, environment), eq(featureFlags.key, key)),
-      ),
-    )
-    .orderBy(sql`${featureFlags.municipalityId} asc nulls first`);
 }

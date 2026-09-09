@@ -2,10 +2,8 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 
 import {
   FEATURE_FLAGS,
-  FEATURE_FLAG_DEFINITIONS,
   FEATURE_FLAG_KEYS,
   type FeatureFlagKey,
-  featureFlagDefinition,
   isFeatureFlagKey,
 } from "@/lib/feature-flags/registry";
 
@@ -27,7 +25,6 @@ describe("the flag registry", () => {
     ]);
 
     expect(Object.keys(FEATURE_FLAGS).sort()).toEqual([...FEATURE_FLAG_KEYS].sort());
-    expect(FEATURE_FLAG_DEFINITIONS.map((flag) => flag.key)).toEqual([...FEATURE_FLAG_KEYS]);
   });
 
   it("closes the key set, so a misspelled key is a compile error", () => {
@@ -46,32 +43,33 @@ describe("the flag registry", () => {
     expect(isFeatureFlagKey(misspelled)).toBe(false);
   });
 
+  it("indexes each definition under its own key", () => {
+    for (const key of FEATURE_FLAG_KEYS) {
+      // The mapped type makes a definition filed under the wrong key a
+      // compile error; this is the runtime half of the same claim.
+      expect(FEATURE_FLAGS[key].key).toBe(key);
+    }
+  });
+
   it("gives every flag a safe default of off (CODING_STANDARDS 5.2)", () => {
-    for (const flag of FEATURE_FLAG_DEFINITIONS) {
-      expect(flag.defaultEnabled, flag.key).toBe(false);
+    for (const key of FEATURE_FLAG_KEYS) {
+      expect(FEATURE_FLAGS[key].defaultEnabled, key).toBe(false);
     }
   });
 
   it("declares delegability on the flag, not at a call site (§36)", () => {
-    const delegable = FEATURE_FLAG_DEFINITIONS.filter((flag) => flag.delegable).map(
-      (flag) => flag.key,
-    );
+    const delegable = FEATURE_FLAG_KEYS.filter((key) => FEATURE_FLAGS[key].delegable);
 
     // §36: selected municipality-level features may be delegated; system-level
     // flags stay platform controlled. This assertion is that decision, so
     // moving a flag across the line is a deliberate diff (CODING_STANDARDS 8.5).
-    expect(delegable).toEqual(["advanced_reports", "bulk_import"]);
+    expect([...delegable]).toEqual(["advanced_reports", "bulk_import"]);
 
     expect(FEATURE_FLAGS.resident_registry.delegable).toBe(false);
     expect(FEATURE_FLAGS.household_registry.delegable).toBe(false);
     expect(FEATURE_FLAGS.new_dashboard.delegable).toBe(false);
   });
 
-  it("describes every flag, so an administration screen has something to show", () => {
-    for (const flag of FEATURE_FLAG_DEFINITIONS) {
-      expect(flag.description.length, flag.key).toBeGreaterThan(0);
-    }
-  });
 });
 
 describe("recognising a key that arrived as a string", () => {
@@ -87,8 +85,6 @@ describe("recognising a key that arrived as a string", () => {
 
   it("returns a sentinel rather than throwing for an undeclared one (2.1)", () => {
     expect(isFeatureFlagKey("retired_flag")).toBe(false);
-    expect(featureFlagDefinition("retired_flag")).toBeNull();
-    expect(featureFlagDefinition("bulk_import")).toBe(FEATURE_FLAGS.bulk_import);
   });
 
   it("is not fooled by an inherited property name", () => {

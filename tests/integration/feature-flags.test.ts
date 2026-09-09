@@ -1,11 +1,11 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 
 import { type NewMunicipality, featureFlags, municipalities } from "@/db/schema";
 import { isUniqueViolation, uniqueViolationConstraint } from "@/db/unique-violation";
 import type { RequestContext } from "@/lib/auth/request-context";
 import type { TenantRequestContext } from "@/lib/auth/tenant-request-context";
-import { findApplicableFeatureFlag, listApplicableFeatureFlags } from "@/modules/feature-flags";
+import { listApplicableFeatureFlags } from "@/modules/feature-flags";
 
 import { closeClient, testDb } from "../helpers/db";
 
@@ -273,10 +273,52 @@ describe("listApplicableFeatureFlags", () => {
 
     const rows = await listApplicableFeatureFlags(contextFor(sanRoque.id), db, "test");
 
-    // The other tenant's override is invisible; only the default it inherits
-    // comes back, and the enabled row stays with the tenant that owns it.
+    // The other tenant's override is invisible; only the default this tenant
+    // inherits comes back.
     expect(rows.map((row) => row.municipalityId)).toEqual([null]);
     expect(rows.every((row) => row.enabled === false)).toBe(true);
+
+    // The override genuinely exists and genuinely belongs to somebody else,
+    // which is the only version of §79 worth running — and the tenant that
+    // owns it still sees it.
+    const theirs = await listApplicableFeatureFlags(contextFor(exampleCity.id), db, "test");
+
+    expect(theirs.map((row) => [row.municipalityId, row.enabled])).toEqual([
+      [null, false],
+      [exampleCity.id, true],
+    ]);
+  });
+
+  it("returns a key nobody has configured as no rows (§35 then applies)", async () => {
+    const sanRoque = await insertMunicipality(SAN_ROQUE);
+
+    await db
+      .insert(featureFlags)
+      .values({ key: "bulk_import", environment: "test", enabled: true });
+
+    const rows = await listApplicableFeatureFlags(contextFor(sanRoque.id), db, "test");
+
+    expect(rows.map((row) => row.key)).toEqual(["bulk_import"]);
+    expect(rows.some((row) => row.key === "household_registry")).toBe(false);
+  });
+
+  it("hands back §28's config as stored, for the feature to parse", async () => {
+    const sanRoque = await insertMunicipality(SAN_ROQUE);
+
+    await db.insert(featureFlags).values([
+      { key: "bulk_import", environment: "test", enabled: false },
+      {
+        key: "bulk_import",
+        municipalityId: sanRoque.id,
+        environment: "test",
+        enabled: true,
+        config: { maxImportRows: 5000 },
+      },
+    ]);
+
+    const rows = await listApplicableFeatureFlags(contextFor(sanRoque.id), db, "test");
+
+    expect(rows.map((row) => row.config)).toEqual([null, { maxImportRows: 5000 }]);
   });
 
   it("returns one environment's rows only (§30)", async () => {
@@ -326,70 +368,5 @@ describe("listApplicableFeatureFlags", () => {
     const sanRoque = await insertMunicipality(SAN_ROQUE);
 
     expect(await listApplicableFeatureFlags(contextFor(sanRoque.id), db, "test")).toEqual([]);
-  });
-});
-
-describe("findApplicableFeatureFlag", () => {
-  it("narrows to one key, global first", async () => {
-    const sanRoque = await insertMunicipality(SAN_ROQUE);
-
-    await db.insert(featureFlags).values([
-      { key: "bulk_import", environment: "test", enabled: false },
-      { key: "advanced_reports", environment: "test", enabled: false },
-      {
-        key: "bulk_import",
-        municipalityId: sanRoque.id,
-        environment: "test",
-        enabled: true,
-        config: { maxImportRows: 5000 },
-      },
-    ]);
-
-    const rows = await findApplicableFeatureFlag(
-      contextFor(sanRoque.id),
-      db,
-      "test",
-      "bulk_import",
-    );
-
-    expect(rows.map((row) => [row.municipalityId, row.enabled, row.config])).toEqual([
-      [null, false, null],
-      [sanRoque.id, true, { maxImportRows: 5000 }],
-    ]);
-  });
-
-  it("returns nothing for a key nobody has configured (§35 then applies)", async () => {
-    const sanRoque = await insertMunicipality(SAN_ROQUE);
-
-    await db
-      .insert(featureFlags)
-      .values({ key: "bulk_import", environment: "test", enabled: true });
-
-    expect(
-      await findApplicableFeatureFlag(contextFor(sanRoque.id), db, "test", "retired_flag"),
-    ).toEqual([]);
-  });
-
-  it("does not return another tenant's override of the same key", async () => {
-    const sanRoque = await insertMunicipality(SAN_ROQUE);
-    const exampleCity = await insertMunicipality(EXAMPLE_CITY);
-
-    await db.insert(featureFlags).values({
-      key: "bulk_import",
-      municipalityId: exampleCity.id,
-      environment: "test",
-      enabled: true,
-    });
-
-    expect(
-      await findApplicableFeatureFlag(contextFor(sanRoque.id), db, "test", "bulk_import"),
-    ).toEqual([]);
-
-    // The row is there; it just is not this tenant's.
-    const owned = await db.query.featureFlags.findMany({
-      where: and(eq(featureFlags.key, "bulk_import"), isNull(featureFlags.municipalityId)),
-    });
-
-    expect(owned).toEqual([]);
   });
 });

@@ -14,14 +14,18 @@
  */
 
 /**
- * What a flag declares. `defaultEnabled` is typed `false` rather than
- * `boolean`: CODING_STANDARDS 5.2 gives every flag a safe default of `false`,
- * and a definition that tried to ship an on-by-default capability should not
+ * What a flag declares, for the one key `K` it is declared under. The type
+ * parameter is what stops `advanced_reports: { key: "bulk_import" }` from
+ * compiling — without it the registry could contradict its own index, and a
+ * misspelling would be a failing test rather than the compile error §35 wants.
+ *
+ * `defaultEnabled` is typed `false` rather than `boolean`:
+ * CODING_STANDARDS 5.2 gives every flag a safe default of `false`, and a
+ * definition that tried to ship an on-by-default capability should not
  * type-check. A capability that is genuinely core stops being a flag.
  */
-export type FeatureFlagDefinition = {
-  readonly key: FeatureFlagKey;
-  readonly description: string;
+export type FeatureFlagDefinition<K extends FeatureFlagKey = FeatureFlagKey> = {
+  readonly key: K;
   readonly defaultEnabled: false;
   /**
    * Whether a municipal administrator may write this flag for their own
@@ -39,8 +43,8 @@ export type FeatureFlagDefinition = {
 
 /**
  * §88's five keys, in the PRD's vocabulary (CODING_STANDARDS 9.3). The tuple
- * is what closes the set; the definitions below are indexed by it, so adding a
- * key here without defining it fails to compile and vice versa.
+ * is what closes the set; the definitions below are indexed by it, so a key
+ * here with no definition fails to compile and vice versa.
  */
 export const FEATURE_FLAG_KEYS = [
   "resident_registry",
@@ -52,7 +56,9 @@ export const FEATURE_FLAG_KEYS = [
 
 export type FeatureFlagKey = (typeof FEATURE_FLAG_KEYS)[number];
 
-export const FEATURE_FLAGS: Readonly<Record<FeatureFlagKey, FeatureFlagDefinition>> = {
+export const FEATURE_FLAGS: {
+  readonly [K in FeatureFlagKey]: FeatureFlagDefinition<K>;
+} = {
   /**
    * Not delegable: §88 calls the resident registry a core capability rather
    * than something ordinary users can disable, so a municipal administrator
@@ -62,7 +68,6 @@ export const FEATURE_FLAGS: Readonly<Record<FeatureFlagKey, FeatureFlagDefinitio
    */
   resident_registry: {
     key: "resident_registry",
-    description: "The resident registry module (§38).",
     defaultEnabled: false,
     delegable: false,
   },
@@ -73,14 +78,12 @@ export const FEATURE_FLAGS: Readonly<Record<FeatureFlagKey, FeatureFlagDefinitio
    */
   advanced_reports: {
     key: "advanced_reports",
-    description: "Cross-barangay analytics beyond the standard reports (§52).",
     defaultEnabled: false,
     delegable: true,
   },
   /** Delegable for the same reason: a tenant decides whether it bulk-loads. */
   bulk_import: {
     key: "bulk_import",
-    description: "Spreadsheet import of resident records (§49).",
     defaultEnabled: false,
     delegable: true,
   },
@@ -90,7 +93,6 @@ export const FEATURE_FLAGS: Readonly<Record<FeatureFlagKey, FeatureFlagDefinitio
    */
   new_dashboard: {
     key: "new_dashboard",
-    description: "The redesigned dashboard, released tenant by tenant (§29).",
     defaultEnabled: false,
     delegable: false,
   },
@@ -101,15 +103,10 @@ export const FEATURE_FLAGS: Readonly<Record<FeatureFlagKey, FeatureFlagDefinitio
    */
   household_registry: {
     key: "household_registry",
-    description: "Household grouping of residents, in controlled release (§29).",
     defaultEnabled: false,
     delegable: false,
   },
 };
-
-/** Every declared flag, in §88's order. */
-export const FEATURE_FLAG_DEFINITIONS: readonly FeatureFlagDefinition[] =
-  FEATURE_FLAG_KEYS.map((key) => FEATURE_FLAGS[key]);
 
 /**
  * Whether a string is a declared key. Returns a boolean rather than throwing
@@ -119,9 +116,4 @@ export const FEATURE_FLAG_DEFINITIONS: readonly FeatureFlagDefinition[] =
  */
 export function isFeatureFlagKey(value: string): value is FeatureFlagKey {
   return Object.hasOwn(FEATURE_FLAGS, value);
-}
-
-/** The declaration for a key, or `null` when the platform declares none. */
-export function featureFlagDefinition(value: string): FeatureFlagDefinition | null {
-  return isFeatureFlagKey(value) ? FEATURE_FLAGS[value] : null;
 }
