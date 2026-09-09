@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
@@ -109,6 +110,40 @@ describe("integration job", () => {
         /^postgresql:\/\/[^@]+@localhost:\d+\//,
       );
     }
+  });
+
+  /**
+   * The integration job's `env:` must satisfy `serverEnv()` on its own.
+   *
+   * This is the assertion that was missing when Phase 2 landed: the job
+   * carried every variable Phase 1's suite needed, then Phase 2's
+   * route-handler tests began reaching `serverEnv()` through
+   * `requestLogger()`, which validates the *whole* environment at once — and
+   * CI failed on `CLERK_SECRET_KEY` while every developer's run passed off a
+   * populated `.env.test`. A local gate cannot see a variable it already has,
+   * so the job's environment is checked against the schema instead of against
+   * whatever happens to be exported.
+   *
+   * Only the variables with no schema default are required: the rest are
+   * pinned above for the separate reason that a default would make CI diverge
+   * from a local run.
+   */
+  it("carries every environment variable serverEnv() has no default for", () => {
+    const schema = readFileSync(join(process.cwd(), "src/lib/env.ts"), "utf8");
+    const body = schema.slice(schema.indexOf("const serverSchema"), schema.indexOf("export type ServerEnv"));
+
+    // Each `NAME: z...` entry up to the next one, so the whole chain — and any
+    // `.default(...)` or `.optional()` in it — is visible per variable.
+    const entries = [...body.matchAll(/^\s{2}([A-Z][A-Z_0-9]*):\s*([\s\S]*?)(?=^\s{2}[A-Z][A-Z_0-9]*:|\s*\}\);)/gm)];
+
+    expect(entries.length).toBeGreaterThan(0);
+
+    const required = entries
+      .filter(([, , chain]) => !/\.default\(|\.optional\(/.test(chain))
+      .map(([, name]) => name);
+
+    expect(required).toContain("CLERK_SECRET_KEY");
+    expect(Object.keys(integration?.env ?? {})).toEqual(expect.arrayContaining(required));
   });
 
   it("applies migrations before the suite runs", () => {
