@@ -99,6 +99,8 @@ const { seed, DEMO_MUNICIPALITIES } = await import("@/db/seed");
 const { apiRoute } = await import("@/lib/api/route");
 const { apiSuccess } = await import("@/lib/api/response");
 const { GET: diagnostics } = await import("@/app/api/diagnostics/route");
+const { currentScopeKey } = await import("@/lib/api/server-fetch");
+const { SCOPE_KEY_PARAM } = await import("@/lib/api/scope-key");
 
 const db: SchemaDatabase = appDb;
 
@@ -163,7 +165,24 @@ function signIn(session: {
   };
 }
 
-const get = () => GET(new Request(`http://${request.headers.get("host")}/api/probe`));
+/**
+ * A read as one actually arrives: carrying ADR-0004's scope key, appended the
+ * way `serverApiFetch` appends it, from the same resolved context. A request
+ * that resolves to no actor has none to carry and needs none — the refusal
+ * comes first, which is what the cases below are about.
+ */
+async function readUrl(path: string): Promise<URL> {
+  const url = new URL(`http://${request.headers.get("host")}${path}`);
+  const key = await currentScopeKey();
+
+  if (key !== null) {
+    url.searchParams.set(SCOPE_KEY_PARAM, key);
+  }
+
+  return url;
+}
+
+const get = async () => GET(new Request(await readUrl("/api/probe")));
 
 type ErrorBody = { error: { code: string; message: string; correlationId: string } };
 
@@ -414,9 +433,7 @@ describe("a refusal about the tenant", () => {
     for (const name of Object.keys(cases) as (keyof typeof cases)[]) {
       await cases[name]();
 
-      const response = await diagnostics(
-        new Request(`http://${request.headers.get("host")}/api/diagnostics`),
-      );
+      const response = await diagnostics(new Request(await readUrl("/api/diagnostics")));
 
       answers.push({
         status: response.status,

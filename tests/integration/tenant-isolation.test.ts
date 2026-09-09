@@ -90,6 +90,8 @@ const { db: appDb, closeClient } = await import("@/db/client");
 const { seed, DEMO_MUNICIPALITIES } = await import("@/db/seed");
 const { writeAuditLog, findAuditLog, listAuditLogs } = await import("@/modules/audit");
 const { trustedRequestHeaders } = await import("@/proxy");
+const { currentScopeKey } = await import("@/lib/api/server-fetch");
+const { SCOPE_KEY_PARAM, computeScopeKey } = await import("@/lib/api/scope-key");
 const { GET: listRoute } = await import("@/app/api/audit-logs/route");
 const { GET: readRoute } = await import("@/app/api/audit-logs/[id]/route");
 
@@ -180,16 +182,34 @@ function signInAsSanRoqueReader(): void {
   });
 }
 
-const listAt = (query = "", init?: RequestInit) =>
-  listRoute(
-    new Request(`http://${request.headers.get("host")}/api/audit-logs${query}`, init),
-  );
+/**
+ * The URL a read arrives at, carrying ADR-0004's scope key — the one
+ * `serverApiFetch` would have appended, computed the same way from the same
+ * resolved context. A request whose resolution refuses has no key to carry, and
+ * needs none: the refusal comes first.
+ *
+ * The key is part of a well-formed read, not part of what this file is about.
+ * What happens to a read that carries the wrong one, or none, is its own case
+ * in the matrix below.
+ */
+async function readUrl(path: string, query = ""): Promise<URL> {
+  const url = new URL(`http://${request.headers.get("host")}${path}${query}`);
+  const key = await currentScopeKey();
 
-const readAt = (id: string, query = "") =>
-  readRoute(
-    new Request(`http://${request.headers.get("host")}/api/audit-logs/${id}${query}`),
-    { params: Promise.resolve({ id }) },
-  );
+  if (key !== null) {
+    url.searchParams.set(SCOPE_KEY_PARAM, key);
+  }
+
+  return url;
+}
+
+const listAt = async (query = "", init?: RequestInit) =>
+  listRoute(new Request(await readUrl("/api/audit-logs", query), init));
+
+const readAt = async (id: string, query = "") =>
+  readRoute(new Request(await readUrl(`/api/audit-logs/${id}`, query)), {
+    params: Promise.resolve({ id }),
+  });
 
 /** Everything observable about a response, which is what §79 compares. */
 async function answer(response: Response) {
@@ -616,5 +636,100 @@ describe("§78's authorization matrix, at the route seam", () => {
 
     expect(response.status).toBe(404);
     expect(await response.text()).not.toContain(rows.sanRoqueMunicipality);
+  });
+});
+
+describe("ADR-0004's scope key, at the route seam", () => {
+  /** Everything observable, so the two refusals can be compared as wholes. */
+  async function answerOf(response: Response) {
+    return {
+      status: response.status,
+      body: await response.text(),
+      headers: [...response.headers].sort(),
+    };
+  }
+
+  function listWith(scopeKey: string | null): Promise<Response> {
+    const url = new URL(`http://${request.headers.get("host")}/api/audit-logs`);
+
+    if (scopeKey !== null) {
+      url.searchParams.set(SCOPE_KEY_PARAM, scopeKey);
+    }
+
+    return listRoute(new Request(url));
+  }
+
+  it("refuses a read that carries none, so no scope-blind entry can be cached", async () => {
+    beginRequest(SAN_ROQUE_HOST);
+    signInAsSanRoqueReader();
+
+    const response = await listWith(null);
+
+    expect(response.status).toBe(422);
+    expect(await response.text()).not.toContain(rows.sanRoqueMunicipality);
+  });
+
+  it("refuses a key belonging to another municipality's actor", async () => {
+    beginRequest(SAN_ROQUE_HOST);
+    signInAsSanRoqueReader();
+
+    // A key the same role would hold in Example City — the borrowed key the
+    // ADR exists to make worthless.
+    const borrowed = computeScopeKey({
+      municipalityId: exampleCityId,
+      actorRole: "org:municipal_employee",
+      scope: { kind: "MUNICIPALITY" },
+    });
+
+    expect((await listWith(borrowed)).status).toBe(422);
+  });
+
+  it("answers a borrowed key exactly as it answers an absent one", async () => {
+    beginRequest(SAN_ROQUE_HOST);
+    signInAsSanRoqueReader();
+    const absent = await answerOf(await listWith(null));
+
+    beginRequest(SAN_ROQUE_HOST);
+    signInAsSanRoqueReader();
+    const borrowed = await answerOf(
+      await listWith(
+        computeScopeKey({
+          municipalityId: exampleCityId,
+          actorRole: "org:municipal_employee",
+          scope: { kind: "MUNICIPALITY" },
+        }),
+      ),
+    );
+
+    // Nothing on the wire tells a forgery from a bug, so the refusal is no
+    // oracle for which municipality this hostname resolved to
+    // (CODING_STANDARDS 7.2).
+    expect(borrowed).toEqual(absent);
+  });
+
+  it("is checked after the session, so a refusal is still the refusal it was", async () => {
+    beginRequest(SAN_ROQUE_HOST);
+
+    // Unauthenticated and with no key: the answer is 401, not the malformed
+    // read, because the key says nothing about a caller who has no session.
+    expect((await listWith(null)).status).toBe(401);
+  });
+
+  it("differs between two scopes of the same municipality", async () => {
+    // The barangay role holds no barangay in Phase 2 (§56.1), which is a
+    // different scope from the municipal reader's and therefore a different
+    // key — the two cannot land on one cache entry.
+    const municipal = computeScopeKey({
+      municipalityId: sanRoqueId,
+      actorRole: "org:municipal_employee",
+      scope: { kind: "MUNICIPALITY" },
+    });
+    const barangay = computeScopeKey({
+      municipalityId: sanRoqueId,
+      actorRole: "org:barangay_employee",
+      scope: null,
+    });
+
+    expect(municipal).not.toBe(barangay);
   });
 });

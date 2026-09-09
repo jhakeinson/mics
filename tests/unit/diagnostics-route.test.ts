@@ -54,9 +54,27 @@ vi.mock("@/modules/auth", () => ({
 }));
 
 const { GET } = await import("@/app/api/diagnostics/route");
+const { SCOPE_KEY_PARAM, computeScopeKey } = await import("@/lib/api/scope-key");
+
+/** The key the mocked context computes — what a real read arrives with (ADR-0004). */
+const SCOPE_KEY = computeScopeKey({
+  municipalityId: "0192f0e1-4c2a-7f3b-8a11-000000000001",
+  actorRole: "org:municipal_employee",
+  scope: { kind: "MUNICIPALITY" },
+});
+
+function url(query = "", scopeKey: string | null = SCOPE_KEY): URL {
+  const target = new URL(`http://san-mateo.localhost:3000/api/diagnostics${query}`);
+
+  if (scopeKey !== null) {
+    target.searchParams.set(SCOPE_KEY_PARAM, scopeKey);
+  }
+
+  return target;
+}
 
 function get(query = ""): Promise<Response> {
-  return GET(new Request(`http://san-mateo.localhost:3000/api/diagnostics${query}`));
+  return GET(new Request(url(query)));
 }
 
 afterEach(() => {
@@ -131,5 +149,66 @@ describe("GET /api/diagnostics", () => {
         correlationId: CORRELATION_ID,
       },
     });
+  });
+});
+
+/**
+ * The read half of ADR-0004 at the route seam: the handler recomputes the key
+ * from the resolved context, so the parameter cannot widen access.
+ */
+describe("GET /api/diagnostics without this request's scope key", () => {
+  async function answer(response: Response) {
+    return {
+      status: response.status,
+      body: await response.text(),
+      headers: [...response.headers].sort(),
+    };
+  }
+
+  it("refuses a read that carries none", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const response = await GET(new Request(url("", null)));
+
+    expect(response.status).toBe(422);
+    expect((await response.json()).error.code).toBe("VALIDATION_FAILED");
+  });
+
+  it("refuses a key borrowed from another scope, and says no more than that", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const borrowed = computeScopeKey({
+      municipalityId: "0192f0e1-4c2a-7f3b-8a11-000000000002",
+      actorRole: "org:municipal_admin",
+      scope: { kind: "MUNICIPALITY" },
+    });
+
+    // Byte-identical to the absent case: a forged or borrowed key buys an
+    // attacker nothing at all, not even a distinguishable refusal
+    // (CODING_STANDARDS 7.2).
+    expect(await answer(await GET(new Request(url("", borrowed))))).toEqual(
+      await answer(await GET(new Request(url("", null)))),
+    );
+  });
+
+  it("records which of the two happened, for the operator", async () => {
+    const logged = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    await GET(new Request(url("", null)));
+
+    const line = JSON.parse(String(logged.mock.calls.at(-1)?.[0])) as Record<string, unknown>;
+    expect(line.refusalReason).toBe("SCOPE_KEY_ABSENT");
+  });
+
+  it("is not asked of a write, whose response is never cached", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+
+    // The route exports no POST in production; driving the wrapper's own
+    // handler is the only way to put a method in front of it, and the point is
+    // that the read requirement is not applied to one.
+    const response = await GET(
+      new Request(url("", null), { method: "POST" }),
+    );
+
+    expect(response.status).toBe(200);
   });
 });

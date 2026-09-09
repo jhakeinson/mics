@@ -10,7 +10,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { serverApiFetch } from "@/lib/api/server-fetch";
+import { currentScopeKey, serverApiFetch } from "@/lib/api/server-fetch";
 import { AppError } from "@/lib/errors/app-error";
 
 import { ApiErrorAlert, DiagnosticsFacts, type Diagnostics } from "./contract-view";
@@ -44,7 +44,11 @@ export default async function DiagnosticsPage({ searchParams }: PageProps<"/diag
     });
   }
 
-  const result = await serverApiFetch<Diagnostics>("/api/diagnostics");
+  const [result, scopeKey] = await Promise.all([
+    serverApiFetch<Diagnostics>("/api/diagnostics"),
+    // The browser cannot derive one, so the render hands it down (ADR-0004).
+    currentScopeKey(),
+  ]);
 
   return (
     <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-8 px-6 py-16">
@@ -72,7 +76,7 @@ export default async function DiagnosticsPage({ searchParams }: PageProps<"/diag
         </CardContent>
       </Card>
 
-      <DiagnosticsProbe />
+      <DiagnosticsProbe scopeKey={scopeKey} />
 
       <Card>
         <CardHeader>

@@ -9,8 +9,12 @@ import {
 import { requestLogger } from "@/lib/logging/server";
 import { normalizeHostname } from "@/lib/tenant/hostname";
 import { TENANT_HEADER_NAMES } from "@/lib/tenant/headers";
+import type { RequestContext } from "@/lib/auth/request-context";
+import { resolveRequestContext } from "@/modules/auth";
 
 import { apiFailure, readApiResponse, toApiResult, type ApiResult } from "./result";
+import { computeScopeKey, withScopeKey } from "./scope-key";
+import { tenantCacheTags, type TenantCacheSection } from "./tenant-cache";
 
 /**
  * The headers a self-call carries, and nothing else.
@@ -117,14 +121,84 @@ function failMissingHost(reason: string): never {
 }
 
 /**
+ * What a caller may say about a read beyond the request itself.
+ *
+ * `tags` names the coarse sections of the tenant's data the read draws on, and
+ * they are turned into tenant-prefixed cache tags here rather than written out
+ * at the call site: a tag naming another municipality is then not something a
+ * caller can spell (ADR-0004, CODING_STANDARDS 1.2).
+ */
+export type ServerFetchInit = RequestInit & {
+  readonly tags?: readonly TenantCacheSection[];
+};
+
+/** Anything whose response the fetch cache may store. */
+function isRead(method: string | undefined): boolean {
+  const verb = (method ?? "GET").toUpperCase();
+
+  return verb === "GET" || verb === "HEAD";
+}
+
+/**
+ * The scope key for the request being served, or null when it resolved to no
+ * actor at all.
+ *
+ * Exported for the browser half of a page: a client component reading `/api/*`
+ * through `apiFetch` cannot compute the key — the inputs are server-side — so
+ * a server component hands it one. That is safe precisely because the key
+ * grants nothing: the handler recomputes it and refuses anything else
+ * (ADR-0004, CODING_STANDARDS 1.1).
+ */
+export async function currentScopeKey(): Promise<string | null> {
+  const resolution = await resolveRequestContext();
+
+  return resolution.kind === "RESOLVED" ? computeScopeKey(resolution.context) : null;
+}
+
+/**
+ * How a read is cached, which is the whole of ADR-0004 in one decision.
+ *
+ * A read with a scope key is cacheable: the key is on the URL, so two scopes
+ * cannot collide in the cache, and the tenant's tags let a write invalidate
+ * it. A read without one is not, ever — there is no actor to key it by, so an
+ * entry would be scope-blind, and this overrides a caller that asked for
+ * `force-cache`. A write is left exactly as the caller wrote it: nothing here
+ * caches a mutation on its behalf.
+ */
+function cacheOptions(
+  init: RequestInit,
+  tags: readonly TenantCacheSection[],
+  context: RequestContext | null,
+): RequestInit {
+  if (!isRead(init.method)) {
+    return {};
+  }
+
+  if (context === null) {
+    return { cache: "no-store" };
+  }
+
+  return {
+    cache: init.cache ?? "force-cache",
+    ...(context.municipalityId === null
+      ? {}
+      : { next: { tags: tenantCacheTags(context.municipalityId, tags) } }),
+  };
+}
+
+/**
  * A server component's door to `/api/*`. Same contract as `apiFetch`, but the
  * URL is absolute and the inbound request's identity travels with it —
  * without that forwarding the self-call arrives unauthenticated and
  * tenant-less, and every read in the system fails (ADR 0001).
+ *
+ * The read is cached, and ADR-0004's scope key is what makes that safe: it is
+ * appended here from the resolved context and verified by the handler, which
+ * refuses a read that arrives without one.
  */
 export async function serverApiFetch<T>(
   path: string,
-  init: RequestInit = {},
+  init: ServerFetchInit = {},
 ): Promise<ApiResult<T>> {
   if (!path.startsWith("/")) {
     throw new Error(`serverApiFetch expects a relative API path, received: ${path}`);
@@ -164,13 +238,21 @@ export async function serverApiFetch<T>(
     headers.set(name, value);
   }
 
-  const response = await fetch(url, {
-    ...init,
+  const resolution = await resolveRequestContext();
+  const context = resolution.kind === "RESOLVED" ? resolution.context : null;
+  // A key of our own, replacing any the path arrived with. A resolution that
+  // refused has no identity to key by, and the handler refuses the call for
+  // the same reason a moment later — under the code that says so, rather than
+  // under the malformed-read one.
+  const target = context === null ? new URL(url) : withScopeKey(url, computeScopeKey(context));
+
+  const { tags = [], ...requestInit } = init;
+
+  const response = await fetch(target, {
+    ...requestInit,
     headers,
-    // After `init`, not before: until a read carries ADR 0004's verified scope
-    // key, the fetch cache would key a resident's data by URL alone and serve
-    // it to the next caller, so a caller may not opt back in yet.
-    cache: "no-store",
+    // After `init`, so the cache decision below is the one that stands.
+    ...cacheOptions(requestInit, tags, context),
   }).catch(() => null);
 
   if (!response) {
