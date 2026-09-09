@@ -36,6 +36,13 @@ function routeFiles(directory: string): string[] {
   });
 }
 
+/**
+ * The database client, replaced because it reads `DATABASE_URL` at import time
+ * and the unit project deliberately loads no environment. A tenant-owned route
+ * imports it for the query it never reaches here.
+ */
+vi.mock("@/db/client", () => ({ db: {} }));
+
 vi.mock("next/headers", () => ({
   headers: () => Promise.resolve(new Headers()),
 }));

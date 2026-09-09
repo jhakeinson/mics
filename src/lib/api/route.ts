@@ -8,6 +8,7 @@ import { sessionRefusalError } from "@/lib/auth/refusal";
 import { resolveRequestContext } from "@/modules/auth";
 
 import { apiFailure } from "./response";
+import { scopeKeyRefusalError, verifyScopeKey } from "./scope-key";
 
 /**
  * Wraps a route handler so that two things are true of every route in
@@ -31,6 +32,15 @@ import { apiFailure } from "./response";
  * and needs its own, deliberately named one. There is no such route yet, and
  * `tests/unit/api-route-context.test.ts` fails if one appears without it.
  *
+ * Third, a read cannot be answered without ADR-0004's scope key. It is
+ * recomputed here from the resolved context — the hostname's tenant and the
+ * Clerk session — and a request supplying anything else is refused, so the
+ * parameter can never widen access (CODING_STANDARDS 1.1). Checked in the
+ * wrapper rather than in each handler for the same reason the context is
+ * resolved here: a read endpoint reachable without a key is a bug, and a
+ * per-handler check is a bug waiting to be forgotten. It runs after session
+ * resolution, so a refusal is still the refusal it always was.
+ *
  * The handler keeps Next's own trailing arguments, so `RouteContext` params and
  * the generated route types still apply at the call site.
  */
@@ -49,6 +59,12 @@ export function apiRoute<Args extends unknown[]>(
         // Thrown rather than returned, so the refusal is reported and logged
         // by exactly the path every other failure takes.
         throw sessionRefusalError(resolution.reason);
+      }
+
+      const verdict = verifyScopeKey(resolution.context, request);
+
+      if (verdict.kind === "ABSENT" || verdict.kind === "MISMATCH") {
+        throw scopeKeyRefusalError(verdict.kind);
       }
 
       return await handler(resolution.context, request, ...args);

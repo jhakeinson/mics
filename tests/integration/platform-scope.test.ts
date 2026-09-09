@@ -90,6 +90,8 @@ const { db: appDb, closeClient } = await import("@/db/client");
 const { seed, DEMO_MUNICIPALITIES } = await import("@/db/seed");
 const { apiSuccess } = await import("@/lib/api/response");
 const { platformRoute } = await import("@/lib/api/platform-route");
+const { currentScopeKey } = await import("@/lib/api/server-fetch");
+const { SCOPE_KEY_PARAM } = await import("@/lib/api/scope-key");
 const { ACCOUNT_STATUS_METADATA_KEY, PLATFORM_ROLE_METADATA_KEY, SUPER_ADMIN_ROLE } =
   await import("@/modules/auth");
 
@@ -188,8 +190,23 @@ function grantSuperAdmin(): void {
   clerk.publicMetadata = { ...clerk.publicMetadata, [PLATFORM_ROLE_METADATA_KEY]: SUPER_ADMIN_ROLE };
 }
 
-const get = () =>
-  GET(new Request(`http://${request.headers.get("host")}/api/platform/probe`));
+/**
+ * A read as one arrives: with ADR-0004's scope key, appended from the same
+ * resolved context `serverApiFetch` reads it from. A platform read is keyed
+ * too — its identity is "no tenant, no role, no scope", which is a scope of its
+ * own and not a tenant read's twin. A request that resolved to no actor has no
+ * key to carry, and the refusal comes before the key is looked at.
+ */
+const get = async () => {
+  const url = new URL(`http://${request.headers.get("host")}/api/platform/probe`);
+  const key = await currentScopeKey();
+
+  if (key !== null) {
+    url.searchParams.set(SCOPE_KEY_PARAM, key);
+  }
+
+  return GET(new Request(url));
+};
 
 type ErrorBody = { error: { code: string; message: string; correlationId: string } };
 

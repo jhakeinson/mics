@@ -3,6 +3,7 @@
 import { useState, useTransition } from "react";
 
 import { apiFetch } from "@/lib/api/fetch";
+import { SCOPE_KEY_PARAM } from "@/lib/api/scope-key";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -22,6 +23,10 @@ import { DiagnosticsFacts, type Diagnostics } from "./contract-view";
  * The browser half of the demonstration: each button drives one branch of the
  * contract through `apiFetch`, so every failure path is observable before a
  * business endpoint exists to fail.
+ *
+ * The scope key arrives as a prop because only the server can compute one, and
+ * a read without one is refused (ADR-0004). Holding it in the browser
+ * authorizes nothing: the handler recomputes it.
  */
 const PROBES = [
   { label: "Succeed", query: "" },
@@ -30,13 +35,19 @@ const PROBES = [
   { label: "Fail: validation", query: "?fail=nonsense" },
 ] as const;
 
-export function DiagnosticsProbe() {
+export function DiagnosticsProbe({ scopeKey }: { scopeKey: string | null }) {
   const [result, setResult] = useState<ApiResult<Diagnostics> | null>(null);
   const [pending, startTransition] = useTransition();
 
   const run = (query: string) => {
+    const params = new URLSearchParams(query);
+
+    if (scopeKey !== null) {
+      params.set(SCOPE_KEY_PARAM, scopeKey);
+    }
+
     startTransition(async () => {
-      setResult(await apiFetch<Diagnostics>(`/api/diagnostics${query}`));
+      setResult(await apiFetch<Diagnostics>(`/api/diagnostics?${params.toString()}`));
     });
   };
 
