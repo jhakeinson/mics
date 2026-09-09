@@ -89,3 +89,37 @@ export function requireScope(context: TenantRequestContext): ScopedRequestContex
 
   return { ...context, scope: context.scope };
 }
+
+/**
+ * The context a municipality-wide row needs, or the refusal for an actor whose
+ * scope does not reach one (§22, CODING_STANDARDS 1.3).
+ *
+ * Branding, and now §36's delegated flag configuration, belong to the
+ * municipality as a whole. A barangay-scoped actor is refused rather than
+ * served: neither `municipality_branding` nor `feature_flags` carries a
+ * `barangay_id`, and treating a row without one as everyone's row is precisely
+ * the silent match-everything CODING_STANDARDS 1.4 warns about. An absent
+ * scope — every barangay role until Phase 5 assigns one (§56.1) — is refused
+ * by `requireScope` before this is reached.
+ *
+ * `FORBIDDEN`, not `NOT_FOUND`: the actor is a member of this municipality and
+ * already knows it exists, so refusing them discloses nothing about another
+ * tenant (CODING_STANDARDS 7.2).
+ *
+ * Here rather than in one route's authorizer because two surfaces now ask for
+ * it, and a second copy would be the copy whose refusal code drifted.
+ */
+export function requireMunicipalityWideScope(
+  context: TenantRequestContext,
+): ScopedRequestContext {
+  const scoped = requireScope(context);
+
+  if (scoped.scope.kind !== "MUNICIPALITY") {
+    throw new AppError("FORBIDDEN", {
+      detail: "A barangay-scoped actor reaches no municipality-wide row",
+      logFields: { refusalReason: "SCOPE_NOT_MUNICIPALITY_WIDE", actorRole: scoped.actorRole },
+    });
+  }
+
+  return scoped;
+}

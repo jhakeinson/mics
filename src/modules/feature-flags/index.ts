@@ -23,8 +23,16 @@
  * to read a flag. It changes the configuration and reports what is configured
  * — the rollout an administrator governs — which is a different question from
  * "is this capability available to me here", and one no evaluation abstraction
- * could answer. Its functions all take a `PlatformContext`, so only a caller
- * that has passed §21.4 can reach them.
+ * could answer. Its platform half takes a `PlatformContext`, so only a caller
+ * that has passed §21.4 can reach it.
+ *
+ * Its delegated half (#52) takes a `TenantRequestContext` instead, because §36
+ * lets a municipal administrator adopt selected capabilities for their own
+ * municipality — the tenant is the hostname's, and the flags are the ones the
+ * registry marks delegable. `commitFeatureFlagWrite`, the transaction the two
+ * halves share, is deliberately *not* exported: it takes an audit context and
+ * a row key already decided, and a route reaching it directly would be a route
+ * deciding for itself which municipality's row it may move.
  */
 export {
   FEATURE_FLAG_CREATED,
@@ -40,10 +48,19 @@ export {
   type FeatureFlagWrite,
 } from "./administration";
 export {
+  delegatedFeatureFlagInput,
   featureFlagKeyInput,
   writeFeatureFlagInput,
+  type DelegatedFeatureFlagInput,
+  type FeatureFlagPatch,
   type WriteFeatureFlagInput,
 } from "./contract";
+export {
+  readDelegatedFeatureFlags,
+  requireDelegableFeatureFlag,
+  writeDelegatedFeatureFlag,
+  type DelegatedFeatureFlag,
+} from "./delegation";
 export type {
   EnvironmentRollout,
   FeatureFlagEnvironmentSummary,

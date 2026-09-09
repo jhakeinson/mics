@@ -109,3 +109,48 @@ export const writeFeatureFlagInput = z
   );
 
 export type WriteFeatureFlagInput = z.infer<typeof writeFeatureFlagInput>;
+
+/**
+ * The three dimensions of a write, without the layer or the environment it is
+ * written at.
+ *
+ * The module's write takes this rather than the parsed body: which row is
+ * being changed is settled by the route that matched — §29's global default,
+ * one municipality's override, or the caller's own tenant (#52) — and a
+ * function that took the whole body would carry an `environment` beside a row
+ * key that already names one, with nothing to say which of the two wins.
+ */
+export type FeatureFlagPatch = Omit<WriteFeatureFlagInput, "environment">;
+
+/**
+ * What a municipal administrator may say about a flag for their own
+ * municipality (§36, #52): whether their tenant has the capability, and
+ * nothing else.
+ *
+ * Narrower than the platform contract above, and each omission is §36's line
+ * between "selected municipality-level features" and what stays platform
+ * controlled, rather than a field nobody got round to:
+ *
+ * There is no `environment`. §30 gives the environment one trustworthy
+ * origin — server configuration — and a municipal administrator configures the
+ * deployment they are signed in to; the value is read from `serverEnv()` at
+ * the write, so a tenant cannot reach into production from a preview
+ * deployment or vice versa. The platform contract requires it explicitly
+ * because §36's super administrator is meant to be able to do exactly that.
+ *
+ * There is no `roles`. §27's targeting is the platform's rollout plan
+ * (ADR-0009), and a tenant narrowing its own staff out of a capability it just
+ * adopted would look like a broken feature rather than a decision.
+ *
+ * There is no `config` either. §28's parameters are the *feature's* own
+ * contract, validated by whichever module owns the key
+ * (CODING_STANDARDS 2.4), and no delegable capability declares any yet — a
+ * field admitting arbitrary JSON that nothing reads is a migration waiting to
+ * happen. The capability itself is what a tenant adopts.
+ *
+ * `enabled` is required, so a request that says nothing is refused rather than
+ * appending an audit row describing no change (§46).
+ */
+export const delegatedFeatureFlagInput = z.object({ enabled: z.boolean() });
+
+export type DelegatedFeatureFlagInput = z.infer<typeof delegatedFeatureFlagInput>;

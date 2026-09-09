@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import { ROLE_TARGETING_KEY } from "@/lib/feature-flags/targeting";
-import { writeFeatureFlagInput } from "@/modules/feature-flags/contract";
+import {
+  delegatedFeatureFlagInput,
+  writeFeatureFlagInput,
+} from "@/modules/feature-flags/contract";
 
 /**
  * The boundary §36's administration writes through (CODING_STANDARDS 2.4,
@@ -124,5 +127,66 @@ describe("the patch as a whole", () => {
     // Stripped rather than honoured, so a body cannot redirect a write at the
     // global default to one tenant's row or the reverse.
     expect(result.data).not.toHaveProperty("municipalityId");
+  });
+});
+
+/**
+ * The delegated boundary (#52): what a *municipal* administrator may say about
+ * a flag for their own municipality.
+ *
+ * Narrower than the platform contract above, and every omission is §36's
+ * line — "not all flags should be exposed to municipal administrators", and
+ * the rollout plan is not theirs to write.
+ */
+describe("what a municipality may say about its own flag (§36, #52)", () => {
+  const parseDelegated = (input: unknown) => delegatedFeatureFlagInput.safeParse(input);
+
+  it("accepts adopting a capability, and dropping one", () => {
+    expect(parseDelegated({ enabled: true }).success).toBe(true);
+    expect(parseDelegated({ enabled: false }).success).toBe(true);
+  });
+
+  it("refuses a body that changes nothing", () => {
+    // A request saying nothing would append an audit row describing no change
+    // (§46).
+    expect(parseDelegated({}).success).toBe(false);
+  });
+
+  it("names no environment, so §30's value stays the deployment's", () => {
+    const parsed = parseDelegated({ enabled: true, environment: "production" });
+
+    // Stripped rather than refused — zod drops what the schema does not name —
+    // so a caller cannot reach production from another deployment by asking.
+    expect(parsed.success).toBe(true);
+    expect(parsed.data).toEqual({ enabled: true });
+  });
+
+  it("names no role targeting and no configuration", () => {
+    // §27's targeting is the platform's rollout plan (ADR-0009), and §28's
+    // parameters belong to the feature that owns the key. Both are dropped,
+    // and the write is the one field that is left.
+    const parsed = parseDelegated({
+      enabled: true,
+      [ROLE_TARGETING_KEY]: ["org:municipal_admin"],
+      config: { maxImportRows: 5000 },
+    });
+
+    expect(parsed.success).toBe(true);
+    expect(parsed.data).toEqual({ enabled: true });
+  });
+
+  it("refuses a value that is not a boolean", () => {
+    expect(parseDelegated({ enabled: "true" }).success).toBe(false);
+    expect(parseDelegated({ enabled: null }).success).toBe(false);
+  });
+
+  it("names no municipality, because the hostname does (CODING_STANDARDS 1.1)", () => {
+    const parsed = parseDelegated({
+      enabled: true,
+      municipalityId: "0f8fad5b-d9cb-469f-a165-70867728950e",
+    });
+
+    expect(parsed.success).toBe(true);
+    expect(parsed.data).toEqual({ enabled: true });
   });
 });

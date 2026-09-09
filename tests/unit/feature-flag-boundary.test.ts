@@ -47,6 +47,21 @@ const REPOSITORY_CALLERS = [
   // returns rollout status rather than an answer, which is a different
   // question from the one a call site asks.
   "src/modules/feature-flags/administration.ts",
+  // §36's delegated half (#52): the read a municipal administrator makes of
+  // their own municipality's delegable flags, and the write that adopts one.
+  //
+  // On this list for the same reason as the file above, and it is the same
+  // operation: changing the configuration, and reporting what is configured.
+  // The read cannot go through the OpenFeature client either — it has to say
+  // whether the municipality carries a row of its own or inherits the
+  // platform's default, which an evaluation deliberately does not answer.
+  //
+  // What keeps it from being a way in is narrower than §21.4 but no weaker:
+  // every function takes a `TenantRequestContext`, so the municipality is the
+  // hostname-resolved one (CODING_STANDARDS 1.1); the read's query carries
+  // that tenant's predicate; and the write's row key is built from the same
+  // context, so there is no parameter that could name another tenant's row.
+  "src/modules/feature-flags/delegation.ts",
 ];
 
 /**
