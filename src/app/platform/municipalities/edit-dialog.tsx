@@ -19,7 +19,7 @@ import {
   MUNICIPALITY_FIELDS,
   updateMunicipalityInput,
   type MunicipalityField,
-} from "@/modules/municipalities";
+} from "@/modules/municipalities/contract";
 
 import {
   fieldMessages,

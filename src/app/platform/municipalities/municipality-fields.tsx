@@ -10,7 +10,7 @@ import {
   FieldLabel,
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { MUNICIPALITY_FIELDS, type MunicipalityField } from "@/modules/municipalities";
+import { MUNICIPALITY_FIELDS, type MunicipalityField } from "@/modules/municipalities/contract";
 
 /**
  * §57's details as inputs, shared by the create form and the edit dialog so the

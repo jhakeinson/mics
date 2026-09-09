@@ -13,7 +13,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { apiFetch } from "@/lib/api/fetch";
-import { createMunicipalityInput } from "@/modules/municipalities";
+import { createMunicipalityInput } from "@/modules/municipalities/contract";
 
 import {
   EMPTY_MUNICIPALITY_VALUES,
