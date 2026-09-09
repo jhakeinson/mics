@@ -14,12 +14,19 @@ import {
 } from "@/lib/tenant/hostname";
 
 /**
- * Routes reachable without a session. Everything else requires one.
+ * Routes the proxy does not gate. Everything else needs a session before it
+ * reaches the application.
  *
- * The webhook route is public because Clerk calls it unauthenticated; it
- * verifies the Svix signature instead.
+ * "Ungated" is not "public". `/api(.*)` is here because an API refusal is the
+ * route handler's job: `apiRoute` in `src/lib/api/route.ts` resolves the
+ * request context and refuses without it, so the caller gets our error
+ * contract and a correlation id (§85, §86) instead of Clerk's bare 404, and a
+ * record in another tenant is refused by the same code path as an id that
+ * exists nowhere (§15). Enforcement moved server-side; it did not stop
+ * happening (CODING_STANDARDS 1.6). The Clerk webhook (§16.3) is covered by
+ * the same entry and verifies a Svix signature rather than a session.
  */
-export const PUBLIC_ROUTE_PATTERNS = [
+export const PROXY_UNGATED_ROUTE_PATTERNS = [
   // The landing page and the design token showcase (§17.2) render no tenant
   // data and nothing derived from a session, and the nightly Playwright smoke
   // test reads them without credentials — which is what keeps that workflow
@@ -30,25 +37,28 @@ export const PUBLIC_ROUTE_PATTERNS = [
   "/design-tokens",
   "/sign-in(.*)",
   "/sign-up(.*)",
-  "/api/webhooks(.*)",
+  "/api(.*)",
 ] as const;
 
 /**
- * Whether a request may proceed without a session — the matcher the proxy
- * itself consults, exported so a test exercises that one rather than a copy of
- * it built from the same patterns.
+ * Whether the proxy lets a request through unauthenticated — the matcher the
+ * proxy itself consults, exported so a test exercises that one rather than a
+ * copy of it built from the same patterns.
  *
  * Spread because `createRouteMatcher` takes a mutable array; the patterns stay
  * readonly so a test can pin the list.
  */
-export const isPublicRoute = createRouteMatcher([...PUBLIC_ROUTE_PATTERNS]);
+export const isProxyUngatedRoute = createRouteMatcher([...PROXY_UNGATED_ROUTE_PATTERNS]);
 
 /**
  * Read from `process.env` rather than `serverEnv()`, which is CODING_STANDARDS
- * 3.1's one exception. The proxy runtime is Node and cannot be configured
- * (Next 16 dropped edge support for this convention), so the bundling reason
- * for the exception is weaker than it was under `middleware`; changing it is a
- * behavioural question for the proxy rewrite, not for this rename.
+ * 3.1's one exception.
+ *
+ * Kept as the exception through this rewrite: `serverEnv()` validates the whole
+ * deployment — the Clerk secret, both database URLs — and a proxy that failed
+ * to boot over a variable it never reads would take every request down with
+ * it, including the sign-in page. The two hostname variables it does read are
+ * the ones `serverEnv()` defaults identically, through `DEFAULT_ROOT_DOMAIN`.
  */
 const hostnameConfig = {
   platformHostnames: parsePlatformHostnames(process.env.PLATFORM_HOSTNAMES),
@@ -94,13 +104,20 @@ const proxy = clerkMiddleware(async (auth, request) => {
   // rejected request is the one an operator is most likely to be asked about.
   const headers = trustedRequestHeaders(request);
 
-  if (!isPublicRoute(request)) {
+  if (!isProxyUngatedRoute(request)) {
+    // A page, so a redirect to sign-in is the useful answer. It is the same
+    // answer on every hostname, which is what keeps an anonymous visitor from
+    // learning whether a municipality exists by which refusal they get
+    // (CODING_STANDARDS 7.2).
     await auth.protect();
   }
 
-  // Tenant resolution proper — matching the hostname against the session's
-  // active organization (PRD §20) — happens server-side, where the database
-  // and the full Clerk session are available.
+  // Session resolution proper — reconciling the hostname's tenant with the
+  // session's active organization (PRD §20), the account-status check (§16.5)
+  // and the scope — is `resolveRequestContext()` in `src/modules/auth`. It
+  // runs server-side, where the database and the full Clerk session are
+  // available, and the proxy stays an optimistic gate: Next's own guidance is
+  // that a proxy is not a session-management or authorization solution.
   return NextResponse.next({ request: { headers } });
 });
 

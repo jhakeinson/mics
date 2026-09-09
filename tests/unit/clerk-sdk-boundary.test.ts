@@ -1,0 +1,79 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative } from "node:path";
+
+import { describe, expect, it } from "vitest";
+
+/**
+ * Two invariants of ticket #26 that no type can express.
+ *
+ * Claims are read through the Clerk SDK and never by parsing the session token
+ * (§16.1): claim names differ between token versions, and a hand-rolled parse
+ * would be a second, unverified verification of a signature.
+ *
+ * And session resolution is *one* function, so there is no second path that
+ * reads a claim and skips the §20 reconciliation or the account-status check
+ * (CODING_STANDARDS 1.7, 1.8). Both are enforced by pinning which files may
+ * reach the SDK at all; a new one is a reviewable diff rather than an accident.
+ */
+
+const SOURCE_ROOT = join(process.cwd(), "src");
+
+/** The files allowed to import Clerk's server SDK, and why each one is. */
+const CLERK_SERVER_IMPORTERS = [
+  // The one resolution: `auth()` for the claims, `clerkClient()` for the
+  // membership the §20.1 re-scoping needs.
+  "src/modules/auth/session.ts",
+  // The account-status seam, whose source Phase 5 repoints at `users.status`.
+  "src/modules/auth/account-status.ts",
+  // `clerkMiddleware` itself, plus the route matcher it consults.
+  "src/proxy.ts",
+];
+
+/** Ways a session token gets parsed by hand instead of verified by the SDK. */
+const JWT_PARSING = [
+  /\bjose\b/,
+  /jsonwebtoken/,
+  /\bdecodeJwt\b/,
+  /\bverifyToken\b/,
+  /\bjwtDecode\b/,
+  /atob\s*\(/,
+  /__session/,
+];
+
+function sourceFiles(directory: string): string[] {
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(directory, entry.name);
+
+    if (entry.isDirectory()) {
+      return sourceFiles(path);
+    }
+
+    return /\.tsx?$/.test(entry.name) ? [path] : [];
+  });
+}
+
+const files = sourceFiles(SOURCE_ROOT).map((file) => ({
+  path: relative(process.cwd(), file),
+  source: readFileSync(file, "utf8"),
+}));
+
+describe("Clerk's server SDK", () => {
+  it("is imported only where session resolution and the proxy need it", () => {
+    const importers = files
+      .filter(({ source }) => /from "@clerk\/nextjs\/server"/.test(source))
+      .map(({ path }) => path);
+
+    expect(importers.sort()).toEqual([...CLERK_SERVER_IMPORTERS].sort());
+  });
+});
+
+describe("nothing parses the session token", () => {
+  it.each(JWT_PARSING.map((pattern) => pattern.source))("has no use of %s", (source) => {
+    const pattern = new RegExp(source);
+    const offenders = files
+      .filter((file) => pattern.test(file.source))
+      .map((file) => file.path);
+
+    expect(offenders).toEqual([]);
+  });
+});

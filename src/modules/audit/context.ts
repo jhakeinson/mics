@@ -1,46 +1,31 @@
+import type { RequestContext } from "@/lib/auth/request-context";
+
 /**
- * What the audit writer needs to know about the request behind a mutation.
+ * What the audit writer needs to know about the request behind a mutation —
+ * derived from the real `RequestContext` (ADR-0002) rather than restated, so
+ * the two cannot drift apart.
  *
- * ADR 0002 makes tenant and actor travel explicitly, as the first parameter of
- * every module function, so that omitting them fails to compile rather than
- * silently writing an untenanted row. `writeAuditLog` takes this type in that
- * position for the same reason.
+ * It stays the narrowest view the writer uses rather than the whole context,
+ * for one reason: not every audit row has a request behind it. A Clerk webhook
+ * (§16.3) and a background job have no session, no hostname and therefore no
+ * `RequestContext`, and §46 still wants the row. They build this shape
+ * directly; a route hands its `RequestContext` straight in.
  *
- * It is deliberately the narrowest shape the writer uses, not the whole
- * request context. The full `RequestContext` — hostname-resolved tenant, Clerk
- * actor, scope — is a later ticket's, and it satisfies this type structurally
- * as long as it carries these fields, so nothing here has to change when it
- * lands.
+ * `municipalityId` is nullable here for the same reason
+ * `audit_logs.municipality_id` is — see the column's comment in
+ * `src/db/schema/audit-logs.ts`. `actorId` and `actorRole` are the mirrored
+ * application user (§16.2) and the role held *at the time* (§46): a snapshot,
+ * never a lookup, so a later promotion cannot rewrite what an old row says.
+ * `correlationId` is the id the proxy minted, never one the client sent
+ * (CODING_STANDARDS 2.2), and this phase mints no second one (§86).
  */
-export type AuditRequestContext = {
-  /**
-   * The hostname-resolved tenant (CODING_STANDARDS 1.1), nullable for the same
-   * reason `audit_logs.municipality_id` is — see the column's comment in
-   * `src/db/schema/audit-logs.ts`.
-   */
-  readonly municipalityId: string | null;
-
-  /**
-   * The mirrored application user (§16.2), null when the system acted with no
-   * user behind it, and the role that user held *at the time* (§46). The role
-   * is a snapshot, not a lookup: a later promotion must not rewrite what an
-   * old row says the actor was.
-   */
-  readonly actorId: string | null;
-  readonly actorRole: string | null;
-
-  /**
-   * The id `correlationId()` in `src/lib/logging/server.ts` read off the
-   * request — the one the proxy minted, never one the client sent
-   * (CODING_STANDARDS 2.2). This phase mints no second id: an audit row and
-   * the request's log lines have to be readable together (§86).
-   */
-  readonly correlationId: string;
-
+export type AuditRequestContext = Pick<
+  RequestContext,
+  "municipalityId" | "actorId" | "actorRole" | "correlationId"
+> &
   /**
    * "Where appropriate", in §46's words — a background job or a webhook has no
-   * client behind it, so both are optional rather than nullable-and-required.
+   * client behind it, so both are optional here even though a request-borne
+   * context always carries them.
    */
-  readonly ipAddress?: string | null;
-  readonly userAgent?: string | null;
-};
+  Partial<Pick<RequestContext, "ipAddress" | "userAgent">>;

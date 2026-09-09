@@ -86,6 +86,9 @@ describe("a hostname that names a tenant", () => {
       tenant: {
         municipalityId: id,
         name: "Municipality of San Roque",
+        // Carried since #26: session resolution reconciles the session's
+        // active organization against it (§20, CODING_STANDARDS 1.7).
+        clerkOrgId: null,
         hostname: "sanroque.mics.example.com",
       },
     });
@@ -134,6 +137,7 @@ describe("a hostname that names a tenant", () => {
       tenant: {
         municipalityId: id,
         name: "Municipality of San Roque",
+        clerkOrgId: null,
         hostname: "mis.sanroque.gov.ph",
       },
     });
