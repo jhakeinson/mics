@@ -9,7 +9,7 @@ import { createLogger, type LogLevel } from "@/lib/logging/logger";
  * but this handler also runs in the edge runtime — a failure in the proxy
  * reaches it there — and the server schema's variables are not inlined into
  * that bundle, so reading it would throw inside the error path. The edge takes
- * the default for the same reason `src/middleware.ts` reads its two variables
+ * the default for the same reason `src/proxy.ts` reads its two variables
  * directly. Only `warn` and `error` are ever emitted here, so the default
  * suppresses nothing.
  */

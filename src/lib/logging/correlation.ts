@@ -57,7 +57,7 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
  * Reads the id the middleware set, or the sentinel when it is absent or not
  * the shape we mint.
  *
- * The shape check is defence in depth. The matcher in `src/middleware.ts`
+ * The shape check is defence in depth. The matcher in `src/proxy.ts`
  * skips static-looking paths, so a route handler under one of those would
  * otherwise read the client's raw header and stamp it on every line. The
  * invariant that a client cannot choose the id should not rest on a regex in

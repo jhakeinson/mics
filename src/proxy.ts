@@ -26,7 +26,7 @@ export const PUBLIC_ROUTE_PATTERNS = [
 ] as const;
 
 /**
- * Whether a request may proceed without a session — the matcher the middleware
+ * Whether a request may proceed without a session — the matcher the proxy
  * itself consults, exported so a test exercises that one rather than a copy of
  * it built from the same patterns.
  *
@@ -76,7 +76,7 @@ export function trustedRequestHeaders(request: NextRequest): Headers {
   return headers;
 }
 
-export default clerkMiddleware(async (auth, request) => {
+const proxy = clerkMiddleware(async (auth, request) => {
   // Before the guard: `protect()` redirects an unauthenticated request, and a
   // rejected request is the one an operator is most likely to be asked about.
   const headers = trustedRequestHeaders(request);
@@ -90,6 +90,8 @@ export default clerkMiddleware(async (auth, request) => {
   // and the full Clerk session are available.
   return NextResponse.next({ request: { headers } });
 });
+
+export default proxy;
 
 export const config = {
   matcher: [
