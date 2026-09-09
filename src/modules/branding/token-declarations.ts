@@ -127,6 +127,58 @@ const LINE_RECIPES: Readonly<Record<string, Recipe>> = {
   ring: (brand) => brand.primary,
 };
 
+/**
+ * One stored colour, validated: the refusal it earns, or nothing.
+ *
+ * Exported because the save path and the emission path have to refuse the
+ * same values for the same stated reason. The route handler that accepts a
+ * palette (#39) validates a *patch* — one or two fields, not all three — so it
+ * cannot reach that verdict through `brandingTokenDeclarations` below, and a
+ * second copy of the rule would be the copy whose wording, or whose contrast
+ * threshold, drifts (§17.2, story 7, CODING_STANDARDS 2.3).
+ *
+ * A `null` rather than a throw: administrator-supplied text that is not a
+ * colour is expected input (CODING_STANDARDS 2.1), and the caller decides
+ * whether that means a form error or the platform theme.
+ */
+export function brandColourRefusal(
+  field: keyof BrandPalette,
+  value: string | null | undefined,
+): ColourRefusal | null {
+  const verdict = validateBrandColour(field, value);
+
+  return verdict.ok ? null : verdict.refusal;
+}
+
+type ColourVerdict =
+  | { readonly ok: true; readonly colour: TokenColour }
+  | { readonly ok: false; readonly refusal: ColourRefusal };
+
+function validateBrandColour(
+  field: keyof BrandPalette,
+  value: string | null | undefined,
+): ColourVerdict {
+  const label = FIELD_LABELS[field];
+  const colour = hexToOklch(value ?? "");
+
+  if (colour === null) {
+    return { ok: false, refusal: refuse(field, `Enter the ${label} as a hex value (#RRGGBB).`) };
+  }
+
+  if (readableForeground(colour) === null) {
+    return {
+      ok: false,
+      refusal: refuse(
+        field,
+        `The ${label} cannot carry readable text: neither the light nor the dark text ` +
+          `colour meets the required contrast against it. Choose a darker or lighter shade.`,
+      ),
+    };
+  }
+
+  return { ok: true, colour };
+}
+
 function refuse(field: keyof BrandPalette, message: string): ColourRefusal {
   return { field, message };
 }
@@ -148,26 +200,14 @@ function brandColours(
   const accepted = new Map<keyof BrandPalette, TokenColour>();
   const refusals: ColourRefusal[] = [];
 
-  for (const [field, label] of Object.entries(FIELD_LABELS) as [keyof BrandPalette, string][]) {
-    const colour = hexToOklch(palette[field] ?? "");
+  for (const field of Object.keys(FIELD_LABELS) as (keyof BrandPalette)[]) {
+    const verdict = validateBrandColour(field, palette[field]);
 
-    if (colour === null) {
-      refusals.push(refuse(field, `Enter the ${label} as a hex value (#RRGGBB).`));
-      continue;
+    if (verdict.ok) {
+      accepted.set(field, verdict.colour);
+    } else {
+      refusals.push(verdict.refusal);
     }
-
-    if (readableForeground(colour) === null) {
-      refusals.push(
-        refuse(
-          field,
-          `The ${label} cannot carry readable text: neither the light nor the dark text ` +
-            `colour meets the required contrast against it. Choose a darker or lighter shade.`,
-        ),
-      );
-      continue;
-    }
-
-    accepted.set(field, colour);
   }
 
   const primary = accepted.get("primaryColor");
