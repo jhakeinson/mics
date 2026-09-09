@@ -20,7 +20,34 @@ import {
  */
 
 /**
- * The parsed query with some of it replaced.
+ * One parsed query as a query string, exactly as it stands.
+ *
+ * Kept apart from `userListSearch` below, which resets the window, because two
+ * callers want two different things and the difference is worth being in the
+ * name: the page passes the query it parsed *on* to the API unchanged, and the
+ * screen's controls change one thing about it.
+ */
+export function userListParams(query: UserListQuery): string {
+  const params = new URLSearchParams();
+
+  if (query.role !== undefined) params.set("role", query.role);
+  if (query.barangayId !== undefined) params.set("barangayId", query.barangayId);
+  if (query.status !== undefined) params.set("status", query.status);
+
+  params.set("sort", query.sort);
+  params.set("direction", query.direction);
+  params.set("limit", String(query.limit));
+
+  // Omitted at zero: the first page's address is the bare screen, so the link
+  // in a navigation and the link a "page 1" control produces are the same URL.
+  if (query.offset > 0) params.set("offset", String(query.offset));
+
+  return `?${params.toString()}`;
+}
+
+/**
+ * The address one of the screen's controls asks for: the parsed query with some
+ * of it replaced.
  *
  * Any change to a filter or the sort resets the offset, because it has to: page
  * three of one filter is not page three of another, and keeping the offset is
@@ -31,27 +58,7 @@ export function userListSearch(
   query: UserListQuery,
   overrides: Partial<UserListQuery>,
 ): string {
-  const next: UserListQuery = {
-    ...query,
-    ...overrides,
-    offset: overrides.offset ?? 0,
-  };
-
-  const params = new URLSearchParams();
-
-  if (next.role !== undefined) params.set("role", next.role);
-  if (next.barangayId !== undefined) params.set("barangayId", next.barangayId);
-  if (next.status !== undefined) params.set("status", next.status);
-
-  params.set("sort", next.sort);
-  params.set("direction", next.direction);
-  params.set("limit", String(next.limit));
-
-  // Omitted at zero: the first page's address is the bare screen, so the link
-  // in a navigation and the link a "page 1" control produces are the same URL.
-  if (next.offset > 0) params.set("offset", String(next.offset));
-
-  return `?${params.toString()}`;
+  return userListParams({ ...query, ...overrides, offset: overrides.offset ?? 0 });
 }
 
 const [ASCENDING, DESCENDING] = USER_SORT_DIRECTIONS;

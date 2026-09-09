@@ -44,8 +44,8 @@ import { userListSearch } from "./query";
 /**
  * The value that means "no filter". Radix's `Select` reserves the empty string
  * for the unselected state, so the unfiltered case needs a value of its own —
- * and it must not collide with `UNASSIGNED_BARANGAY`, which is the opposite
- * request: filter *for* the rows with no barangay.
+ * and it is not `UNASSIGNED_BARANGAY`, which is the opposite request: filter
+ * *for* the rows with no barangay.
  */
 const ANY = "any";
 

@@ -204,18 +204,27 @@ export async function assignUserScope(
       throw thrown;
     }
 
-    // The commit failed after Clerk had taken the role. MICS rolled back, so
-    // the barangay is unchanged and the mirror still holds the old role — which
-    // the role-change webhook (#58) will converge on the new one, from the
-    // other direction. Reported against both inputs, because an administrator
-    // has to know that one half stands and the other does not (§85, ADR-0015).
+    /*
+     * The commit failed after Clerk had taken the role. MICS rolled back, so
+     * the barangay is unchanged *and the mirror still holds the old role* —
+     * this screen reads the mirror (§16.2), so reloading it shows the old role
+     * until the role-change webhook lands and converges it from the other
+     * direction (#58, ADR-0005).
+     *
+     * Both facts are reported, because either alone misleads. Saying only that
+     * the role stands would have an administrator wonder why the list
+     * contradicts it; saying only that the change failed would have them set it
+     * again in a system that already has it. What is described is the state
+     * that actually holds, which is the two systems disagreeing for as long as
+     * the webhook takes (§85, ADR-0015).
+     */
     throw new AppError("CONFLICT", {
       detail: "The role reached Clerk but the MICS half of the assignment rolled back",
       logFields: { userId: id, roleHeld: true, barangayHeld: false },
       fieldErrors: {
-        role: "The role was changed in the sign-in system, and stands.",
+        role: "The role was changed in the sign-in system, but this list has not caught up yet and still shows the old one.",
         barangayId:
-          "The barangay assignment did not save and is unchanged. Reload and set it again.",
+          "The barangay assignment did not save and is unchanged. Reload before setting it again.",
       },
       cause: thrown,
     });
@@ -281,7 +290,7 @@ export async function setUserActivation(
       // An opening change, so Clerk is the last statement inside the
       // transaction and its failure rolls the reactivation back: an account
       // must not read as active in MICS while Clerk holds no membership for it.
-      await restoreMembership(previous.clerkOrgId, previous.clerkUserId, previous.role);
+      await restoreInClerk(previous);
     }
 
     const updated = await findMunicipalityUser(context, tx, id);
@@ -314,6 +323,38 @@ export async function setUserActivation(
     });
 
     return { user, membershipApplied: false };
+  }
+}
+
+/**
+ * The Clerk membership restore, with its failure named in the log.
+ *
+ * Reported as `INTERNAL_ERROR` and not as the `CONFLICT` the assignment's
+ * failure becomes, and the difference is which message is true. `CONFLICT`
+ * tells the caller to reload and try again, which is the right advice when the
+ * two systems disagree about a role; an unreachable Clerk is a fault on our
+ * side of the request and `INTERNAL_ERROR`'s message — try again, and contact
+ * an administrator if it continues — is what an administrator can act on
+ * (§85). Nothing was applied either way: this is the last statement in the
+ * transaction, so the reactivation rolls back with it.
+ *
+ * An `AppError` rather than the raw Clerk error, so the log line says which
+ * half failed instead of naming an unhandled throw (CODING_STANDARDS 7.1).
+ */
+async function restoreInClerk(user: MirroredUser): Promise<void> {
+  try {
+    await restoreMembership(user.clerkOrgId, user.clerkUserId, user.role);
+  } catch (cause) {
+    throw new AppError("INTERNAL_ERROR", {
+      detail: "Clerk did not restore the membership, so the reactivation was rolled back",
+      logFields: {
+        userId: user.id,
+        clerkOrgId: user.clerkOrgId,
+        statusHeld: false,
+        membershipApplied: false,
+      },
+      cause,
+    });
   }
 }
 

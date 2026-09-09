@@ -1,4 +1,12 @@
-import type { ActivationOutcome, MunicipalityUser } from "@/modules/users";
+// The narrow files rather than `@/modules/users`, which re-exports the
+// repository and the database client with it. These types are erased, so the
+// barrel would compile — but two `"use client"` dialogs import this file for
+// `UserPayload`, and `tests/unit/client-server-boundary.test.ts` only scans
+// files carrying the directive, so a value import added here later would reach
+// the browser bundle and fail `pnpm build` outside the pull-request gate
+// (CODING_STANDARDS 6.6).
+import type { ActivationOutcome } from "@/modules/users/administration";
+import type { MunicipalityUser } from "@/modules/users/repository";
 
 /**
  * What §56's management surface puts on the wire (#61).

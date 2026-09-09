@@ -68,6 +68,24 @@ invitation would otherwise be newer than the row's old stamp and would *reopen*
 the account. The guard only helps if the row it compares against has been
 stamped.
 
+**Every Clerk write is bounded, because two of them are made under locks.**
+The assignment's role change and the reactivation's restore are the last
+statement inside an open transaction, which by then holds `FOR UPDATE` on the
+target row and on every active `municipal_admin` seat. With no ceiling, one
+hanging request would hold those locks for as long as the socket stayed open,
+and every other user-management write in the municipality would queue behind
+it. So `clerk-memberships-write.ts` races each call against a timer.
+
+The ceiling is generous rather than tight — an administrator is waiting on a
+deliberate action, not a page load, and a timeout firing on an ordinary slow
+minute would roll back changes that would have succeeded. What it rules out is
+the unbounded case. A timeout is reported as a failure, which is the safe
+reading; Clerk may still apply the write it did not answer for in time, and
+that is the same state a commit failure leaves and the same thing repairs it.
+`Promise.race` and not an abort signal, because the backend client takes none
+for these endpoints: what is bounded is how long we wait, which is what the
+locks are about.
+
 **A barangay is refused rather than stored when it would mean nothing.** §22.1
 is why the mirror exists: Clerk carries the role, MICS carries the barangay.
 Three rules follow, and all three are checked against rows rather than against

@@ -5,13 +5,13 @@ import type { UserListPayload } from "@/app/api/users/payload";
 import { ApiErrorAlert } from "@/components/failure/api-error-alert";
 import { FailureState } from "@/components/failure/failure-state";
 import { serverApiFetch } from "@/lib/api/server-fetch";
-import { userListQuery } from "@/modules/users/contract";
+import { DEFAULT_USER_PAGE_SIZE, userListQuery } from "@/modules/users/contract";
 
 import { userAccess } from "./access";
 import { UserFilters } from "./user-filters";
 import { UserPagination } from "./user-pagination";
 import { UserTable } from "./user-table";
-import { userListSearch } from "./query";
+import { userListParams } from "./query";
 
 export const metadata: Metadata = {
   title: "Users",
@@ -59,19 +59,21 @@ export default async function UsersPage({
   // `catch` rather than `parse`: the address is untrusted input, and an
   // administrator who hand-edited a parameter should get the first page rather
   // than an error boundary (CODING_STANDARDS 2.1).
-  const query = userListQuery.catch({
-    sort: "role",
-    direction: "asc",
-    limit: 20,
-    offset: 0,
-  }).parse(await searchParams);
+  const query = userListQuery
+    .catch({
+      sort: "role",
+      direction: "asc",
+      limit: DEFAULT_USER_PAGE_SIZE,
+      offset: 0,
+    })
+    .parse(await searchParams);
 
   const [list, roster] = await Promise.all([
     // `no-store`: ADR-0004's cache key is the tenant and the actor's scope, and
     // the staff list is not one of its declared sections, so a cached page
     // would outlive the assignment or the deactivation that changed it and keep
     // showing somebody as active after their access stopped.
-    serverApiFetch<UserListPayload>(`/api/users${userListSearch(query, { offset: query.offset })}`, {
+    serverApiFetch<UserListPayload>(`/api/users${userListParams(query)}`, {
       cache: "no-store",
     }),
     // Only for a municipality-wide caller: `org:barangay:read` is not granted

@@ -30,6 +30,7 @@ import { ORGANIZATION_ROLES, type OrganizationRole } from "@/lib/auth/scope";
 import {
   barangayApplies,
   isUserAssignmentField,
+  UNASSIGNED_BARANGAY,
   userAssignmentInput,
   type UserAssignmentField,
 } from "@/modules/users/contract";
@@ -57,9 +58,6 @@ import { ROLE_LABELS } from "./labels";
  * somebody's access, and should not discover that afterwards.
  */
 
-/** The one value a `Select` can carry for "no barangay" (§56.1's cleared assignment). */
-const NO_BARANGAY = "none";
-
 type FieldMessages = Partial<Record<UserAssignmentField, string>>;
 
 export function AssignUserDialog({
@@ -73,13 +71,18 @@ export function AssignUserDialog({
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [role, setRole] = useState(user.role);
-  const [barangayId, setBarangayId] = useState(user.barangayId ?? NO_BARANGAY);
+  const [barangayId, setBarangayId] = useState(user.barangayId ?? UNASSIGNED_BARANGAY);
   const [errors, setErrors] = useState<FieldMessages>({});
   const [pending, startTransition] = useTransition();
 
   const scoped = barangayApplies(role);
-  /** A municipality-wide role carries no barangay, whatever the picker last held. */
-  const chosenBarangay = scoped && barangayId !== NO_BARANGAY ? barangayId : null;
+  /**
+   * A municipality-wide role carries no barangay, whatever the picker last
+   * held. `UNASSIGNED_BARANGAY` is the contract's own literal rather than a
+   * second one spelled the same: it is the value the list filter uses for the
+   * rows with no barangay, and it means the same thing here — no assignment.
+   */
+  const chosenBarangay = scoped && barangayId !== UNASSIGNED_BARANGAY ? barangayId : null;
 
   /**
    * A deactivated barangay is listed only while it is the one already assigned,
@@ -95,7 +98,7 @@ export function AssignUserDialog({
 
     if (!next) {
       setRole(user.role);
-      setBarangayId(user.barangayId ?? NO_BARANGAY);
+      setBarangayId(user.barangayId ?? UNASSIGNED_BARANGAY);
       setErrors({});
     }
   };
@@ -193,7 +196,7 @@ export function AssignUserDialog({
           <Field data-invalid={errors.barangayId === undefined ? undefined : true}>
             <FieldLabel htmlFor="assign-barangay">Barangay</FieldLabel>
             <Select
-              value={scoped ? barangayId : NO_BARANGAY}
+              value={scoped ? barangayId : UNASSIGNED_BARANGAY}
               onValueChange={setBarangayId}
               disabled={pending || !scoped}
             >
@@ -204,7 +207,7 @@ export function AssignUserDialog({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value={NO_BARANGAY}>No barangay — no access</SelectItem>
+                <SelectItem value={UNASSIGNED_BARANGAY}>No barangay — no access</SelectItem>
                 {assignable.map((barangay) => (
                   <SelectItem key={barangay.id} value={barangay.id}>
                     {barangay.name}

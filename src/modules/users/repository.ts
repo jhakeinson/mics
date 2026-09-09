@@ -498,6 +498,24 @@ const MIRRORED_COLUMNS = {
   status: users.status,
 };
 
+/**
+ * The barangay a listed row names, joined once.
+ *
+ * `left`, because a row legitimately has no barangay — a municipality-wide role
+ * belongs to none, and §56.1's newly accepted member has not been given one
+ * yet — and an inner join would silently drop exactly the rows this screen
+ * exists to surface.
+ *
+ * Narrowed by the tenant. It cannot matter — `barangay_id` references a row
+ * whose municipality is this one — but writing the predicate is cheaper than
+ * reasoning about the day that stops being true, and it is the same
+ * `tenantOwned` the rest of the query is built from (§61,
+ * CODING_STANDARDS 1.2).
+ */
+function barangayOfUser(context: TenantRequestContext): SQL {
+  return tenantOwned(context, barangays, eq(barangays.id, users.barangayId));
+}
+
 const LISTED_COLUMNS = {
   id: users.id,
   clerkUserId: users.clerkUserId,
@@ -572,10 +590,7 @@ export type MunicipalityUserPage = {
  * (CODING_STANDARDS 4.7) — rows discarded in memory are rows the caller was
  * handed and may not have been entitled to hold.
  *
- * The join is itself narrowed by the tenant. It cannot matter — `barangay_id`
- * references a row whose municipality is this one — but writing the predicate
- * is cheaper than reasoning about the day that stops being true, and it is the
- * same `tenantOwned` the rest of the query is built from.
+ * The join is `barangayOfUser`, which carries the tenant predicate too.
  */
 export async function listMunicipalityUsers(
   context: ScopedRequestContext,
@@ -589,7 +604,7 @@ export async function listMunicipalityUsers(
     db
       .select(LISTED_COLUMNS)
       .from(users)
-      .leftJoin(barangays, tenantOwned(context, barangays, eq(barangays.id, users.barangayId)))
+      .leftJoin(barangays, barangayOfUser(context))
       .where(where)
       // The tiebreak is the id, which is UUID v7 and so orders by mint time
       // (ADR-0003). Every sort key above has ties — two users share a role,
@@ -623,7 +638,7 @@ export async function findMunicipalityUser(
   const [row] = await db
     .select(LISTED_COLUMNS)
     .from(users)
-    .leftJoin(barangays, tenantOwned(context, barangays, eq(barangays.id, users.barangayId)))
+    .leftJoin(barangays, barangayOfUser(context))
     .where(tenantOwned(context, users, eq(users.id, id)))
     .limit(1);
 

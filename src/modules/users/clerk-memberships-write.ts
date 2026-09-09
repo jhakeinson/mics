@@ -23,7 +23,69 @@ import { clerkClient } from "@clerk/nextjs/server";
  * the constraint `./administration.ts` is built around rather than one it
  * hides: MICS writes first and Clerk last, so a Clerk failure takes the MICS
  * half down with it and leaves nothing half-applied (§56.1).
+ *
+ * Every call is bounded — see `WRITE_TIMEOUT_MS`. Two of the three are made
+ * with a transaction open and its row locks held, so "Clerk is slow" must not
+ * become "nobody in this municipality can be administered".
  */
+
+/**
+ * How long a membership write may take before it is treated as failed.
+ *
+ * It exists because of *where* these are called from. `assignUserScope` and the
+ * reactivation half of `setUserActivation` call Clerk as the last statement
+ * inside their transaction, which by then holds `FOR UPDATE` locks on the
+ * target row and on every active `municipal_admin` seat (§56.2's guard). With
+ * no ceiling, one hanging request would hold those locks for as long as the
+ * socket stayed open and every other user-management write in the municipality
+ * would queue behind it.
+ *
+ * Generous rather than tight: this is an administrator waiting on a deliberate
+ * action, not a page load, and a timeout that fired on an ordinary slow minute
+ * would roll back changes that would have succeeded. What it rules out is the
+ * unbounded case.
+ *
+ * A timeout is reported as a failure, which is the safe reading: the caller
+ * rolls the MICS half back and says nothing was applied. Clerk may still have
+ * applied the write it did not answer for in time — which is the same state a
+ * commit failure leaves, and the same thing repairs it: the membership webhook
+ * converges the mirror (#58), and `pnpm db:mirror:reconcile` (#62) is the
+ * fallback when it does not arrive.
+ */
+const WRITE_TIMEOUT_MS = 10_000;
+
+/**
+ * The call, or a failure once the ceiling passes.
+ *
+ * `Promise.race` and not an abort signal: Clerk's backend client takes no
+ * signal for these endpoints, so the request is not cancelled — what is bounded
+ * is how long *we* wait, which is what the lock-holding above is about. The
+ * timer is cleared either way, so a resolved call leaves nothing pending to
+ * keep the process alive.
+ */
+async function bounded<T>(operation: string, call: Promise<T>): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+
+  // The losing side of a race is still a live promise. If the timer wins and
+  // the request fails afterwards, that rejection has nobody waiting on it and
+  // Node reports an unhandled rejection — a log line about a call we already
+  // answered for, and on some configurations a crashed process.
+  call.catch(() => {});
+
+  try {
+    return await Promise.race([
+      call,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`Clerk did not answer ${operation} within ${WRITE_TIMEOUT_MS}ms`)),
+          WRITE_TIMEOUT_MS,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** Whether a Clerk failure is "there is already such a membership". */
 function isAlreadyAMember(thrown: unknown): boolean {
@@ -54,11 +116,14 @@ export async function setMembershipRole(
 ): Promise<void> {
   const client = await clerkClient();
 
-  await client.organizations.updateOrganizationMembership({
-    organizationId: clerkOrgId,
-    userId: clerkUserId,
-    role,
-  });
+  await bounded(
+    "a role change",
+    client.organizations.updateOrganizationMembership({
+      organizationId: clerkOrgId,
+      userId: clerkUserId,
+      role,
+    }),
+  );
 }
 
 /**
@@ -81,10 +146,13 @@ export async function revokeMembership(
 ): Promise<void> {
   const client = await clerkClient();
 
-  await client.organizations.deleteOrganizationMembership({
-    organizationId: clerkOrgId,
-    userId: clerkUserId,
-  });
+  await bounded(
+    "a membership revoke",
+    client.organizations.deleteOrganizationMembership({
+      organizationId: clerkOrgId,
+      userId: clerkUserId,
+    }),
+  );
 }
 
 /**
@@ -110,11 +178,14 @@ export async function restoreMembership(
   const client = await clerkClient();
 
   try {
-    await client.organizations.createOrganizationMembership({
-      organizationId: clerkOrgId,
-      userId: clerkUserId,
-      role,
-    });
+    await bounded(
+      "a membership restore",
+      client.organizations.createOrganizationMembership({
+        organizationId: clerkOrgId,
+        userId: clerkUserId,
+        role,
+      }),
+    );
   } catch (thrown) {
     if (!isAlreadyAMember(thrown)) {
       throw thrown;

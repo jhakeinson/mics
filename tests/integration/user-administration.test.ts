@@ -57,6 +57,8 @@ const clerk = vi.hoisted(() => ({
   writes: [] as { kind: string; organizationId: string; userId: string; role?: string }[],
   /** Set to make the next membership write fail, as an unreachable Clerk would. */
   failWith: null as (Error & { status?: number }) | null,
+  /** Set to make one kind of write fail — Clerk's "already a member", say. */
+  failKindWith: null as { kind: string; error: Error & { status?: number } } | null,
 }));
 
 const audit = vi.hoisted(() => ({ failWith: null as Error | null }));
@@ -108,6 +110,10 @@ vi.mock("@clerk/nextjs/server", async (importOriginal) => {
   ) => {
     if (clerk.failWith !== null) {
       throw clerk.failWith;
+    }
+
+    if (clerk.failKindWith?.kind === kind) {
+      throw clerk.failKindWith.error;
     }
 
     clerk.writes.push({ kind, ...params });
@@ -378,6 +384,7 @@ beforeEach(async () => {
 
   audit.failWith = null;
   clerk.failWith = null;
+  clerk.failKindWith = null;
   clerk.writes = [];
   clerk.memberships = [];
   clerk.session = {
@@ -1087,6 +1094,55 @@ describe("reactivation (§56.2)", () => {
 
     expect(entry!.action).toBe(USER_REACTIVATED);
     expect(entry!.changedFields).toEqual(["status"]);
+  });
+
+  it("succeeds when Clerk still holds the membership a failed revoke left behind", async () => {
+    const target = await member("user_2target", {
+      role: BARANGAY_ADMIN,
+      barangayId: sanRoqueBarangayOne,
+      status: "INACTIVE",
+    });
+
+    await asSanRoqueAdmin();
+    // What Clerk answers a `createOrganizationMembership` for somebody who is
+    // already in the organization — the state a deactivation whose revoke
+    // failed leaves behind. The reactivation of that account has to succeed.
+    clerk.failKindWith = {
+      kind: "create",
+      error: Object.assign(new Error("already a member"), { status: 422 }),
+    };
+
+    const response = await setStatus(target, "ACTIVE");
+    const { data } = (await response.json()) as ActivationBody;
+
+    expect(response.status).toBe(200);
+    expect(data?.membershipApplied).toBe(true);
+    expect((await rowOf(target)).status).toBe("ACTIVE");
+    // It fell through to setting the role, which is the state the restore
+    // promises either way.
+    expect(clerk.writes).toEqual([
+      {
+        kind: "update",
+        organizationId: SAN_ROQUE_ORG,
+        userId: "user_2target",
+        role: BARANGAY_ADMIN,
+      },
+    ]);
+  });
+
+  it("does not read an unreachable Clerk as an existing membership (2.1)", async () => {
+    const target = await member("user_2target", { status: "INACTIVE" });
+
+    await asSanRoqueAdmin();
+    // A rate limit or an expired secret must not be mistaken for "already
+    // there", or a reactivation would report success having done nothing.
+    clerk.failKindWith = {
+      kind: "create",
+      error: Object.assign(new Error("too many requests"), { status: 429 }),
+    };
+
+    expect((await setStatus(target, "ACTIVE")).status).toBe(500);
+    expect((await rowOf(target)).status).toBe("INACTIVE");
   });
 
   it("rolls back when Clerk will not restore the membership, so nothing half-opens", async () => {
