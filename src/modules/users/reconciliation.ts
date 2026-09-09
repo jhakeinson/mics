@@ -10,6 +10,7 @@ import {
   closeOutMirroredMembership,
   convergeMirroredMembership,
   listMirroredMemberships,
+  type ReconciledMembership,
 } from "./repository";
 
 /**
@@ -152,7 +153,10 @@ async function execute(
   municipality: ReconcilableMunicipality,
   step: MirrorReconciliationStep,
 ): Promise<MirrorStepOutcome> {
-  const membership = {
+  const membership: ReconciledMembership = {
+    // The organization is the one being reconciled, never one read off a step:
+    // a step names a user within the organization the caller resolved, and the
+    // mirror is keyed on the pair.
     clerkOrgId: municipality.clerkOrgId,
     clerkUserId: step.clerkUserId,
     role: step.role,

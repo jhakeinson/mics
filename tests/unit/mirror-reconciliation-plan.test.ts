@@ -152,7 +152,7 @@ describe("a user MICS has deactivated", () => {
     );
 
     expect(steps).toEqual([]);
-    expect(notices).toEqual([{ kind: "DEACTIVATED_IN_MICS", clerkUserId: "user_off" }]);
+    expect(notices).toEqual([{ kind: "CLERK_HAS_A_CLOSED_MEMBERSHIP", clerkUserId: "user_off" }]);
   });
 
   it("still has its role corrected, and is still reported", () => {
@@ -170,7 +170,7 @@ describe("a user MICS has deactivated", () => {
         eventAt: LATER,
       },
     ]);
-    expect(notices).toEqual([{ kind: "DEACTIVATED_IN_MICS", clerkUserId: "user_off" }]);
+    expect(notices).toEqual([{ kind: "CLERK_HAS_A_CLOSED_MEMBERSHIP", clerkUserId: "user_off" }]);
   });
 });
 

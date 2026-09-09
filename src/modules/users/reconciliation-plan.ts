@@ -87,17 +87,26 @@ export type MirrorReconciliationStep =
  */
 export type MirrorReconciliationNotice =
   /**
-   * Clerk still has a membership MICS has deactivated (§56.2).
+   * Clerk has a membership the mirror holds closed: `INACTIVE` here, present
+   * there.
    *
-   * Deactivation sets `users.status` *and* revokes the Clerk membership, so
-   * this is the half-done one: the revoke did not land, or did and its webhook
-   * did. Reported and not repaired, and that asymmetry is the point —
-   * converging on Clerk here would return a closed account to active, which
-   * would make this command a way to undo a deactivation. Whoever reads it has
-   * to decide whether to re-revoke in Clerk or to reactivate in MICS; neither
-   * is a mirror repair.
+   * Named for what was *observed* rather than for a cause, because two
+   * different histories produce it and this command cannot tell them apart:
+   *
+   * - a §56.2 deactivation whose Clerk revoke — or the webhook for it — never
+   *   landed, in which case the row is right and Clerk is stale; or
+   * - a member legitimately removed and later re-invited, whose
+   *   `organizationMembership.created` was among the ones that never arrived,
+   *   in which case Clerk is right and the row should be open.
+   *
+   * Reported and not repaired, and the asymmetry is deliberate: converging on
+   * Clerk would repair the second at the cost of undoing the first, and
+   * reinstating a closed account is the worse of the two failures by far. So a
+   * human decides — re-revoke in Clerk, or reactivate in MICS through §56's
+   * surface. Neither is a mirror repair, which is why this is a notice and not
+   * a step.
    */
-  | { readonly kind: "DEACTIVATED_IN_MICS"; readonly clerkUserId: string }
+  | { readonly kind: "CLERK_HAS_A_CLOSED_MEMBERSHIP"; readonly clerkUserId: string }
   /**
    * A mirror row for this municipality under some *other* organization id.
    *
@@ -195,7 +204,7 @@ export function planMirrorReconciliation({
     // and the role correction below is still worth making — the role is Clerk's
     // either way, and §46 reads it off a closed-out row too.
     if (row.status === "INACTIVE") {
-      notices.push({ kind: "DEACTIVATED_IN_MICS", clerkUserId: row.clerkUserId });
+      notices.push({ kind: "CLERK_HAS_A_CLOSED_MEMBERSHIP", clerkUserId: row.clerkUserId });
     }
 
     if (row.role === membership.role) {

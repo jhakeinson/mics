@@ -60,8 +60,9 @@ pnpm clerk:roles:apply  # reconcile it; idempotent
 `db:mirror:*` is the repair for a period of webhook loss (#62, §16.3): the
 users mirror's only writer is the membership webhook, so an outage or a signing
 secret rotated at the wrong moment leaves it quietly behind Clerk. `check`
-writes nothing and exits non-zero on drift; `reconcile` is the same plan,
-applied. It converges only on what Clerk owns — the membership and the role —
+writes nothing; `reconcile` is the same plan, applied. Both exit `2` on a
+refusal and `1` while a human still has something to do — drift a `check` did
+not write, or a notice neither run can repair. It converges only on what Clerk owns — the membership and the role —
 and never clears `users.barangay_id` (§22.1) or returns a MICS-deactivated user
 to active (§56.2); a municipality with no `clerk_org_id` is refused rather than
 guessed at. It is not reachable as a route handler, and

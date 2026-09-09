@@ -116,9 +116,20 @@ MICS's too, and this is the sharper case: §56.2's deactivation sets the status
 *and* revokes the Clerk membership, so Clerk still holding a membership MICS
 deactivated is exactly the half-done state a repair would meet — and converging
 on Clerk there would return a closed account to active. So the reconciliation's
-writer inserts `ACTIVE` and, on an existing row, leaves `status` alone; the
-mismatch is reported as a notice for a human to resolve in one system or the
-other. Reinstating an account is not a mirror repair.
+writer inserts `ACTIVE` and, on an existing row, leaves `status` alone.
+
+An inactive row against a present Clerk membership has two histories and the
+command cannot distinguish them: a deactivation whose Clerk revoke never
+landed, or a member legitimately removed and later re-invited whose `created`
+webhook was among the lost ones. The first wants the row; the second wants
+Clerk. Converging would repair the second by undoing the first, and reinstating
+a closed account is much the worse failure, so neither is chosen — the notice
+(`CLERK_HAS_A_CLOSED_MEMBERSHIP`, named for the observation rather than for
+either cause) states both readings and a human resolves it in one system or the
+other. That is the one repair this command deliberately declines to make, and
+it is why a notice exits non-zero even after a successful `--apply`: a state the
+mirror cannot repair its way out of, reported to an unattended caller as
+success, would be hidden from exactly the reader the command exists for.
 
 **It is not reachable from a request, and that is pinned rather than assumed**
 (`tests/unit/mirror-reconciliation-boundary.test.ts`). It takes a municipality

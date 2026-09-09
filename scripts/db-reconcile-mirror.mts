@@ -23,6 +23,7 @@
  * read first.
  */
 import { closeClient, createClient } from "@/db/client";
+import { serverEnv } from "@/lib/env";
 import { readOrganizationMemberships } from "@/modules/users/clerk-memberships";
 import { reconcileMunicipalityMirror, type MunicipalityMirrorReport } from "@/modules/users/reconciliation";
 import {
@@ -35,52 +36,49 @@ import {
 } from "@/modules/users/repository";
 
 type Argv = {
-  readonly municipalityIds: readonly string[];
+  readonly municipalityId: string | undefined;
   readonly all: boolean;
   readonly apply: boolean;
 };
 
 function parseArgv(argv: readonly string[]): Argv {
-  const municipalityIds: string[] = [];
-
-  for (const [index, token] of argv.entries()) {
-    if (token !== "--municipality") {
-      continue;
-    }
-
-    const named = argv[index + 1];
-
-    // `--municipality --apply` names no municipality; taking the next token
-    // blindly would read the flag as an id and fail for the wrong reason.
-    if (named !== undefined && !named.startsWith("--")) {
-      municipalityIds.push(named);
-    }
-  }
+  const flag = argv.indexOf("--municipality");
+  const named = flag === -1 ? undefined : argv[flag + 1];
 
   return {
-    municipalityIds,
+    // `--municipality --apply` names no municipality; taking the next token
+    // blindly would read the flag as an id and refuse for the wrong reason.
+    // One id or `--all`, and nothing between them: a list of ids would only
+    // duplicate `--all` while inviting the question of what
+    // `--municipality x --all` means.
+    municipalityId: named?.startsWith("--") === true ? undefined : named,
     all: argv.includes("--all"),
     apply: argv.includes("--apply"),
   };
 }
 
 /**
- * `node-postgres` over the direct endpoint, as the migration and seed commands
- * use.
+ * `node-postgres` over the direct endpoint, as `pnpm db:seed` does.
  *
  * `DATABASE_URL_UNPOOLED` rather than `DATABASE_URL`: on Neon the pooled URL
  * defaults to the `neon-http` driver, which is one HTTP round trip per
  * statement (CODING_STANDARDS 4.3) — the wrong shape for a command that writes
  * a row per drifted membership in a loop.
+ *
+ * Through `serverEnv()` (CODING_STANDARDS 3.1), which also validates
+ * `CLERK_SECRET_KEY` here rather than at the first Clerk call: this command
+ * needs both halves of ADR-0005's two systems, so a deployment holding only one
+ * should fail before it has read a mirror row.
+ *
+ * There is no guard on *which* database it is, deliberately, and that is the
+ * same answer `db:migrate` and `db:seed` give: a `db:*` command acts on the
+ * `.env` it is handed, and inventing an environment-name check for this one
+ * alone would be a guard an operator learns to expect and does not get from its
+ * neighbours. What stands in for it is the split — reading is `db:mirror:check`
+ * and is the default, and writing needs `--apply` typed out.
  */
 function operatorDb() {
-  const direct = process.env.DATABASE_URL_UNPOOLED;
-
-  if (!direct) {
-    throw new Error("DATABASE_URL_UNPOOLED is not set");
-  }
-
-  return createClient(direct, { driver: "node-postgres" });
+  return createClient(serverEnv().DATABASE_URL_UNPOOLED, { driver: "node-postgres" });
 }
 
 const REFUSALS = {
@@ -98,13 +96,27 @@ function report(municipality: MunicipalityMirrorReport): void {
   );
 
   for (const notice of municipality.notices) {
-    console.error(
-      notice.kind === "DEACTIVATED_IN_MICS"
-        ? `  notice: clerk still has a membership MICS deactivated (§56.2): ${notice.clerkUserId} — left inactive`
-        : notice.kind === "ROWS_UNDER_ANOTHER_ORGANIZATION"
-          ? `  notice: ${notice.count} mirror row(s) under another organization id — left alone, a remap is a migration`
-          : `  notice: clerk returned ${notice.count} membership(s) with no public user data — not reconcilable`,
-    );
+    switch (notice.kind) {
+      case "CLERK_HAS_A_CLOSED_MEMBERSHIP":
+        // Both readings, because the command cannot tell them apart and a line
+        // that named only one would send an operator to the wrong system.
+        console.error(
+          `  notice: ${notice.clerkUserId} is inactive in MICS and a member in clerk — left inactive.` +
+            " either a §56.2 deactivation whose clerk revoke never landed, or a re-invitation whose" +
+            " created webhook never arrived. re-revoke in clerk, or reactivate in MICS; not a mirror repair",
+        );
+        break;
+      case "ROWS_UNDER_ANOTHER_ORGANIZATION":
+        console.error(
+          `  notice: ${notice.count} mirror row(s) under another organization id — left alone, a remap is a migration`,
+        );
+        break;
+      case "MEMBERSHIPS_WITHOUT_USER_DATA":
+        console.error(
+          `  notice: clerk returned ${notice.count} membership(s) with no public user data — no user id to key a row on`,
+        );
+        break;
+    }
   }
 
   if (municipality.steps.length === 0) {
@@ -144,31 +156,47 @@ function describe(step: MunicipalityMirrorReport["steps"][number]): string {
  * has left anyway — and, more to the point, would put an early exit in the
  * middle of the reporting where the next reader would not look for one.
  *
- * `2` refuses, `1` reports drift a check did not write, `0` is converged or
- * reconciled — the same three the role-matrix command uses, so a CI job or a
+ * `2` refuses, `1` means a human still has something to do, `0` means nothing
+ * is outstanding — the same three the role-matrix command uses, so a CI job or a
  * runbook reads them the same way.
+ *
+ * A notice is `1` even after a successful `--apply`, and that is the point of
+ * having notices at all: they are the states the mirror cannot repair its way
+ * out of, so a run whose only finding was one and which exited `0` would hide
+ * it from every unattended caller — which is the whole class of reader this
+ * command exists for.
  */
 async function main(): Promise<number> {
-  const { municipalityIds, all, apply } = parseArgv(process.argv.slice(2));
+  const { municipalityId, all, apply } = parseArgv(process.argv.slice(2));
 
-  if (municipalityIds.length === 0 && !all) {
+  if (municipalityId === undefined && !all) {
     console.error("name a municipality with --municipality <id>, or pass --all");
+    return 2;
+  }
+
+  // Refused rather than resolved in one direction: either reading would ignore
+  // something the operator typed, and this command's whole job is telling
+  // somebody what it did.
+  if (municipalityId !== undefined && all) {
+    console.error("--municipality and --all are alternatives; pass one");
     return 2;
   }
 
   const db = operatorDb();
 
   try {
-    const targets: readonly ReconciliationTarget[] = all
-      ? (await listReconcilableMunicipalities(db)).map((municipality) => ({
-          kind: "READY" as const,
-          municipality,
-        }))
-      : await Promise.all(
-          municipalityIds.map(async (id) =>
-            resolveReconciliationTarget(id, await findMunicipalityForReconciliation(db, id)),
-          ),
-        );
+    const targets: readonly ReconciliationTarget[] =
+      municipalityId === undefined
+        ? (await listReconcilableMunicipalities(db)).map((municipality) => ({
+            kind: "READY" as const,
+            municipality,
+          }))
+        : [
+            resolveReconciliationTarget(
+              municipalityId,
+              await findMunicipalityForReconciliation(db, municipalityId),
+            ),
+          ];
 
     const ready = targets.filter((target) => target.kind === "READY");
     let refused = false;
@@ -225,13 +253,21 @@ async function main(): Promise<number> {
     }
 
     const drifted = reports.filter((municipality) => municipality.steps.length > 0);
+    const noticed = reports.filter((municipality) => municipality.notices.length > 0);
 
     console.log(
-      `\n${reports.length} municipality(ies) read; ${drifted.length} with drift${apply ? ", reconciled" : ""}`,
+      `\n${reports.length} municipality(ies) read; ${drifted.length} with drift${
+        apply ? ", reconciled" : ""
+      }; ${noticed.length} with notices`,
     );
 
     if (drifted.length > 0 && !apply) {
       console.error("drift found; re-run with --apply to reconcile");
+      return 1;
+    }
+
+    if (noticed.length > 0) {
+      console.error("notices above need a human; the mirror cannot repair them");
       return 1;
     }
 

@@ -9,6 +9,10 @@ import {
 } from "@/db/schema";
 
 import { statusAfter, type MembershipEvent } from "./membership-event";
+// The planner declares the shape it compares, and `listMirroredMemberships`
+// below satisfies it. That way round on purpose: the plan is pure and must not
+// import Drizzle or the schema, so the type it needs cannot be declared here
+// and imported there without dragging both across.
 import type { MirroredMembership } from "./reconciliation-plan";
 
 /**
@@ -185,6 +189,21 @@ export async function upsertMirroredMembership(
 }
 
 /**
+ * What the reconciliation asserts about one membership (#62).
+ *
+ * `MirrorRow` without its `status`, which is the difference between the two
+ * writers below and the reason this is its own type rather than the same one:
+ * the status is theirs to decide, not their caller's, so there is no way to
+ * pass one in.
+ */
+export type ReconciledMembership = {
+  readonly clerkOrgId: string;
+  readonly clerkUserId: string;
+  readonly role: string;
+  readonly eventAt: Date;
+};
+
+/**
  * Converges one row on a membership Clerk currently has (#62).
  *
  * `ACTIVE` in the insert and `status` left alone in the update, which is the
@@ -198,23 +217,12 @@ export async function upsertMirroredMembership(
 export async function convergeMirroredMembership(
   db: SchemaDatabase,
   municipalityId: string,
-  membership: {
-    readonly clerkOrgId: string;
-    readonly clerkUserId: string;
-    readonly role: string;
-    readonly eventAt: Date;
-  },
+  membership: ReconciledMembership,
 ): Promise<boolean> {
   return upsertMirrorRow(
     db,
     municipalityId,
-    {
-      clerkOrgId: membership.clerkOrgId,
-      clerkUserId: membership.clerkUserId,
-      role: membership.role,
-      status: "ACTIVE",
-      lastEventAt: membership.eventAt,
-    },
+    { ...rowOf(membership), status: "ACTIVE" },
     { keepMirrorStatus: true },
   );
 }
@@ -231,25 +239,19 @@ export async function convergeMirroredMembership(
 export async function closeOutMirroredMembership(
   db: SchemaDatabase,
   municipalityId: string,
-  membership: {
-    readonly clerkOrgId: string;
-    readonly clerkUserId: string;
-    readonly role: string;
-    readonly eventAt: Date;
-  },
+  membership: ReconciledMembership,
 ): Promise<boolean> {
   return upsertMirrorRow(
     db,
     municipalityId,
-    {
-      clerkOrgId: membership.clerkOrgId,
-      clerkUserId: membership.clerkUserId,
-      role: membership.role,
-      status: "INACTIVE",
-      lastEventAt: membership.eventAt,
-    },
+    { ...rowOf(membership), status: "INACTIVE" },
     { keepMirrorStatus: false },
   );
+}
+
+/** The one place `eventAt` becomes `last_event_at`. */
+function rowOf({ eventAt, ...membership }: ReconciledMembership): Omit<MirrorRow, "status"> {
+  return { ...membership, lastEventAt: eventAt };
 }
 
 /**

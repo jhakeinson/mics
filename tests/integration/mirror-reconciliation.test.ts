@@ -316,7 +316,7 @@ describe("what the reconciliation must not write", () => {
     );
 
     expect(report.notices).toEqual([
-      { kind: "DEACTIVATED_IN_MICS", clerkUserId: "user_off" },
+      { kind: "CLERK_HAS_A_CLOSED_MEMBERSHIP", clerkUserId: "user_off" },
     ]);
     expect(await mirroredRow(EXAMPLE_CITY_ORG, "user_off")).toMatchObject({
       // The role is Clerk's and converges; the status is MICS's and does not.
