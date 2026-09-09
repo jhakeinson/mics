@@ -43,12 +43,17 @@ export const FEATURE_FLAG_DOMAIN = "mics";
  * The registry's own default for a declared key, which is `false` for all of
  * them (CODING_STANDARDS 5.2). The lookup is guarded even though the parameter
  * is typed, because the type is only as good as the call site: a key read from
- * a stale row or an older client reaches here as a string, and it falls back
- * to `FEATURE_FLAG_FAILSAFE_DEFAULT` — the deployment's answer to "a flag we
- * cannot resolve at all" — rather than to `undefined`.
+ * a stale row or an older client reaches here as a string.
+ *
+ * An undeclared key falls back to `false` outright and not to
+ * `FEATURE_FLAG_FAILSAFE_DEFAULT`, which a deployment may set either way. §35's
+ * "a typo cannot activate a capability" has to be a property of the platform
+ * rather than of one deployment's configuration — and there is nothing an
+ * operator could know about a key nobody declared that would make `true` the
+ * right answer for it.
  */
 function safeDefault(key: FeatureFlagKey): boolean {
-  return FEATURE_FLAGS[key]?.defaultEnabled ?? serverEnv().FEATURE_FLAG_FAILSAFE_DEFAULT;
+  return FEATURE_FLAGS[key]?.defaultEnabled ?? false;
 }
 
 let client: Client | undefined;
@@ -112,8 +117,10 @@ export type FeatureFlagEvaluation = {
  * key, for a provider that threw, and for a store that is unreachable — §35's
  * failsafe, and the reason a typo cannot activate a capability.
  *
- * Two evaluations mean two reads of the tenant's rows until #50 lands the
- * request-level memo; the scope this opens is where it will sit.
+ * The boolean and the config are two evaluations of one flag, and the scope
+ * they share reads the tenant's rows once, so they cannot report the on-ness
+ * of one write beside the parameters of another. Making that read outlive the
+ * call — the cache §34 asks for, with a TTL and counters — is #50.
  */
 export async function evaluateFeatureFlag(
   context: TenantRequestContext,
@@ -123,7 +130,7 @@ export async function evaluateFeatureFlag(
   const evaluationContext = flagEvaluationContext(context, environment);
   const flags = registerFeatureFlagProvider();
 
-  return withFeatureFlagEvaluationScope({ context, environment }, async () => {
+  return withFeatureFlagEvaluationScope(context, environment, async () => {
     const enabled = await flags.getBooleanValue(key, safeDefault(key), evaluationContext);
     // `null` is the default, and it is what an applicable row with no `config`
     // resolves to: absent configuration, for the feature's own defaults to
@@ -135,24 +142,29 @@ export async function evaluateFeatureFlag(
 }
 
 /**
- * Every declared flag, for the surfaces that need the whole picture — the
- * evaluated payload a page hands the browser (§32), and the read endpoint this
- * ticket demonstrates on two hostnames.
+ * Every declared flag, for the surfaces that need the whole picture — the read
+ * endpoint this ticket demonstrates on two hostnames, and the evaluated values
+ * a page hands the browser (§32).
  *
- * Sequential rather than concurrent: each evaluation costs a read until #50's
- * cache lands, and firing five at once would multiply the load it exists to
- * remove rather than hide it.
+ * One scope around the whole set, so the five keys are answered from one read
+ * of the tenant's rows rather than from five. Sequential inside it for the
+ * same reason: the first evaluation is the one that reads, and firing them
+ * concurrently would have all five miss the memo at once.
  */
 export async function evaluateFeatureFlags(
   context: TenantRequestContext,
 ): Promise<FeatureFlagEvaluation[]> {
-  const evaluations: FeatureFlagEvaluation[] = [];
+  const environment = serverEnv().FEATURE_FLAG_ENVIRONMENT;
 
-  for (const key of FEATURE_FLAG_KEYS) {
-    evaluations.push(await evaluateFeatureFlag(context, key));
-  }
+  return withFeatureFlagEvaluationScope(context, environment, async () => {
+    const evaluations: FeatureFlagEvaluation[] = [];
 
-  return evaluations;
+    for (const key of FEATURE_FLAG_KEYS) {
+      evaluations.push(await evaluateFeatureFlag(context, key));
+    }
+
+    return evaluations;
+  });
 }
 
 /**

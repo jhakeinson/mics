@@ -37,16 +37,15 @@ vi.mock("@/lib/env", () => ({
 }));
 
 const providerModule = await import("@/modules/feature-flags/provider");
-const {
-  evaluateFeatureFlag,
-  evaluateFeatureFlags,
-  registerFeatureFlagProvider,
-  resetFeatureFlagProvider,
-} = await import("@/modules/feature-flags");
+const { evaluateFeatureFlag, evaluateFeatureFlags, registerFeatureFlagProvider } =
+  await import("@/modules/feature-flags");
 const { withFeatureFlagEvaluationScope } = await import(
   "@/modules/feature-flags/evaluation-scope"
 );
-const { FEATURE_FLAG_DOMAIN } = await import("@/modules/feature-flags/client");
+// The reset is a test seam and is deliberately not on the module's barrel.
+const { FEATURE_FLAG_DOMAIN, resetFeatureFlagProvider } = await import(
+  "@/modules/feature-flags/accessor"
+);
 
 type FeatureFlagRecord = import("@/modules/feature-flags/repository").FeatureFlagRecord;
 type FeatureFlagSource = import("@/modules/feature-flags/provider").FeatureFlagSource;
@@ -216,17 +215,42 @@ describe("§35's failsafe", () => {
     );
     const context = contextFor();
 
-    const value = await withFeatureFlagEvaluationScope(
-      { context, environment: "test" },
-      () =>
-        flags.getBooleanValue("household_registry", false, {
-          // The retargeting attempt, made where a client cannot reach: even
-          // here it selects no rows. The tenant comes from the resolved
-          // context, and a context that disagrees with it is refused to the
-          // safe default (§14, CODING_STANDARDS 1.1).
-          ...flagEvaluationContext(context, "test"),
-          municipalityId: EXAMPLE_CITY,
+    const value = await withFeatureFlagEvaluationScope(context, "test", () =>
+      flags.getBooleanValue("household_registry", false, {
+        // The retargeting attempt, made where a client cannot reach: even
+        // here it selects no rows. The tenant comes from the resolved
+        // context, and a context that disagrees with it is refused to the
+        // safe default (§14, CODING_STANDARDS 1.1).
+        ...flagEvaluationContext(context, "test"),
+        municipalityId: EXAMPLE_CITY,
+      }),
+    );
+
+    expect(value).toBe(false);
+  });
+
+  it("refuses an evaluation context asserting a role other than the actor's", async () => {
+    const flags = registerFeatureFlagProvider(
+      sourceOf(
+        row({
+          municipalityId: SAN_ROQUE,
+          enabled: true,
+          config: { [ROLE_TARGETING_KEY]: [MUNICIPAL_ADMIN] },
         }),
+      ),
+    );
+    // A barangay employee, whom §27's targeting leaves out of the rollout.
+    const context = contextFor({ actorRole: BARANGAY_EMPLOYEE });
+
+    const value = await withFeatureFlagEvaluationScope(context, "test", () =>
+      flags.getBooleanValue("household_registry", false, {
+        ...flagEvaluationContext(context, "test"),
+        // Claiming the role that is in the rollout. Targeting only ever
+        // narrows (ADR-0009), so this could not switch a flag on — but it
+        // could carry an actor into a rollout, which is refused the same way a
+        // claimed municipality is.
+        role: MUNICIPAL_ADMIN,
+      }),
     );
 
     expect(value).toBe(false);
@@ -238,18 +262,49 @@ describe("§35's failsafe", () => {
     );
     const context = contextFor();
 
-    const details = await withFeatureFlagEvaluationScope(
-      { context, environment: "test" },
-      () =>
-        flags.getStringDetails(
-          "household_registry",
-          "off",
-          flagEvaluationContext(context, "test"),
-        ),
+    const details = await withFeatureFlagEvaluationScope(context, "test", () =>
+      flags.getStringDetails("household_registry", "off", flagEvaluationContext(context, "test")),
     );
 
     expect(details.value).toBe("off");
     expect(details.errorCode).toBe("TYPE_MISMATCH");
+  });
+});
+
+describe("one read per evaluation (§34 is #50; this is correctness)", () => {
+  it("answers a flag's boolean and its config from one read of the rows", async () => {
+    const reads = vi.fn(sourceOf(row({ municipalityId: SAN_ROQUE, enabled: true })));
+
+    registerFeatureFlagProvider(reads);
+
+    await evaluateFeatureFlag(contextFor(), "household_registry");
+
+    // Two evaluations, one read: the pair cannot straddle a write and report
+    // one configuration's on-ness beside another's parameters.
+    expect(reads).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers every declared key from one read too", async () => {
+    const reads = vi.fn(sourceOf(row({ municipalityId: SAN_ROQUE, enabled: true })));
+
+    registerFeatureFlagProvider(reads);
+
+    await evaluateFeatureFlags(contextFor());
+
+    expect(reads).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not share a read between two requests", async () => {
+    const reads = vi.fn(sourceOf(row({ municipalityId: SAN_ROQUE, enabled: true })));
+
+    registerFeatureFlagProvider(reads);
+
+    // Two contexts, even for the same tenant, are two requests. The scope is
+    // identity-keyed for exactly this reason.
+    await evaluateFeatureFlag(contextFor(), "household_registry");
+    await evaluateFeatureFlag(contextFor(), "household_registry");
+
+    expect(reads).toHaveBeenCalledTimes(2);
   });
 });
 

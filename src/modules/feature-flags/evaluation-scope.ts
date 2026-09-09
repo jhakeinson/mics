@@ -3,6 +3,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { FeatureFlagEnvironment } from "@/lib/feature-flags/environment";
 import type { TenantRequestContext } from "@/lib/auth/tenant-request-context";
 
+import type { FeatureFlagRecord } from "./repository";
+
 /**
  * The resolved context one evaluation runs under, bound to the async call
  * rather than to the provider.
@@ -31,18 +33,64 @@ import type { TenantRequestContext } from "@/lib/auth/tenant-request-context";
 export type FeatureFlagEvaluationScope = {
   readonly context: TenantRequestContext;
   readonly environment: FeatureFlagEnvironment;
+  /**
+   * The rows this scope has already read, if it has.
+   *
+   * Not the cache §34 asks for — that is #50, and it spans requests and has a
+   * TTL. This is narrower and is about correctness rather than load: one
+   * accessor call asks the provider twice, once for `enabled` and once for
+   * §28's `config`, and two reads could straddle an administrator's write and
+   * report a capability's on-ness with the other configuration's parameters.
+   * Memoized per scope, the pair cannot tear.
+   */
+  readonly read: { rows?: Promise<readonly FeatureFlagRecord[]> };
 };
 
 const storage = new AsyncLocalStorage<FeatureFlagEvaluationScope>();
 
+/**
+ * Runs `evaluate` with this tenant's context bound to it.
+ *
+ * A scope already open for the same context and environment is reused rather
+ * than nested, so evaluating every declared key for one request reads the
+ * tenant's rows once instead of once per key. Identity, not equality: two
+ * contexts that happen to name the same tenant are still two requests, and
+ * sharing a read between them would be sharing more than the rows.
+ */
 export function withFeatureFlagEvaluationScope<T>(
-  scope: FeatureFlagEvaluationScope,
-  run: () => Promise<T>,
+  context: TenantRequestContext,
+  environment: FeatureFlagEnvironment,
+  evaluate: () => Promise<T>,
 ): Promise<T> {
-  return storage.run(scope, run);
+  const open = storage.getStore();
+
+  if (open?.context === context && open.environment === environment) {
+    return evaluate();
+  }
+
+  return storage.run({ context, environment, read: {} }, evaluate);
 }
 
 /** The scope this evaluation is inside, or `null` if it is inside none. */
 export function currentFeatureFlagEvaluationScope(): FeatureFlagEvaluationScope | null {
   return storage.getStore() ?? null;
+}
+
+/**
+ * The tenant's applicable rows, read at most once per scope.
+ *
+ * A rejected read is memoized with the rest: a store that is down for the
+ * boolean is down for the config, and reporting the failure twice would only
+ * double the log line #50 adds.
+ */
+export function scopedFeatureFlagRows(
+  scope: FeatureFlagEvaluationScope,
+  read: (
+    context: TenantRequestContext,
+    environment: FeatureFlagEnvironment,
+  ) => Promise<readonly FeatureFlagRecord[]>,
+): Promise<readonly FeatureFlagRecord[]> {
+  scope.read.rows ??= read(scope.context, scope.environment);
+
+  return scope.read.rows;
 }

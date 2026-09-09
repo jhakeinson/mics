@@ -8,14 +8,14 @@ import {
 } from "@openfeature/server-sdk";
 
 import type { FeatureFlagEnvironment } from "@/lib/feature-flags/environment";
-import {
-  municipalityIdOf,
-  roleOf,
-} from "@/lib/feature-flags/evaluation-context";
+import { municipalityIdOf, roleOf } from "@/lib/feature-flags/evaluation-context";
 import { isFeatureFlagKey } from "@/lib/feature-flags/registry";
 import type { TenantRequestContext } from "@/lib/auth/tenant-request-context";
 
-import { currentFeatureFlagEvaluationScope } from "./evaluation-scope";
+import {
+  currentFeatureFlagEvaluationScope,
+  scopedFeatureFlagRows,
+} from "./evaluation-scope";
 import type { FeatureFlagRecord } from "./repository";
 import { resolveFeatureFlag, type ResolvedFeatureFlag } from "./resolution";
 
@@ -30,8 +30,8 @@ import { resolveFeatureFlag, type ResolvedFeatureFlag } from "./resolution";
  *
  *  * a key the registry does not declare, so a typo cannot activate anything;
  *  * an evaluation outside a request scope, which has no tenant to read for;
- *  * an evaluation context naming a municipality that is not the one the
- *    request resolved to, which is the retargeting attempt this ticket is
+ *  * an evaluation context disagreeing with the resolved request about the
+ *    municipality or the role, which is the retargeting attempt this ticket is
  *    named for;
  *  * a flag type MICS does not store — §28 stores a boolean and a JSON config
  *    and nothing else.
@@ -187,12 +187,18 @@ export class MicsFeatureFlagProvider implements Provider {
    * The resolution both supported types share: prove the tenant, read its
    * applicable rows, apply §29's order.
    *
-   * The municipality is taken from the scope — the context the request
+   * Both targeting values come from the scope — the context the request
    * actually resolved to — and the evaluation context is only *checked*
-   * against it. That is the asymmetry the whole ticket rests on: a
-   * `municipalityId` that reached the evaluation context from anywhere else
-   * cannot select rows, it can only fail to match and be refused to the safe
-   * default (§14, CODING_STANDARDS 1.1).
+   * against them. That is the asymmetry the whole ticket rests on: a
+   * `municipalityId` or a `role` that reached the evaluation context from
+   * anywhere else cannot select rows or pass §27's targeting; it can only fail
+   * to match and be refused to the safe default (§14, CODING_STANDARDS 1.1).
+   *
+   * The role is checked as strictly as the tenant, and deliberately so. Role
+   * targeting only ever narrows (ADR-0009), so an asserted role could not
+   * activate a capability the municipality has switched off — but it could
+   * carry an actor into a rollout their own role is not in, which is the same
+   * class of mistake one layer down.
    */
   private async resolve(
     flagKey: string,
@@ -222,8 +228,16 @@ export class MicsFeatureFlagProvider implements Provider {
       };
     }
 
-    const rows = await this.source(scope.context, scope.environment);
+    if (roleOf(context) !== scope.context.actorRole) {
+      return {
+        errorCode: ErrorCode.INVALID_CONTEXT,
+        errorMessage:
+          "The evaluation context names a role other than the reconciled organization's",
+      };
+    }
 
-    return resolveFeatureFlag(flagKey, rows, roleOf(context));
+    const rows = await scopedFeatureFlagRows(scope, this.source);
+
+    return resolveFeatureFlag(flagKey, rows, scope.context);
   }
 }

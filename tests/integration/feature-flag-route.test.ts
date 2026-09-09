@@ -265,6 +265,37 @@ describe("the hostname decides the answer (§29, §31)", () => {
     signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG, BARANGAY_EMPLOYEE);
     expect((await flagsOf(await read())).household_registry!.enabled).toBe(false);
   });
+});
+
+describe("what crosses to the browser (§32)", () => {
+  it("never publishes the rollout's role list", async () => {
+    await override(sanRoqueId, true, {
+      [ROLE_TARGETING_KEY]: [MUNICIPAL_ADMIN],
+      defaultView: "table",
+    });
+
+    signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG, MUNICIPAL_ADMIN);
+
+    // The capability is on for this actor and its parameters travel; who else
+    // is in the rollout is the platform's business (§36), not theirs.
+    expect((await flagsOf(await read())).household_registry).toEqual({
+      key: "household_registry",
+      enabled: true,
+      config: { defaultView: "table" },
+    });
+  });
+
+  it("publishes no configuration for a capability that is off", async () => {
+    await override(sanRoqueId, false, { defaultView: "table" });
+
+    signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG);
+
+    expect((await flagsOf(await read())).household_registry).toEqual({
+      key: "household_registry",
+      enabled: false,
+      config: null,
+    });
+  });
 
   it("reads only the environment this deployment declares (§30)", async () => {
     await db.insert(featureFlags).values({

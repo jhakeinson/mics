@@ -1,3 +1,4 @@
+import type { TenantRequestContext } from "@/lib/auth/tenant-request-context";
 import { FEATURE_FLAGS, type FeatureFlagKey } from "@/lib/feature-flags/registry";
 import { parseRoleTargeting, roleIsTargeted } from "@/lib/feature-flags/targeting";
 
@@ -56,23 +57,25 @@ export type ResolvedFeatureFlag = {
  * function re-selects by key rather than assuming the caller filtered, so one
  * read of a tenant's whole configuration can answer every key.
  *
- * Role targeting only ever subtracts. A flag the layers above resolved to off
- * is off whoever asks, and a role that is not targeted turns a municipality's
- * `true` into `false` — never the reverse. §27's example is exactly that
- * narrowing: `household_registry` on for a municipality, but on for its
- * administrators before its barangay staff. A targeting list that could switch
- * a flag *on* would make the layer above it unreadable, and would mean a
- * capability could be activated by configuration nobody looking at the
- * municipality's row would see.
+ * Role targeting only ever subtracts, for the reasons ADR-0009 records; the
+ * last layer here is the one that can turn a `true` into a `false` and never
+ * the reverse.
+ *
+ * The tenant and the role both come from the resolved context rather than from
+ * anything the evaluation carried, which is what the provider has already
+ * proved. Taking the tenant here as well as in the query is not belt and
+ * braces: it is what makes the override selection say which municipality it
+ * means, instead of "the row that has one" — a source that ever returned two
+ * tenants' rows would otherwise resolve to whichever came first.
  */
 export function resolveFeatureFlag(
   key: FeatureFlagKey,
   rows: readonly FeatureFlagRecord[],
-  role: string | null,
+  context: TenantRequestContext,
 ): ResolvedFeatureFlag {
   const applicable = rows.filter((row) => row.key === key);
   const global = applicable.find((row) => row.municipalityId === null);
-  const override = applicable.find((row) => row.municipalityId !== null);
+  const override = applicable.find((row) => row.municipalityId === context.municipalityId);
 
   // Widened deliberately: the registry types every default `false`
   // (CODING_STANDARDS 5.2), and a row is what may make it true.
@@ -99,7 +102,7 @@ export function resolveFeatureFlag(
 
   const roles = enabled ? parseRoleTargeting(config) : null;
 
-  if (roles !== null && !roleIsTargeted(roles, role)) {
+  if (roles !== null && !roleIsTargeted(roles, context.actorRole)) {
     return { enabled: false, config, layer: "ROLE_TARGETING" };
   }
 

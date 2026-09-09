@@ -68,7 +68,7 @@ const SDK_IMPORTERS = [
   // The provider itself.
   "src/modules/feature-flags/provider.ts",
   // The registration and the accessor.
-  "src/modules/feature-flags/client.ts",
+  "src/modules/feature-flags/accessor.ts",
 ];
 
 function sourceFiles(directory: string): string[] {

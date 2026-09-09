@@ -8,9 +8,10 @@
  * targeting dimension §27 lists (role, user, environment), and the row already
  * carries a JSON document whose shape the flag owns.
  *
- * Pure, and free of the database and the OpenFeature SDK: it is read during
- * evaluation and written by §36's administration (#51), and both have to agree
- * about the shape. One definition, so they cannot.
+ * ADR-0009 records that decision and the one that goes with it — targeting
+ * only ever subtracts. Pure, and free of the database and the OpenFeature SDK:
+ * this shape is read during evaluation and written by §36's administration
+ * (#51), and both have to agree about it. One definition, so they cannot.
  */
 
 /** The reserved key. A feature's own configuration may use any other. */
@@ -29,8 +30,8 @@ export const ROLE_TARGETING_KEY = "roles";
  * by hand, so a `roles` that is not an array of strings is an expected
  * condition. It reads as "no targeting configured", which is the reading that
  * cannot silently narrow a capability away from the staff who have it today —
- * and it can never widen one, because targeting only ever subtracts
- * (see `resolveFeatureFlag`).
+ * and it can never widen one either, because targeting only subtracts
+ * (ADR-0009).
  */
 export function parseRoleTargeting(config: unknown): readonly string[] | null {
   if (typeof config !== "object" || config === null || Array.isArray(config)) {

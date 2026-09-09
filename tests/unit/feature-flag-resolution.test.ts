@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import type { RequestContext } from "@/lib/auth/request-context";
+import type { TenantRequestContext } from "@/lib/auth/tenant-request-context";
 import type { FeatureFlagEnvironment } from "@/lib/feature-flags/environment";
 import { ROLE_TARGETING_KEY, parseRoleTargeting } from "@/lib/feature-flags/targeting";
 import type { FeatureFlagRecord } from "@/modules/feature-flags/repository";
@@ -41,9 +43,29 @@ const globalRow = (enabled: boolean, config: unknown = null) =>
 const overrideRow = (enabled: boolean, config: unknown = null) =>
   row({ municipalityId: SAN_ROQUE, enabled, config });
 
+/**
+ * The resolved context an evaluation runs under. The tenant and the role both
+ * come from it and from nothing the evaluation carried, which is what the
+ * provider proves before calling this.
+ */
+function asActor(role: string | null, municipalityId = SAN_ROQUE): TenantRequestContext {
+  return {
+    municipalityId,
+    clerkUserId: "user_2admin",
+    organizationId: "org_2sanroque",
+    actorId: null,
+    actorRole: role,
+    permissions: [],
+    scope: { kind: "MUNICIPALITY" },
+    correlationId: "3f2504e0-4f89-41d3-9a0c-0305e82c3339",
+    ipAddress: null,
+    userAgent: "vitest",
+  } satisfies RequestContext as TenantRequestContext;
+}
+
 describe("the layer below every row", () => {
   it("resolves a key nobody has configured to the registry's safe default (§35)", () => {
-    expect(resolveFeatureFlag("household_registry", [], MUNICIPAL_ADMIN)).toEqual({
+    expect(resolveFeatureFlag("household_registry", [], asActor(MUNICIPAL_ADMIN))).toEqual({
       enabled: false,
       config: null,
       layer: "REGISTRY_DEFAULT",
@@ -53,7 +75,7 @@ describe("the layer below every row", () => {
   it("ignores rows for another key entirely", () => {
     const rows = [row({ key: "bulk_import", enabled: true })];
 
-    expect(resolveFeatureFlag("household_registry", rows, MUNICIPAL_ADMIN)).toMatchObject({
+    expect(resolveFeatureFlag("household_registry", rows, asActor(MUNICIPAL_ADMIN))).toMatchObject({
       enabled: false,
       layer: "REGISTRY_DEFAULT",
     });
@@ -62,7 +84,7 @@ describe("the layer below every row", () => {
 
 describe("the global default (§29)", () => {
   it("answers when the tenant has no override", () => {
-    expect(resolveFeatureFlag("household_registry", [globalRow(true)], null)).toEqual({
+    expect(resolveFeatureFlag("household_registry", [globalRow(true)], asActor(null))).toEqual({
       enabled: true,
       config: null,
       layer: "GLOBAL",
@@ -73,7 +95,7 @@ describe("the global default (§29)", () => {
     const resolved = resolveFeatureFlag(
       "bulk_import",
       [row({ key: "bulk_import", enabled: true, config: { maxImportRows: 5000 } })],
-      null,
+      asActor(null),
     );
 
     expect(resolved).toMatchObject({ enabled: true, config: { maxImportRows: 5000 } });
@@ -84,17 +106,34 @@ describe("the municipality override (§29)", () => {
   it("switches a globally-off flag on for its own tenant", () => {
     const rows = [globalRow(false), overrideRow(true)];
 
-    expect(resolveFeatureFlag("household_registry", rows, MUNICIPAL_ADMIN)).toEqual({
+    expect(resolveFeatureFlag("household_registry", rows, asActor(MUNICIPAL_ADMIN))).toEqual({
       enabled: true,
       config: null,
       layer: "MUNICIPALITY",
     });
   });
 
+  it("is the resolved tenant's row, not whichever row carries a tenant", () => {
+    const otherTenant = "0192f0e1-4c2a-7f3b-8a11-000000000002";
+    const rows = [
+      globalRow(false),
+      row({ municipalityId: otherTenant, enabled: true }),
+    ];
+
+    // The repository's predicate means this cannot happen today
+    // (CODING_STANDARDS 1.2). Selecting by the resolved tenant rather than by
+    // "has a municipality" is what stops a later source from making it
+    // silently wrong.
+    expect(resolveFeatureFlag("household_registry", rows, asActor(MUNICIPAL_ADMIN))).toMatchObject({
+      enabled: false,
+      layer: "GLOBAL",
+    });
+  });
+
   it("switches a globally-on flag off again, which is §25's emergency disable", () => {
     const rows = [globalRow(true), overrideRow(false)];
 
-    expect(resolveFeatureFlag("household_registry", rows, MUNICIPAL_ADMIN)).toMatchObject({
+    expect(resolveFeatureFlag("household_registry", rows, asActor(MUNICIPAL_ADMIN))).toMatchObject({
       enabled: false,
       layer: "MUNICIPALITY",
     });
@@ -111,7 +150,7 @@ describe("the municipality override (§29)", () => {
       }),
     ];
 
-    expect(resolveFeatureFlag("bulk_import", rows, MUNICIPAL_ADMIN)).toMatchObject({
+    expect(resolveFeatureFlag("bulk_import", rows, asActor(MUNICIPAL_ADMIN))).toMatchObject({
       config: { maxImportRows: 200 },
     });
   });
@@ -123,7 +162,7 @@ describe("the municipality override (§29)", () => {
     ];
 
     // Switched on for this tenant, still running the platform's parameters.
-    expect(resolveFeatureFlag("bulk_import", rows, MUNICIPAL_ADMIN)).toMatchObject({
+    expect(resolveFeatureFlag("bulk_import", rows, asActor(MUNICIPAL_ADMIN))).toMatchObject({
       enabled: true,
       config: { maxImportRows: 5000 },
       layer: "MUNICIPALITY",
@@ -137,14 +176,14 @@ describe("role targeting (§27, §29)", () => {
   it("narrows a municipality-on flag to the roles it names", () => {
     const rows = [globalRow(false), overrideRow(true, targeted([MUNICIPAL_ADMIN]))];
 
-    expect(resolveFeatureFlag("household_registry", rows, MUNICIPAL_ADMIN)).toMatchObject({
+    expect(resolveFeatureFlag("household_registry", rows, asActor(MUNICIPAL_ADMIN))).toMatchObject({
       enabled: true,
       layer: "MUNICIPALITY",
     });
 
     // §27's worked example: the module is released to administrators before
     // the barangay staff who will use it day to day.
-    expect(resolveFeatureFlag("household_registry", rows, BARANGAY_EMPLOYEE)).toEqual({
+    expect(resolveFeatureFlag("household_registry", rows, asActor(BARANGAY_EMPLOYEE))).toEqual({
       enabled: false,
       config: targeted([MUNICIPAL_ADMIN]),
       layer: "ROLE_TARGETING",
@@ -154,7 +193,7 @@ describe("role targeting (§27, §29)", () => {
   it("refuses an actor with no role at all (CODING_STANDARDS 1.4)", () => {
     const rows = [overrideRow(true, targeted([MUNICIPAL_ADMIN]))];
 
-    expect(resolveFeatureFlag("household_registry", rows, null)).toMatchObject({
+    expect(resolveFeatureFlag("household_registry", rows, asActor(null))).toMatchObject({
       enabled: false,
       layer: "ROLE_TARGETING",
     });
@@ -163,7 +202,7 @@ describe("role targeting (§27, §29)", () => {
   it("targets nobody when the list is empty, which is how a rollout starts", () => {
     const rows = [overrideRow(true, targeted([]))];
 
-    expect(resolveFeatureFlag("household_registry", rows, MUNICIPAL_ADMIN)).toMatchObject({
+    expect(resolveFeatureFlag("household_registry", rows, asActor(MUNICIPAL_ADMIN))).toMatchObject({
       enabled: false,
       layer: "ROLE_TARGETING",
     });
@@ -172,7 +211,7 @@ describe("role targeting (§27, §29)", () => {
   it("never switches a flag on: targeting only ever subtracts", () => {
     const rows = [globalRow(false), overrideRow(false, targeted([MUNICIPAL_ADMIN]))];
 
-    expect(resolveFeatureFlag("household_registry", rows, MUNICIPAL_ADMIN)).toMatchObject({
+    expect(resolveFeatureFlag("household_registry", rows, asActor(MUNICIPAL_ADMIN))).toMatchObject({
       enabled: false,
       layer: "MUNICIPALITY",
     });
@@ -184,11 +223,11 @@ describe("role targeting (§27, §29)", () => {
       overrideRow(true),
     ];
 
-    expect(resolveFeatureFlag("household_registry", rows, BARANGAY_EMPLOYEE)).toMatchObject({
+    expect(resolveFeatureFlag("household_registry", rows, asActor(BARANGAY_EMPLOYEE))).toMatchObject({
       enabled: false,
       layer: "ROLE_TARGETING",
     });
-    expect(resolveFeatureFlag("household_registry", rows, MUNICIPAL_ADMIN)).toMatchObject({
+    expect(resolveFeatureFlag("household_registry", rows, asActor(MUNICIPAL_ADMIN))).toMatchObject({
       enabled: true,
     });
   });
@@ -196,7 +235,7 @@ describe("role targeting (§27, §29)", () => {
   it("leaves a flag alone when its config targets no role", () => {
     const rows = [overrideRow(true, { maxImportRows: 5000 })];
 
-    expect(resolveFeatureFlag("household_registry", rows, BARANGAY_EMPLOYEE)).toMatchObject({
+    expect(resolveFeatureFlag("household_registry", rows, asActor(BARANGAY_EMPLOYEE))).toMatchObject({
       enabled: true,
       layer: "MUNICIPALITY",
     });
