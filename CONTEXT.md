@@ -52,3 +52,18 @@ to any one tenant (PRD §21.4). Verified against Clerk user metadata on every
 call, and never satisfied by an organization permission however privileged.
 _Avoid_: Global scope, admin scope (a municipal admin is an admin too),
 super scope
+
+**Role Targeting**:
+The optional third layer of §29's resolution — the list of roles a flag is on
+for inside a municipality that has it on. Stored under the reserved `roles` key
+of the flag's `config`, and it only ever narrows: it can turn a municipality's
+`true` into `false`, never the reverse (ADR-0009). Not an authorization check
+(§33).
+_Avoid_: Role permission, flag permission, role gate
+
+**Evaluation Layer**:
+Which of §29's layers answered an evaluation — the registry default, the global
+row, the municipality override, or role targeting. Reported alongside the value
+so a surprising answer names its cause, and what §36's rollout status is built
+from.
+_Avoid_: Flag source, flag origin, precedence level

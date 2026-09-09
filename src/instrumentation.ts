@@ -17,6 +17,30 @@ function logLevel(): LogLevel {
 }
 
 /**
+ * What the server does once, before it serves anything (PRD §31).
+ *
+ * The OpenFeature provider is registered here rather than lazily on the first
+ * evaluation so that "registered once for the runtime" is a property of the
+ * runtime rather than a race between the first two requests. The accessor
+ * registers it too, idempotently, for the runtimes and scripts this hook does
+ * not run in.
+ *
+ * Node only, and imported dynamically inside the guard: the provider reaches
+ * the database, and the edge runtime has neither `pg` nor the server
+ * environment the module reads — importing it at the top of this file would
+ * pull both into the edge bundle for the sake of a branch that never executes.
+ */
+export async function register(): Promise<void> {
+  if (process.env.NEXT_RUNTIME !== "nodejs") {
+    return;
+  }
+
+  const { registerFeatureFlagProvider } = await import("@/modules/feature-flags");
+
+  registerFeatureFlagProvider();
+}
+
+/**
  * Where a failure during rendering becomes a log line (PRD §86). The browser
  * gets §85's sentence from `src/app/error.tsx`; the stack stays here.
  *
