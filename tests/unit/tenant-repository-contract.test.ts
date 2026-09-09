@@ -114,6 +114,8 @@ const QUERY_BUILDERS: Record<string, string> = {
     "a repository, which applies it: the tenant's one branding row, reached by hostname and never by an id a caller sent (#39)",
   "src/modules/municipalities/repository.ts":
     "the tenant register itself: `municipalities` has no `municipality_id` to filter by, and its platform scope is enforced by the `PlatformContext` every function takes (#29)",
+  "src/modules/feature-flags/repository.ts":
+    "a repository, which applies it: a tenant's applicable flags are its own overrides plus the platform-wide defaults it inherits, which `tenantOwnedOrGlobal` is for (#48, §29)",
 };
 
 const QUERY_BUILDING_IMPORTS = ["drizzle-orm", "@/db/schema", "@/db/tenant-scope"];
