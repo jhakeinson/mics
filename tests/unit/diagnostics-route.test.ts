@@ -25,6 +25,34 @@ vi.mock("@/lib/env", () => ({
   serverEnv: () => ({ LOG_LEVEL: "debug" }),
 }));
 
+/**
+ * Session resolution is the one seam a route test mocks (#26): the route runs
+ * behind a resolved context, and what happens when resolution *refuses* is
+ * `tests/unit/api-route-context.test.ts` and the integration suite. Replaced
+ * wholesale rather than spread, because the real module reaches Clerk and the
+ * database client and this project has neither.
+ */
+vi.mock("@/modules/auth", () => ({
+  resolveRequestContext: () =>
+    Promise.resolve({
+      kind: "RESOLVED",
+      context: {
+        municipalityId: "0192f0e1-4c2a-7f3b-8a11-000000000001",
+        clerkUserId: "user_2abc",
+        organizationId: "org_sanroque",
+        actorId: null,
+        actorRole: "org:municipal_employee",
+        permissions: ["org:resident:read"],
+        scope: { kind: "MUNICIPALITY" },
+        // The id the context carries is the request's one id, so the payload
+        // and the log line agree without the handler reading a header again.
+        correlationId: "11111111-2222-4333-8444-555555555555",
+        ipAddress: null,
+        userAgent: null,
+      },
+    } as const),
+}));
+
 const { GET } = await import("@/app/api/diagnostics/route");
 
 function get(query = ""): Promise<Response> {

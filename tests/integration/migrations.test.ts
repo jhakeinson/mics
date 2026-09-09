@@ -63,6 +63,12 @@ it("declares the tables the schema declares, and no others", async () => {
  * the committed SQL still builds the schema from nothing. A scratch database
  * can, and it is the state a new developer and a fresh Neon branch both start
  * from.
+ *
+ * Given its own timeout: it creates a database, applies every migration and
+ * drops it again, while the unit project runs in parallel on the same machine.
+ * Vitest's 5s default is a bet on how loaded the machine is, and losing it says
+ * nothing about the migrations (#26 made the suite heavier and started losing
+ * it).
  */
 it("builds the whole schema from an empty database", async () => {
   const scratchName = `${testDatabaseName()}_scratch`;
@@ -97,7 +103,7 @@ it("builds the whole schema from an empty database", async () => {
   }
 
   await onMaintenance(`drop database if exists "${scratchName}"`);
-});
+}, 30_000);
 
 afterAll(async () => {
   await closeClient(db);

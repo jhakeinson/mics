@@ -3,7 +3,6 @@ import { z } from "zod";
 import { apiSuccess } from "@/lib/api/response";
 import { apiRoute } from "@/lib/api/route";
 import { AppError } from "@/lib/errors/app-error";
-import { correlationId } from "@/lib/logging/server";
 
 /**
  * The demonstration surface for the error contract and the two fetch layers.
@@ -14,14 +13,16 @@ import { correlationId } from "@/lib/logging/server";
  *   GET /api/diagnostics?fail=not-found     → an intended contract failure
  *   GET /api/diagnostics?fail=anything-else → the validation failure
  *
- * It is not public: the middleware requires a session for everything outside
- * `/sign-in`, `/sign-up` and the webhooks (PRD §63).
+ * It is not public. The proxy no longer gates `/api`, so this route is reached
+ * unauthenticated — and `apiRoute` refuses it before the handler runs, which
+ * is what makes it the demonstration surface for session resolution too
+ * (PRD §63, CODING_STANDARDS 1.6).
  */
 const querySchema = z.object({
   fail: z.enum(["unexpected", "not-found"]).optional(),
 });
 
-export const GET = apiRoute(async (request) => {
+export const GET = apiRoute(async (context, request) => {
   const { fail } = querySchema.parse(
     Object.fromEntries(new URL(request.url).searchParams),
   );
@@ -40,10 +41,12 @@ export const GET = apiRoute(async (request) => {
   }
 
   // The id is in the payload as well as the response header, because the
-  // result union a caller receives carries the body, not the headers.
+  // result union a caller receives carries the body, not the headers. Read
+  // off the context rather than the headers a second time: the context's copy
+  // is the request's one id (§86).
   return apiSuccess({
     status: "ok",
-    correlationId: await correlationId(),
+    correlationId: context.correlationId,
     checkedAt: new Date().toISOString(),
   });
 });

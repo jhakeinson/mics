@@ -19,6 +19,15 @@ import { type HostnameConfig, resolveHostname } from "@/lib/tenant/hostname";
 export type Tenant = {
   municipalityId: string;
   name: string;
+  /**
+   * The Clerk Organization backing this tenant (§16), which session resolution
+   * reconciles the session's active organization against (§20,
+   * CODING_STANDARDS 1.7). Nullable because the column is: a municipality is
+   * created in two systems (ADR-0005), and a row that resolves without an
+   * organization has nothing to reconcile against, so the request is refused
+   * rather than served.
+   */
+  clerkOrgId: string | null;
   /** The normalized hostname it resolved from, and the key it was found by. */
   hostname: string;
 };
@@ -61,6 +70,7 @@ async function findTenantByHostname(
     .select({
       municipalityId: municipalities.id,
       name: municipalities.name,
+      clerkOrgId: municipalities.clerkOrgId,
       hostname: municipalityDomains.hostname,
     })
     .from(municipalityDomains)
