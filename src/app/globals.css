@@ -2,8 +2,6 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
-@custom-variant dark (&:is(.dark *));
-
 /*
  * The token contract (§17.2, §64.1).
  *
@@ -99,41 +97,6 @@
   --sidebar-accent-foreground: oklch(0.3 0.06 250);
   --sidebar-border: oklch(0.91 0.012 255);
   --sidebar-ring: oklch(0.48 0.135 253);
-}
-
-.dark {
-  --background: oklch(0.19 0.021 258);
-  --foreground: oklch(0.97 0.008 250);
-  --card: oklch(0.235 0.022 258);
-  --card-foreground: oklch(0.97 0.008 250);
-  --popover: oklch(0.235 0.022 258);
-  --popover-foreground: oklch(0.97 0.008 250);
-  --primary: oklch(0.68 0.135 250);
-  --primary-foreground: oklch(0.19 0.04 258);
-  --secondary: oklch(0.285 0.024 258);
-  --secondary-foreground: oklch(0.97 0.008 250);
-  --muted: oklch(0.285 0.024 258);
-  --muted-foreground: oklch(0.7 0.022 255);
-  --accent: oklch(0.33 0.045 245);
-  --accent-foreground: oklch(0.97 0.008 250);
-  --destructive: oklch(0.66 0.19 25);
-  --destructive-foreground: oklch(0.985 0.01 20);
-  --border: oklch(1 0 0 / 12%);
-  --input: oklch(1 0 0 / 16%);
-  --ring: oklch(0.68 0.135 250);
-  --chart-1: oklch(0.68 0.135 250);
-  --chart-2: oklch(0.72 0.11 213);
-  --chart-3: oklch(0.78 0.12 172);
-  --chart-4: oklch(0.8 0.13 85);
-  --chart-5: oklch(0.7 0.15 30);
-  --sidebar: oklch(0.235 0.022 258);
-  --sidebar-foreground: oklch(0.97 0.008 250);
-  --sidebar-primary: oklch(0.68 0.135 250);
-  --sidebar-primary-foreground: oklch(0.19 0.04 258);
-  --sidebar-accent: oklch(0.33 0.045 245);
-  --sidebar-accent-foreground: oklch(0.97 0.008 250);
-  --sidebar-border: oklch(1 0 0 / 12%);
-  --sidebar-ring: oklch(0.68 0.135 250);
 }
 
 @layer base {
