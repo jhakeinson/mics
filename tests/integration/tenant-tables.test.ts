@@ -47,7 +47,7 @@ beforeEach(async () => {
   // The FKs cascade from `municipalities`, but `audit_logs` restricts, so it is
   // truncated in the same statement rather than left to the cascade.
   await db.execute(
-    sql`truncate table ${municipalities}, ${auditLogs} restart identity cascade`,
+    sql`truncate table ${municipalities}, ${auditLogs} cascade`,
   );
 });
 
@@ -95,7 +95,7 @@ it("rejects a status outside PRD §19's set", async () => {
   await expect(
     db.execute(
       sql`insert into ${municipalities} (id, name, province, region, status)
-          values (${uuidV7()}, 'Nowhere', 'Nowhere', 'Nowhere', 'DECOMMISSIONED')`,
+          values (${uuidV7()}, 'Nowhere', 'Nowhere', 'Nowhere', 'SUSPENDED')`,
     ),
   ).rejects.toThrow();
 });
@@ -125,6 +125,26 @@ it("rejects a duplicate hostname across the whole table (§60)", async () => {
       municipalityId: second.id,
       hostname: "sanroque.localhost",
       domainType: "CUSTOM_DOMAIN",
+    }),
+  ).rejects.toThrow();
+});
+
+it("keeps one primary hostname per tenant (§12)", async () => {
+  const municipality = await insertMunicipality();
+
+  await db.insert(municipalityDomains).values({
+    municipalityId: municipality.id,
+    hostname: "sanroque.localhost",
+    domainType: "PLATFORM_SUBDOMAIN",
+    isPrimary: true,
+  });
+
+  await expect(
+    db.insert(municipalityDomains).values({
+      municipalityId: municipality.id,
+      hostname: "mis.sanroque.gov.ph",
+      domainType: "CUSTOM_DOMAIN",
+      isPrimary: true,
     }),
   ).rejects.toThrow();
 });
@@ -222,7 +242,6 @@ it("indexes audit rows by municipality and by entity (§83)", async () => {
   const indexes = await indexesOf("audit_logs");
   const definitions = indexes.rows.map((row) => row.indexdef).join("\n");
 
-  expect(definitions).toContain("audit_logs_municipality_id_idx");
   expect(definitions).toContain("audit_logs_municipality_id_created_at_idx");
   expect(definitions).toContain("audit_logs_entity_idx");
 });

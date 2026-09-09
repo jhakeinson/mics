@@ -30,11 +30,18 @@ export const auditLogs = pgTable(
       .references(() => municipalities.id, { onDelete: "restrict" }),
     /**
      * The barangay scope of the event (§46). Nothing populates it until
-     * Phase 5 brings the `barangays` table, so there is no foreign key yet.
+     * Phase 5 brings the `barangays` table, so there is no foreign key and no
+     * index yet: §83 asks for one on `barangay_id`, and it earns its write cost
+     * when the column stops being uniformly null.
      */
     barangayId: uuid("barangay_id"),
 
-    /** Null for an event the system performed with no user behind it. */
+    /**
+     * The mirrored application user (§16.2), null for an event the system
+     * performed with no user behind it. A Clerk id is not a UUID, so a webhook
+     * that has no mirror row to point at records the Clerk id in `newValues`
+     * rather than here.
+     */
     actorId: uuid("actor_id"),
     actorRole: text("actor_role"),
 
@@ -60,10 +67,10 @@ export const auditLogs = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    // §83. The tenant predicate is on every audit query (CODING_STANDARDS 1.2),
-    // and the composite serves the audit trail's default view: this tenant's
-    // events, newest first.
-    index("audit_logs_municipality_id_idx").on(table.municipalityId),
+    // §83's `municipality_id`, as a composite with `created_at`: the tenant
+    // predicate is on every audit query (CODING_STANDARDS 1.2) and the audit
+    // trail's default view is this tenant's events newest first, so a
+    // single-column index would only be a prefix of this one.
     index("audit_logs_municipality_id_created_at_idx").on(
       table.municipalityId,
       table.createdAt,

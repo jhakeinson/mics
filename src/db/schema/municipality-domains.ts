@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   boolean,
   index,
@@ -5,6 +6,7 @@ import {
   pgTable,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 
@@ -49,6 +51,12 @@ export const municipalityDomains = pgTable(
   (table) => [
     // §83: the tenant's own domains are listed and revoked together.
     index("municipality_domains_municipality_id_idx").on(table.municipalityId),
+    // One primary hostname per tenant, for the same reason `hostname` is
+    // unique: two would make "the tenant's canonical URL" ambiguous. Partial,
+    // because the non-primary domains are unconstrained.
+    uniqueIndex("municipality_domains_one_primary_idx")
+      .on(table.municipalityId)
+      .where(sql`${table.isPrimary}`),
   ],
 );
 

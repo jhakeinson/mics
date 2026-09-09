@@ -28,7 +28,7 @@ function tenantSnapshot() {
 
 beforeEach(async () => {
   await db.execute(
-    sql`truncate table ${systemSettings}, ${municipalities} restart identity cascade`,
+    sql`truncate table ${systemSettings}, ${municipalities} cascade`,
   );
 });
 
@@ -154,6 +154,30 @@ it("does not overwrite an administrator's rename of a demo municipality", async 
   });
 
   expect(renamed?.name).toBe("Municipality of San Roque (renamed)");
+});
+
+it("adds no second hostname after an administrator renames one", async () => {
+  await seed(db);
+  await db
+    .update(municipalityDomains)
+    .set({ hostname: "sanroque.gov.ph", domainType: "CUSTOM_DOMAIN" })
+    .where(eq(municipalityDomains.hostname, DEMO_MUNICIPALITIES[0]!.domain.hostname));
+
+  const result = await seed(db);
+
+  expect(result.municipalityDomains).toEqual({
+    inserted: 0,
+    unchanged: DEMO_MUNICIPALITIES.length,
+  });
+
+  const domains = await db.query.municipalityDomains.findMany({
+    orderBy: asc(municipalityDomains.hostname),
+  });
+
+  expect(domains.map((domain) => domain.hostname)).toEqual([
+    DEMO_MUNICIPALITIES[1]!.domain.hostname,
+    "sanroque.gov.ph",
+  ]);
 });
 
 afterAll(async () => {

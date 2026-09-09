@@ -1,9 +1,9 @@
 import { sql } from "drizzle-orm";
 import { afterAll, expect, it } from "vitest";
 
-import { createClient } from "@/db/client";
+import { migrate } from "drizzle-orm/node-postgres/migrator";
 
-import { closeClient, testDb } from "../helpers/db";
+import { closeClient, testDatabaseName, testDb, testDbNamed } from "../helpers/db";
 import { MIGRATIONS_FOLDER, migrateTestDb } from "../helpers/migrate";
 
 const db = testDb();
@@ -65,24 +65,14 @@ it("declares the tables the schema declares, and no others", async () => {
  * from.
  */
 it("builds the whole schema from an empty database", async () => {
-  const { migrate } = await import("drizzle-orm/node-postgres/migrator");
-
-  const connection = new URL(process.env.TEST_DATABASE_URL!);
-  const scratchName = `${connection.pathname.slice(1)}_scratch`;
-
-  function connect(database: string) {
-    const url = new URL(connection);
-    url.pathname = `/${database}`;
-
-    return createClient(url.toString(), { driver: "node-postgres" });
-  }
+  const scratchName = `${testDatabaseName()}_scratch`;
 
   // `create database` cannot run inside a transaction and needs a connection to
-  // some other database, so it goes through `postgres`. Identifiers cannot be
+  // another database, so it goes through `postgres`. Identifiers cannot be
   // parameterized; the name is derived from this worktree's own database rather
   // than from any input.
   async function onMaintenance(statement: string) {
-    const maintenance = connect("postgres");
+    const maintenance = testDbNamed("postgres");
 
     try {
       await maintenance.execute(sql.raw(statement));
@@ -94,7 +84,7 @@ it("builds the whole schema from an empty database", async () => {
   await onMaintenance(`drop database if exists "${scratchName}"`);
   await onMaintenance(`create database "${scratchName}"`);
 
-  const scratch = connect(scratchName);
+  const scratch = testDbNamed(scratchName);
 
   try {
     await migrate(scratch, { migrationsFolder: MIGRATIONS_FOLDER });

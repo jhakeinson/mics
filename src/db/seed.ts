@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 import type { SchemaDatabase } from "./client";
 import {
@@ -123,12 +123,17 @@ export type SeedResult = {
   municipalityBranding: SeedCounts;
 };
 
-function count(inserted: boolean, counts: SeedCounts): void {
-  if (inserted) {
-    counts.inserted += 1;
-  } else {
-    counts.unchanged += 1;
-  }
+/** Whether each of one demo tenant's three rows was inserted or already there. */
+type DemoMunicipalityCounts = {
+  municipality: boolean;
+  domain: boolean;
+  branding: boolean;
+};
+
+function tally(inserted: readonly boolean[]): SeedCounts {
+  const count = inserted.filter(Boolean).length;
+
+  return { inserted: count, unchanged: inserted.length - count };
 }
 
 /**
@@ -158,63 +163,82 @@ async function seedSystemSettings(db: SchemaDatabase): Promise<SeedCounts> {
  *
  * The ids are minted by Drizzle's `$defaultFn`, so the demo rows carry UUID v7
  * primary keys like every other row.
+ *
+ * One transaction per municipality: a tenant whose domain row failed to land
+ * would resolve on no hostname at all, which is the same integrity argument as
+ * CODING_STANDARDS 4.2 and needs the `node-postgres` driver (4.3).
  */
-async function seedDemoMunicipalities(
-  db: SchemaDatabase,
-): Promise<Pick<SeedResult, "municipalities" | "municipalityDomains" | "municipalityBranding">> {
-  const result = {
-    municipalities: { inserted: 0, unchanged: 0 },
-    municipalityDomains: { inserted: 0, unchanged: 0 },
-    municipalityBranding: { inserted: 0, unchanged: 0 },
-  };
+async function seedDemoMunicipality(
+  tx: SchemaDatabase,
+  demo: DemoMunicipality,
+): Promise<DemoMunicipalityCounts> {
+  const [insertedMunicipality] = await tx
+    .insert(municipalities)
+    .values(demo.municipality)
+    .onConflictDoNothing({ target: municipalities.psgcCode })
+    .returning({ id: municipalities.id });
 
-  for (const demo of DEMO_MUNICIPALITIES) {
-    const [insertedMunicipality] = await db
-      .insert(municipalities)
-      .values(demo.municipality)
-      .onConflictDoNothing({ target: municipalities.psgcCode })
-      .returning({ id: municipalities.id });
+  const municipalityId =
+    insertedMunicipality?.id ??
+    (
+      await tx.query.municipalities.findFirst({
+        columns: { id: true },
+        where: eq(municipalities.psgcCode, demo.municipality.psgcCode),
+      })
+    )?.id;
 
-    count(insertedMunicipality !== undefined, result.municipalities);
-
-    const municipalityId =
-      insertedMunicipality?.id ??
-      (
-        await db.query.municipalities.findFirst({
-          columns: { id: true },
-          where: eq(municipalities.psgcCode, demo.municipality.psgcCode),
-        })
-      )?.id;
-
-    if (!municipalityId) {
-      throw new Error(
-        `Could not resolve the seeded municipality ${demo.municipality.psgcCode}`,
-      );
-    }
-
-    const insertedDomain = await db
-      .insert(municipalityDomains)
-      .values({ ...demo.domain, municipalityId })
-      .onConflictDoNothing({ target: municipalityDomains.hostname })
-      .returning({ id: municipalityDomains.id });
-
-    count(insertedDomain.length > 0, result.municipalityDomains);
-
-    const insertedBranding = await db
-      .insert(municipalityBranding)
-      .values({ ...demo.branding, municipalityId })
-      .onConflictDoNothing({ target: municipalityBranding.municipalityId })
-      .returning({ id: municipalityBranding.id });
-
-    count(insertedBranding.length > 0, result.municipalityBranding);
+  if (!municipalityId) {
+    throw new Error(
+      `Could not resolve the seeded municipality ${demo.municipality.psgcCode}`,
+    );
   }
 
-  return result;
+  // Recognized by "this tenant already has a primary hostname", not by the
+  // seeded hostname: an administrator who renamed the demo tenant's hostname
+  // would otherwise get a second domain row on every re-run.
+  const existingDomain = await tx.query.municipalityDomains.findFirst({
+    columns: { id: true },
+    where: and(
+      eq(municipalityDomains.municipalityId, municipalityId),
+      eq(municipalityDomains.isPrimary, true),
+    ),
+  });
+
+  const insertedDomain = existingDomain
+    ? []
+    : await tx
+        .insert(municipalityDomains)
+        .values({ ...demo.domain, municipalityId })
+        // The hostname may already belong to another tenant (§60); the seed
+        // does not take it from them.
+        .onConflictDoNothing({ target: municipalityDomains.hostname })
+        .returning({ id: municipalityDomains.id });
+
+  const insertedBranding = await tx
+    .insert(municipalityBranding)
+    .values({ ...demo.branding, municipalityId })
+    .onConflictDoNothing({ target: municipalityBranding.municipalityId })
+    .returning({ id: municipalityBranding.id });
+
+  return {
+    municipality: insertedMunicipality !== undefined,
+    domain: insertedDomain.length > 0,
+    branding: insertedBranding.length > 0,
+  };
 }
 
 export async function seed(db: SchemaDatabase): Promise<SeedResult> {
+  const systemSettings = await seedSystemSettings(db);
+  const demo: DemoMunicipalityCounts[] = [];
+
+  for (const municipality of DEMO_MUNICIPALITIES) {
+    demo.push(await db.transaction((tx) => seedDemoMunicipality(tx, municipality)));
+  }
+
   return {
-    systemSettings: await seedSystemSettings(db),
-    ...(await seedDemoMunicipalities(db)),
+    systemSettings,
+    municipalities: tally(demo.map((counts) => counts.municipality)),
+    municipalityDomains: tally(demo.map((counts) => counts.domain)),
+    municipalityBranding: tally(demo.map((counts) => counts.branding)),
   };
 }

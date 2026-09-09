@@ -8,11 +8,15 @@ import { uuidV7 } from "@/lib/utils/uuid";
  * organization is created, and only then does the row become `ACTIVE` carrying
  * its `clerk_org_id`. A `PROVISIONING` municipality resolves to no tenant, so a
  * half-finished creation is a visible, retryable row rather than an orphan.
+ *
+ * `ARCHIVED` is the end state `municipality.archive` (§21.4) moves a row to;
+ * tenant data is archived, never hard-deleted (CODING_STANDARDS 4.5). There is
+ * deliberately no fourth state: nothing in the MVP suspends a tenant, and an
+ * unreachable enum member invites code that branches on it.
  */
 export const municipalityStatus = pgEnum("municipality_status", [
   "PROVISIONING",
   "ACTIVE",
-  "SUSPENDED",
   "ARCHIVED",
 ]);
 

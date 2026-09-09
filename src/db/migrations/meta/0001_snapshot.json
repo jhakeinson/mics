@@ -1,5 +1,5 @@
 {
-  "id": "a2da0d96-9bad-482e-987d-9d5ad43dab48",
+  "id": "32f26bb0-72e1-4641-837e-32a3b7be5a5c",
   "prevId": "85cd39d0-1320-4600-9b3b-a2507ea21db9",
   "version": "7",
   "dialect": "postgresql",
@@ -101,21 +101,6 @@
         }
       },
       "indexes": {
-        "audit_logs_municipality_id_idx": {
-          "name": "audit_logs_municipality_id_idx",
-          "columns": [
-            {
-              "expression": "municipality_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "audit_logs_municipality_id_created_at_idx": {
           "name": "audit_logs_municipality_id_created_at_idx",
           "columns": [
@@ -477,6 +462,22 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "municipality_domains_one_primary_idx": {
+          "name": "municipality_domains_one_primary_idx",
+          "columns": [
+            {
+              "expression": "municipality_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"municipality_domains\".\"is_primary\"",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -575,7 +576,6 @@
       "values": [
         "PROVISIONING",
         "ACTIVE",
-        "SUSPENDED",
         "ARCHIVED"
       ]
     },
