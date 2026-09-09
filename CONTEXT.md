@@ -78,7 +78,7 @@ _Avoid_: Cache lag, propagation delay, invalidation window
 **Capability Gate**:
 The check that asks whether a capability exists for this request before
 anything acts on it — one evaluation, two answers: a route handler refuses with
-`FEATURE_DISABLED`, a surface omits itself (ADR-0012). It sits *after* the
+`FEATURE_DISABLED`, a surface omits itself (ADR-0013). It sits *after* the
 permission check in a handler and grants nothing: a capability that is on is
 still refused to an actor who may not invoke it (§33).
 _Avoid_: Feature check as authorization, flag guard, feature permission
