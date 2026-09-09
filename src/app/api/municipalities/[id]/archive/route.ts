@@ -1,11 +1,10 @@
-import { z } from "zod";
-
 import { transactionalDb } from "@/db/client";
 import { platformRoute } from "@/lib/api/platform-route";
 import { apiSuccess } from "@/lib/api/response";
 import { archiveMunicipality } from "@/modules/municipalities";
 
 import { municipalityPayload } from "../../payload";
+import { municipalityRouteId } from "../../route-id";
 
 /**
  * Withdrawing a municipality (PRD §57, `municipality.archive` in §21.4).
@@ -20,12 +19,10 @@ import { municipalityPayload } from "../../payload";
  * narrower platform role than today's would be able to hold one without the
  * other without either handler changing.
  */
-const idSchema = z.uuid();
-
 export const POST = platformRoute(
   "municipality.archive",
   async (context, _request, routeContext: RouteContext<"/api/municipalities/[id]/archive">) => {
-    const id = idSchema.parse((await routeContext.params).id);
+    const id = await municipalityRouteId(routeContext.params);
     const municipality = await archiveMunicipality(context, transactionalDb(), id);
 
     return apiSuccess(municipalityPayload(municipality));

@@ -343,6 +343,25 @@ describe("editing a municipality's details (§57)", () => {
 
     expect(response.status).toBe(404);
   });
+
+  it("refuses to edit an archived municipality, however the caller reaches the route", async () => {
+    asSuperAdmin();
+
+    const bacoor = await createBacoor();
+
+    await archive(bacoor.id);
+
+    // The table hides the button, and the handler is what enforces it (§63,
+    // CODING_STANDARDS 1.6).
+    const response = await edit(bacoor.id, { name: "Reopened by the back door" });
+
+    expect(response.status).toBe(409);
+    expect(((await response.json()) as ErrorBody).error.code).toBe("CONFLICT");
+    expect(await municipalityRow(bacoor.id)).toMatchObject({ name: BACOOR.name });
+    expect(
+      (await auditRowsFor(bacoor.id)).some((event) => event.action === "municipality.updated"),
+    ).toBe(false);
+  });
 });
 
 describe("archiving a municipality (§21.4, CODING_STANDARDS 4.5)", () => {
@@ -447,6 +466,30 @@ describe("archiving a municipality (§21.4, CODING_STANDARDS 4.5)", () => {
     });
     expect(archived!.changedFields).toEqual(["status"]);
     expect(archived!.previousValues).toEqual({ status: "ACTIVE" });
+    expect(archived!.newValues).toEqual({ status: "ARCHIVED" });
+  });
+
+  it("withdraws a municipality stuck in PROVISIONING too (ADR-0005)", async () => {
+    asSuperAdmin();
+
+    const bacoor = await createBacoor();
+
+    // Back to the state a Clerk outage leaves behind: unfinished, and until now
+    // reachable only by a retry that may keep failing.
+    await db
+      .update(municipalities)
+      .set({ status: "PROVISIONING", clerkOrgId: null })
+      .where(eq(municipalities.id, bacoor.id));
+
+    const response = await archive(bacoor.id);
+    const { data } = (await response.json()) as MunicipalityBody;
+
+    expect(response.status).toBe(200);
+    expect(data.status).toBe("ARCHIVED");
+
+    const archived = (await auditRowsFor(bacoor.id)).at(-1);
+
+    expect(archived!.previousValues).toEqual({ status: "PROVISIONING" });
     expect(archived!.newValues).toEqual({ status: "ARCHIVED" });
   });
 

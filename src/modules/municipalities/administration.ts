@@ -7,7 +7,7 @@ import { MUNICIPALITY_ENTITY_TYPE, platformAuditContext } from "./audit";
 import type { UpdateMunicipalityInput } from "./contract";
 import {
   applyMunicipalityPatch,
-  findMunicipality,
+  lockMunicipality,
   markMunicipalityArchived,
   type MunicipalityRecord,
 } from "./repository";
@@ -39,8 +39,11 @@ export const MUNICIPALITY_ARCHIVED = "municipality.archived";
  * that were sent but were already equal, so re-submitting an unchanged form
  * records no field change.
  *
- * The row is read inside the transaction the update runs in, so the before
- * values the trail claims are the ones the update was applied to.
+ * An `ARCHIVED` municipality is refused. Its details are what the trail and any
+ * later reading of its records are interpreted against, and editing them after
+ * the withdrawal would rewrite that reading — which is the same reason §47
+ * archives rather than deletes. A `PROVISIONING` one may be edited: a typo is
+ * exactly what an administrator would want to fix before retrying it.
  */
 export async function updateMunicipality(
   context: PlatformContext,
@@ -49,18 +52,13 @@ export async function updateMunicipality(
   patch: UpdateMunicipalityInput,
 ): Promise<MunicipalityRecord> {
   return db.transaction(async (tx) => {
-    const previous = await findMunicipality(context, tx, id);
-
-    if (previous === null) {
-      throw missingMunicipality(id);
-    }
+    const previous = await lockUnarchived(context, tx, id, "edited");
 
     const updated = await applyMunicipalityPatch(context, tx, id, patch);
 
     if (updated === null) {
-      // Read and gone within one transaction, which the read's row lock makes
-      // vanishingly unlikely — but reporting it as anything but "not there"
-      // would be a claim about a row we no longer have.
+      // The lock is held, so this cannot happen; reporting it as anything but
+      // "not there" would be a claim about a row we no longer have.
       throw missingMunicipality(id);
     }
 
@@ -76,14 +74,18 @@ export async function updateMunicipality(
 }
 
 /**
- * Moves an `ACTIVE` municipality to `ARCHIVED`, deleting nothing.
+ * Moves a municipality to `ARCHIVED`, deleting nothing.
  *
- * Only from `ACTIVE`: a `PROVISIONING` municipality is ADR-0005's unfinished
- * row and is retried rather than withdrawn, and archiving an archived one again
- * would append an audit row for a change that did not happen. Both are a
- * conflict, and the guard lives in the `UPDATE` itself, so two administrators
- * archiving at once produce one archive and one refusal rather than two audit
- * rows saying the same thing.
+ * A `PROVISIONING` municipality may be withdrawn as well as an `ACTIVE` one:
+ * ADR-0005's intermediate state can be reached and stayed in, and leaving the
+ * only way out of it a retry that keeps failing would make an unusable row
+ * permanent. Archiving one that is already `ARCHIVED` is refused, because
+ * appending an audit row for a change that did not happen is exactly what §46's
+ * diff is meant to rule out.
+ *
+ * The state is read under the row's write lock, so two administrators archiving
+ * at once produce one archive and one refusal rather than two audit rows saying
+ * the same thing.
  */
 export async function archiveMunicipality(
   context: PlatformContext,
@@ -91,32 +93,50 @@ export async function archiveMunicipality(
   id: string,
 ): Promise<MunicipalityRecord> {
   return db.transaction(async (tx) => {
+    const previous = await lockUnarchived(context, tx, id, "archived");
     const archived = await markMunicipalityArchived(context, tx, id);
 
     if (archived === null) {
-      const existing = await findMunicipality(context, tx, id);
-
-      if (existing === null) {
-        throw missingMunicipality(id);
-      }
-
-      throw new AppError("CONFLICT", {
-        detail: "Only an ACTIVE municipality can be archived",
-        logFields: { municipalityId: id, status: existing.status },
-      });
+      throw missingMunicipality(id);
     }
 
     await writeAuditLog(platformAuditContext(context), tx, {
       entityType: MUNICIPALITY_ENTITY_TYPE,
       entityId: archived.id,
       action: MUNICIPALITY_ARCHIVED,
-      // The guard on the `UPDATE` is what makes the before value known: the
-      // statement only matched because the row was `ACTIVE`.
-      diff: buildAuditDiff({ status: "ACTIVE" }, { status: archived.status }),
+      diff: buildAuditDiff({ status: previous.status }, { status: archived.status }),
     });
 
     return archived;
   });
+}
+
+/**
+ * Takes the row's write lock and refuses an archived one, which is the guard
+ * both operations share: an archive is the end of a municipality's editable
+ * life (§47), and the lock is what makes the before value the audit row claims
+ * the one the mutation was applied to.
+ */
+async function lockUnarchived(
+  context: PlatformContext,
+  tx: SchemaDatabase,
+  id: string,
+  attempted: string,
+): Promise<MunicipalityRecord> {
+  const municipality = await lockMunicipality(context, tx, id);
+
+  if (municipality === null) {
+    throw missingMunicipality(id);
+  }
+
+  if (municipality.status === "ARCHIVED") {
+    throw new AppError("CONFLICT", {
+      detail: `An archived municipality cannot be ${attempted}`,
+      logFields: { municipalityId: id, status: municipality.status },
+    });
+  }
+
+  return municipality;
 }
 
 function missingMunicipality(id: string): AppError {

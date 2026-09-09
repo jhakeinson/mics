@@ -16,6 +16,8 @@ import {
 } from "@/components/ui/dialog";
 import { apiFetch } from "@/lib/api/fetch";
 
+import { reportApiFailure } from "./outcome";
+
 /**
  * Withdrawing a municipality (PRD §57, `municipality.archive` in §21.4).
  *
@@ -42,9 +44,7 @@ export function ArchiveMunicipalityDialog({
       );
 
       if (!result.ok) {
-        toast.error(result.error.message, {
-          description: `Reference ${result.error.correlationId}`,
-        });
+        reportApiFailure(result.error);
 
         return;
       }

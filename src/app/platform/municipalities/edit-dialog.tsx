@@ -26,6 +26,7 @@ import {
   MunicipalityFieldInputs,
   type MunicipalityFormValues,
 } from "./municipality-fields";
+import { reportApiFailure } from "./outcome";
 
 /**
  * Correcting a municipality's details without touching the database (PRD §57).
@@ -121,9 +122,7 @@ export function EditMunicipalityDialog({
       );
 
       if (!result.ok) {
-        toast.error(result.error.message, {
-          description: `Reference ${result.error.correlationId}`,
-        });
+        reportApiFailure(result.error);
 
         return;
       }

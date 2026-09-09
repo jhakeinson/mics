@@ -1,4 +1,4 @@
-import { and, desc, eq } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 
 import type { SchemaDatabase } from "@/db/client";
 import { municipalities, type MunicipalityStatus } from "@/db/schema";
@@ -65,6 +65,31 @@ export async function listMunicipalities(
     // The tiebreak is the id, which is UUID v7 and so orders by mint time
     // (ADR-0003); two rows created in the same millisecond stay ordered.
     .orderBy(desc(municipalities.createdAt), desc(municipalities.id));
+}
+
+/**
+ * The same read, taking the row's write lock (`SELECT … FOR UPDATE`).
+ *
+ * A mutation that audits a before-and-after has to read the before value and
+ * write the after one without a second transaction slipping between them: under
+ * READ COMMITTED two concurrent edits would otherwise both see the same
+ * `previous`, and the second audit row would name values that were never
+ * current (§46). Only inside a transaction is that true, which is why every
+ * caller is one.
+ */
+export async function lockMunicipality(
+  context: PlatformContext,
+  db: SchemaDatabase,
+  id: string,
+): Promise<MunicipalityRecord | null> {
+  const [row] = await db
+    .select(RECORD_COLUMNS)
+    .from(municipalities)
+    .where(eq(municipalities.id, id))
+    .limit(1)
+    .for("update");
+
+  return row ?? null;
 }
 
 export async function findMunicipality(
@@ -237,10 +262,8 @@ export async function applyMunicipalityPatch(
  * archived tenant being served is `findTenantByHostname`, not the absence of
  * rows.
  *
- * Guarded to `ACTIVE`, in the same statement rather than in a read before it:
- * two concurrent archives would otherwise both see an active row and both
- * write an audit entry claiming to have archived it. The caller distinguishes
- * "not there" from "not active" by re-reading, which it has already done.
+ * Which states may be archived is `archiveMunicipality`'s decision, made under
+ * the lock it holds; this writes the state it is told to.
  */
 export async function markMunicipalityArchived(
   context: PlatformContext,
@@ -250,7 +273,7 @@ export async function markMunicipalityArchived(
   const [row] = await db
     .update(municipalities)
     .set({ status: "ARCHIVED" })
-    .where(and(eq(municipalities.id, id), eq(municipalities.status, "ACTIVE")))
+    .where(eq(municipalities.id, id))
     .returning(RECORD_COLUMNS);
 
   return row ?? null;

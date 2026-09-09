@@ -134,21 +134,20 @@ export function MunicipalityTable({
                   </Button>
                 ) : null}
                 {/*
-                  An archived municipality is read-only here: §21.4 has no
-                  permission that restores one, so offering an edit would
-                  promise a state the platform cannot return it to. Hiding both
-                  is the UX half — the handlers refuse independently (§63,
+                  An archived municipality is the end of the register's story:
+                  both operations refuse it, and hiding the buttons is only the
+                  UX half of that — the handlers enforce it independently (§63,
                   CODING_STANDARDS 1.6).
                 */}
                 {municipality.status === "ARCHIVED" ? null : (
-                  <EditMunicipalityDialog municipality={municipality} onEdited={onChanged} />
+                  <>
+                    <EditMunicipalityDialog municipality={municipality} onEdited={onChanged} />
+                    <ArchiveMunicipalityDialog
+                      municipality={municipality}
+                      onArchived={onChanged}
+                    />
+                  </>
                 )}
-                {municipality.status === "ACTIVE" ? (
-                  <ArchiveMunicipalityDialog
-                    municipality={municipality}
-                    onArchived={onChanged}
-                  />
-                ) : null}
               </div>
             </TableCell>
           </TableRow>
