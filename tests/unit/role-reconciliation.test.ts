@@ -175,6 +175,28 @@ describe("what the plan refuses to guess", () => {
     expect(plan.steps).toEqual([]);
   });
 
+  it("reports a held permission the instance's list does not carry, rather than skipping the revoke", () => {
+    // The only path on which a run could report success while leaving a role
+    // holding more than the matrix declares.
+    const plan = planRoleReconciliation({
+      roles: [
+        ...ORGANIZATION_ROLES.map((key) =>
+          role(key, [
+            ...permissionsForRole(key),
+            ...(key === "org:barangay_admin" ? ["org:something:unlisted"] : []),
+          ]),
+        ),
+        ...SYSTEM_ROLES,
+      ],
+      permissions: PERMISSIONS,
+    });
+
+    expect(plan.blockers).toEqual([
+      { kind: "PERMISSION_ABSENT", permission: "org:something:unlisted" },
+    ]);
+    expect(plan.steps).toEqual([]);
+  });
+
   it("reports an absent permission once, however many roles declare it", () => {
     const plan = planRoleReconciliation({
       roles: halfProvisioned(),

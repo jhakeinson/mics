@@ -34,9 +34,12 @@ type Argv = { readonly instance: string | undefined; readonly apply: boolean };
 
 function parseArgv(argv: readonly string[]): Argv {
   const instanceFlag = argv.indexOf("--instance");
+  const named = instanceFlag === -1 ? undefined : argv[instanceFlag + 1];
 
   return {
-    instance: instanceFlag === -1 ? undefined : argv[instanceFlag + 1],
+    // `--instance --apply` names no instance; taking the next token blindly
+    // would read the flag as one and refuse for the wrong reason.
+    instance: named?.startsWith("--") === true ? undefined : named,
     apply: argv.includes("--apply"),
   };
 }
@@ -87,6 +90,14 @@ function rows(payload: unknown): readonly Record<string, unknown>[] {
 
   if (!Array.isArray(data)) {
     throw new Error("Clerk returned no `data` array; the CLI may not be authenticated");
+  }
+
+  if (data.length >= PAGE_LIMIT) {
+    // A truncated page is the worst failure this script has: the plan would
+    // see fewer permissions than the instance has and emit spurious blockers,
+    // or fewer roles and revoke from a role it read as bare. Refusing to plan
+    // off a full page is cheaper than paginating for a list of thirty-six.
+    throw new Error(`Clerk returned a full page of ${PAGE_LIMIT}; this script does not paginate`);
   }
 
   return data as readonly Record<string, unknown>[];

@@ -1,21 +1,15 @@
 import { ORGANIZATION_ROLES, type OrganizationRole } from "@/lib/auth/scope";
-import type { OrganizationPermission } from "@/lib/authorization/permissions";
-import { ROLE_PERMISSION_MATRIX, permissionsForRole } from "@/lib/authorization/role-matrix";
+import { ROLE_PERMISSION_MATRIX } from "@/lib/authorization/role-matrix";
 
 /**
  * The difference between what the Clerk instance grants and what
- * `ROLE_PERMISSION_MATRIX` declares, computed as data (#56).
+ * `ROLE_PERMISSION_MATRIX` declares, computed as data (#56, ADR-0014).
  *
- * Pure, and free of Clerk: the interesting part of a reconciliation is what it
- * decided to do, and CODING_STANDARDS 8.1 wants that testable without an
- * instance to reconcile. `scripts/clerk-role-matrix.mts` is the thin half that
- * reads the instance and executes the steps; everything that could be wrong
- * about *which* steps is here.
- *
- * Idempotence is a property of the plan rather than of the executor: run
- * against an already-correct instance the plan is empty, so "changes nothing"
- * is something a test can assert rather than something an operator has to
- * observe.
+ * Pure, and free of Clerk, so everything that could be wrong about *which*
+ * calls to make is testable without an instance to reconcile
+ * (CODING_STANDARDS 8.1). `scripts/clerk-role-matrix.mts` is the thin half
+ * that reads the instance and executes the steps. Idempotence is therefore a
+ * property of the plan: against an already-correct instance it is empty.
  */
 
 /** A role as the instance has it. `permissionKeys` are Clerk's, not narrowed. */
@@ -45,17 +39,23 @@ export type ReconciliationStep = {
 };
 
 /**
- * Something the matrix asks for that the instance cannot express — a role or a
- * permission §21.2 and §21.3 declare and Clerk has never been told about.
+ * A step the instance cannot express, because the role or permission object it
+ * would address is not there. Provisioning those is §16.4's, done once per
+ * instance; this reconciles the edges between them.
  *
- * Separate from the steps, and fatal, because the alternative is a
+ * Separate from the steps and fatal, because the alternative is a
  * reconciliation that reports success having skipped the half it could not
- * reach. Provisioning the role and permission objects themselves is §16.4's,
- * done once per instance; this reconciles the edges between them.
+ * reach.
  */
 export type ReconciliationBlocker =
   | { readonly kind: "ROLE_ABSENT"; readonly role: OrganizationRole }
-  | { readonly kind: "PERMISSION_ABSENT"; readonly permission: OrganizationPermission };
+  /**
+   * `permission` is a `string` rather than an `OrganizationPermission`,
+   * because a revoke raises this too: a role can hold a key the permission
+   * list does not carry, and then the grant that would remove it cannot be
+   * addressed either.
+   */
+  | { readonly kind: "PERMISSION_ABSENT"; readonly permission: string };
 
 export type ReconciliationPlan = {
   readonly steps: readonly ReconciliationStep[];
@@ -73,12 +73,13 @@ export type ReconciliationPlan = {
  * The plan, from the instance's current state and nothing else.
  *
  * Grants precede revokes within a role, so an interrupted run never leaves a
- * role holding less than both the matrix and the instance agreed on.
+ * role holding less than both the matrix and the instance already agreed on.
  *
- * Revokes are computed against the matrix's exact list, including a system
- * permission that found its way onto one of §21.2's four roles: #56 asks that
- * each role hold *exactly* what the matrix declares, and a role's permissions
- * being a superset is the drift that a review of this file would not catch.
+ * Revokes are computed against the matrix's exact list, including a Clerk
+ * system permission that found its way onto one of §21.2's four roles: #56
+ * asks that each role hold *exactly* what the matrix declares, and a role's
+ * permissions being a superset is the drift a review of the matrix file would
+ * not catch.
  */
 export function planRoleReconciliation(instance: {
   readonly roles: readonly InstanceRole[];
@@ -98,11 +99,13 @@ export function planRoleReconciliation(instance: {
       continue;
     }
 
-    const declared = permissionsForRole(role);
-    const held = new Set(instanceRole.permissionKeys);
+    // Read two ways from one source: in order, so a run's output reads as
+    // §21.3 does, and as a set for the revoke pass's membership test.
+    const declared = ROLE_PERMISSION_MATRIX[role];
+    const declaredKeys: ReadonlySet<string> = new Set(declared);
+    const held: ReadonlySet<string> = new Set(instanceRole.permissionKeys);
 
-    // In the matrix's declared order, so a run's output reads as §21.3 does.
-    for (const permission of ROLE_PERMISSION_MATRIX[role]) {
+    for (const permission of declared) {
       if (held.has(permission)) {
         continue;
       }
@@ -118,15 +121,18 @@ export function planRoleReconciliation(instance: {
     }
 
     for (const permission of instanceRole.permissionKeys) {
-      if (declared.has(permission as OrganizationPermission)) {
+      if (declaredKeys.has(permission)) {
         continue;
       }
 
       const permissionId = permissionIds.get(permission);
 
-      // A permission the role holds is on the instance by definition; the
-      // fallback exists only because the lookup is typed as possibly absent.
       if (permissionId === undefined) {
+        // The role holds a key the permission list does not carry, so the
+        // revoke cannot be addressed. A blocker rather than a skipped step:
+        // silently dropping it is the one path on which a run reports success
+        // while leaving a role holding more than the matrix declares.
+        blockers.push({ kind: "PERMISSION_ABSENT", permission });
         continue;
       }
 
@@ -167,14 +173,10 @@ function dedupeBlockers(
 /**
  * Which Clerk instance a reconciliation may be pointed at.
  *
- * #56 reconciles the development instance and leaves production to §Phase 12,
- * and "production is provably untouched" is worth more as a refusal in the
- * code than as a note in a commit message: the `clerk` CLI defaults to
- * whichever instance the linked application resolves to, so a run with the
- * flag forgotten is exactly the accident to make impossible (AGENTS.md).
- *
- * Pure, and by name rather than by id, because the ids are the linked
- * application's and this has no business reading them.
+ * By name rather than by id: an id would pass a name check while being
+ * production's, and the ids belong to the linked application, which this has
+ * no business reading. Widening the list is Phase 12's reviewable diff
+ * (ADR-0014).
  */
 export type InstanceTarget =
   | { readonly kind: "ALLOWED"; readonly instance: string }

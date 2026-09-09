@@ -94,4 +94,17 @@ will never receive anything on is a request it waits forever for.
 are §16.4's, created once per instance and shared by every municipality; this
 reconciles the edges between them. A missing role or permission is reported as
 a blocker and stops the run, rather than being created silently or skipped —
-either would let a reconciliation report success having done half its work.
+either would let a reconciliation report success having done half its work. A
+revoke raises the same blocker, which is why `PERMISSION_ABSENT` carries a
+`string` and not an `OrganizationPermission`: a role can hold a key the
+instance's permission list does not carry, and that is the one path on which a
+run could otherwise report success while leaving a role holding more than the
+matrix declares.
+
+**A full page of results is refused rather than paginated.** The script asks
+for two hundred of each and treats a response of exactly that many as
+untrustworthy. §21.3 declares twenty-seven and §21.2 four, so paginating would
+be code for a case that would mean something had gone very wrong — but reading
+a truncated page silently is worse than stopping: the plan would see fewer
+permissions than the instance has and emit spurious blockers, or fewer roles
+and revoke from a role it had read as bare.

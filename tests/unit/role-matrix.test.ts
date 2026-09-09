@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import { ORGANIZATION_ROLES } from "@/lib/auth/scope";
-import { ORGANIZATION_PERMISSIONS } from "@/lib/authorization/permissions";
+import {
+  ORGANIZATION_PERMISSIONS,
+  hasPermission,
+  requirePermission,
+} from "@/lib/authorization/permissions";
+import { AppError } from "@/lib/errors/app-error";
 import {
   ROLE_PERMISSION_MATRIX,
   permissionsForRole,
@@ -49,7 +54,39 @@ const EXPECTED: Record<string, readonly string[]> = {
     "org:duplicate:read",
     "org:audit:read",
   ],
-  "org:municipal_admin": [...ORGANIZATION_PERMISSIONS],
+  // Written out like the other three, not `[...ORGANIZATION_PERMISSIONS]`:
+  // the module derives this role from that constant, so importing it here
+  // would assert only that the constant equals itself, and a permission
+  // dropped from §21.3 would take the assertion down with it.
+  "org:municipal_admin": [
+    "org:resident:read",
+    "org:resident:create",
+    "org:resident:update",
+    "org:resident:archive",
+    "org:resident:restore",
+    "org:barangay:read",
+    "org:barangay:create",
+    "org:barangay:update",
+    "org:user:read",
+    "org:user:invite",
+    "org:user:update",
+    "org:user:deactivate",
+    "org:audit:read",
+    "org:report:read",
+    "org:report:export",
+    "org:branding:read",
+    "org:branding:update",
+    "org:domain:read",
+    "org:domain:create",
+    "org:domain:verify",
+    "org:domain:update",
+    "org:domain:remove",
+    "org:duplicate:read",
+    "org:duplicate:review",
+    "org:duplicate:merge",
+    "org:feature_flag:read",
+    "org:feature_flag:update",
+  ],
 };
 
 /**
@@ -77,7 +114,7 @@ describe("the role-permission matrix", () => {
     );
   });
 
-  it("gives the municipal administrator all 27 of §21.3", () => {
+  it("gives the municipal administrator all 27 of §21.3, and §21.3 still has 27", () => {
     expect(permissionsForRole("org:municipal_admin").size).toBe(27);
     expect(ORGANIZATION_PERMISSIONS).toHaveLength(27);
   });
@@ -167,6 +204,57 @@ describe("a barangay role", () => {
       expect(held.has("org:user:invite")).toBe(false);
       expect(held.has("org:user:update")).toBe(false);
       expect(held.has("org:user:deactivate")).toBe(false);
+    }
+  });
+});
+
+describe("the matrix through the check that reads it", () => {
+  /**
+   * The matrix is a statement about a session's permissions, and
+   * `hasPermission` is what reads them (§21.3, CODING_STANDARDS 1.3). Asserting
+   * through it rather than only over the data is what makes the denial real:
+   * a permission absent from a role is a `requirePermission` that throws
+   * `FORBIDDEN`, not merely a missing array entry (CODING_STANDARDS 8.2).
+   */
+  function sessionOf(role: keyof typeof ROLE_PERMISSION_MATRIX) {
+    return {
+      permissions: [...permissionsForRole(role)],
+    } as unknown as Parameters<typeof hasPermission>[0];
+  }
+
+  it("lets a barangay employee create a resident and refuses them the archive", () => {
+    const session = sessionOf("org:barangay_employee");
+
+    expect(hasPermission(session, "org:resident:create")).toBe(true);
+    expect(() => requirePermission(session, "org:resident:archive")).toThrow(AppError);
+  });
+
+  it("refuses a municipal employee every resident write (§78)", () => {
+    const session = sessionOf("org:municipal_employee");
+
+    expect(hasPermission(session, "org:resident:read")).toBe(true);
+
+    for (const mutation of [
+      "org:resident:create",
+      "org:resident:update",
+      "org:resident:archive",
+      "org:resident:restore",
+    ] as const) {
+      expect(() => requirePermission(session, mutation)).toThrow(AppError);
+    }
+  });
+
+  it("refuses everyone but the municipal administrator the reserved six", () => {
+    for (const permission of MUNICIPAL_ADMIN_ONLY) {
+      expect(hasPermission(sessionOf("org:municipal_admin"), permission)).toBe(true);
+
+      for (const role of [
+        "org:municipal_employee",
+        "org:barangay_admin",
+        "org:barangay_employee",
+      ] as const) {
+        expect(() => requirePermission(sessionOf(role), permission)).toThrow(AppError);
+      }
     }
   });
 });
