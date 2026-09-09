@@ -28,6 +28,7 @@ const BARANGAY_TWO = "0192f0e1-4c2a-7f3b-8a11-000000000012";
 const reader: ScopeIdentity = {
   municipalityId: SAN_ROQUE,
   actorRole: "org:municipal_employee",
+  permissions: ["org:audit:read", "org:resident:read"],
   scope: { kind: "MUNICIPALITY" },
 };
 
@@ -42,7 +43,7 @@ describe("computeScopeKey", () => {
 
   it("is opaque: neither the municipality, the role nor the barangay is legible", () => {
     const key = computeScopeKey({
-      municipalityId: SAN_ROQUE,
+      ...reader,
       actorRole: "org:barangay_employee",
       scope: { kind: "BARANGAY", barangayId: BARANGAY_ONE },
     });
@@ -60,18 +61,26 @@ describe("computeScopeKey", () => {
     ["no role", { ...reader, actorRole: null }],
     ["a barangay scope", { ...reader, scope: { kind: "BARANGAY", barangayId: BARANGAY_ONE } }],
     ["no scope", { ...reader, scope: null }],
+    ["another set of permissions", { ...reader, permissions: ["org:resident:read"] }],
+    ["no permissions at all", { ...reader, permissions: [] }],
   ] satisfies [string, ScopeIdentity][])("differs for %s", (_case, other) => {
     expect(computeScopeKey(other)).not.toBe(computeScopeKey(reader));
   });
 
+  it("does not depend on the order Clerk lists the permissions in", () => {
+    expect(
+      computeScopeKey({ ...reader, permissions: ["org:resident:read", "org:audit:read"] }),
+    ).toBe(computeScopeKey({ ...reader, permissions: ["org:audit:read", "org:resident:read"] }));
+  });
+
   it("separates two barangays of the same municipality (§22, CODING_STANDARDS 1.2)", () => {
     const inOne = computeScopeKey({
-      municipalityId: SAN_ROQUE,
+      ...reader,
       actorRole: "org:barangay_employee",
       scope: { kind: "BARANGAY", barangayId: BARANGAY_ONE },
     });
     const inTwo = computeScopeKey({
-      municipalityId: SAN_ROQUE,
+      ...reader,
       actorRole: "org:barangay_employee",
       scope: { kind: "BARANGAY", barangayId: BARANGAY_TWO },
     });
@@ -83,8 +92,10 @@ describe("computeScopeKey", () => {
     // Without a separator the two would canonicalise to the same string, and
     // one scope would read the other's cached rows.
     expect(
-      computeScopeKey({ municipalityId: "a", actorRole: "b|c", scope: null }),
-    ).not.toBe(computeScopeKey({ municipalityId: "a|b", actorRole: "c", scope: null }));
+      computeScopeKey({ ...reader, municipalityId: "a", actorRole: "b|c", scope: null }),
+    ).not.toBe(
+      computeScopeKey({ ...reader, municipalityId: "a|b", actorRole: "c", scope: null }),
+    );
   });
 });
 

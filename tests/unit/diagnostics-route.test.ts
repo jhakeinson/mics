@@ -60,6 +60,7 @@ const { SCOPE_KEY_PARAM, computeScopeKey } = await import("@/lib/api/scope-key")
 const SCOPE_KEY = computeScopeKey({
   municipalityId: "0192f0e1-4c2a-7f3b-8a11-000000000001",
   actorRole: "org:municipal_employee",
+  permissions: ["org:resident:read"],
   scope: { kind: "MUNICIPALITY" },
 });
 
@@ -179,6 +180,7 @@ describe("GET /api/diagnostics without this request's scope key", () => {
     const borrowed = computeScopeKey({
       municipalityId: "0192f0e1-4c2a-7f3b-8a11-000000000002",
       actorRole: "org:municipal_admin",
+      permissions: ["org:resident:read"],
       scope: { kind: "MUNICIPALITY" },
     });
 

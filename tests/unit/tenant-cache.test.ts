@@ -64,17 +64,28 @@ describe("the tags a cached read carries", () => {
 });
 
 describe("revalidateTenantCache", () => {
-  it("revalidates the sections a write touched", () => {
+  it("revalidates the sections a write touched, and the tenant with them", () => {
     revalidateTenantCache(context(SAN_ROQUE), ["residents", "duplicates"]);
 
+    // The tenant-wide tag as well as the named sections: every cached read
+    // carries it, and one that declared no section would otherwise survive the
+    // save that invalidated it.
     expect(revalidated.calls.map((call) => call.tag)).toEqual([
+      `t:${SAN_ROQUE}`,
       `t:${SAN_ROQUE}:residents`,
       `t:${SAN_ROQUE}:duplicates`,
     ]);
   });
 
+  it("reaches a read that declared no section, whatever the write named", () => {
+    revalidateTenantCache(context(SAN_ROQUE), ["residents"]);
+
+    expect(revalidated.calls.map((call) => call.tag)).toContain(`t:${SAN_ROQUE}`);
+  });
+
   it("expires immediately rather than serving the list the write replaced", () => {
     revalidateTenantCache(context(SAN_ROQUE), ["residents"]);
+
 
     // Route handlers cannot call `updateTag` (ADR-0001), so read-your-own-writes
     // is bought with `expire: 0` instead of a stale-while-revalidate profile.

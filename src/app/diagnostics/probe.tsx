@@ -22,11 +22,9 @@ import { ApiErrorAlert, DiagnosticsFacts, type Diagnostics } from "./contract-vi
  * contract through `apiFetch`, so every failure path is observable before a
  * business endpoint exists to fail.
  *
- * The scope key arrives as a prop because only the server can compute one
- * (ADR-0004), and a read reaches the API without one at its peril: the handler
- * refuses it. Holding it in the browser gives the page nothing it did not
- * already have — the handler recomputes the key from the session and the
- * hostname, so this copy authorizes exactly nothing (CODING_STANDARDS 1.1).
+ * The scope key arrives as a prop because only the server can compute one, and
+ * a read without one is refused (ADR-0004). Holding it in the browser
+ * authorizes nothing: the handler recomputes it.
  */
 const PROBES = [
   { label: "Succeed", query: "" },

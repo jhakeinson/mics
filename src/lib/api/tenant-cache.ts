@@ -81,12 +81,11 @@ export function revalidateTenantCache(
   context: TenantRequestContext,
   sections: readonly TenantCacheSection[] = [],
 ): void {
-  const tags =
-    sections.length === 0
-      ? [tenantCacheTag(context.municipalityId)]
-      : sections.map((section) => tenantSectionTag(context.municipalityId, section));
-
-  for (const tag of tags) {
+  // The tenant-wide tag always, whatever the write named: every cached read
+  // carries it, and a read that declared no section would otherwise survive
+  // the save that invalidated it. This is the over-invalidation the ADR
+  // accepts — a stale list after a save is what it does not.
+  for (const tag of tenantCacheTags(context.municipalityId, sections)) {
     revalidateTag(tag, { expire: 0 });
   }
 }

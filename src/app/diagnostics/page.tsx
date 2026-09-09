@@ -45,7 +45,11 @@ export default async function DiagnosticsPage({ searchParams }: PageProps<"/diag
   }
 
   const [result, scopeKey] = await Promise.all([
-    serverApiFetch<Diagnostics>("/api/diagnostics"),
+    // Uncached, unlike a business read: the payload carries this request's
+    // correlation id and the moment it was checked, and a cached copy would
+    // show the page a previous request's id (§86). The demonstration surface
+    // is worth an uncached hop; a resident list is not.
+    serverApiFetch<Diagnostics>("/api/diagnostics", { cache: "no-store" }),
     // The browser cannot derive one, so the render hands it down (ADR-0004).
     currentScopeKey(),
   ]);

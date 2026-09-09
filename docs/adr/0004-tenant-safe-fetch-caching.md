@@ -21,12 +21,16 @@ the set of tags it belongs to is not knowable at the write site.
 
 `src/lib/api/scope-key.ts` owns the hash and the comparison, and nothing else:
 both are pure, so the rule is testable without a request, Clerk or a database
-(CODING_STANDARDS 8.1). The key covers exactly the fields of `RequestContext` a
-response varies by — `municipalityId`, `actorRole`, `scope` — and is derived
-from that type rather than restated, so adding a scope dimension to the context
-is a compile error here instead of a silent leak. The actor's own id is not one
-of the inputs: two employees with the same role and scope are entitled to the
-same rows, and keying by user would leave the cache nothing to hit.
+(CODING_STANDARDS 8.1). The key covers the fields of `RequestContext` a response
+varies by — `municipalityId`, `actorRole`, `permissions` and `scope`. The
+permissions are in there as well as the role because the check a handler makes
+is against the permission (§21.3), and the hash has to cover what the answer
+depends on rather than what it happens to correlate with. The field names are
+`Pick`ed from `RequestContext` so they cannot drift from it; nothing makes a
+*new* context field a compile error, which is why the consequence below is
+written as a rule for a human to follow. The actor's own id is not one of the
+inputs: two employees with the same role, permissions and scope are entitled to
+the same rows, and keying by user would leave the cache nothing to hit.
 
 `apiRoute` performs the check, after session resolution and before the handler
 runs (`src/lib/api/route.ts`). In the wrapper rather than in each handler, for
@@ -37,8 +41,11 @@ handler ever answers without one.
 
 `src/lib/api/tenant-cache.ts` owns the tags. Every cached read carries the
 tenant-wide tag `t:<municipalityId>` plus a tag per coarse section it draws on,
-and `revalidateTenantCache` is how a write invalidates them — named sections,
-or the tenant-wide tag when the change belongs to no section. It takes the
+and `revalidateTenantCache` is how a write invalidates them: the tenant-wide
+tag always, plus whichever sections the write names. Always the tenant-wide
+one, because a read that declared no section would otherwise survive the save
+that invalidated it — over-invalidation is the trade this ADR already accepts.
+It takes the
 resolved `TenantRequestContext` rather than an id, so the tenant whose cache is
 flushed cannot be a value a caller supplied. It revalidates with
 `{ expire: 0 }`, not a stale-while-revalidate profile: writes are route handlers
@@ -68,5 +75,7 @@ anything else.
 - Over-invalidation is accepted. A stale list after a save is not.
 - If the hash inputs ever stop covering something the response varies by, the cache leaks. Adding a scope dimension means changing the hash.
 - A request whose session resolution refused has no identity to key by, so its read is `no-store` even if the caller asked to cache it. There is no scope-blind entry to serve to the next caller.
+- A read on the platform's own hostname is `no-store` too. Every actor there resolves to the same "no tenant, no role, no scope" identity (§8.1, §20.2), so one entry would be shared between a `super_admin` and somebody who is not one — and a cache hit never reaches the handler that re-reads the §21.1 grant. There is also no tenant tag to invalidate such an entry with.
+- A read whose response varies per request rather than per scope — `/api/diagnostics`, whose payload carries the request's correlation id — asks for `no-store` at the call site.
 - A write is never cached on a caller's behalf, and passes through whatever cache option it was written with.
 - Next also keys an entry by the request's headers, so the forwarded session cookie narrows an entry further than the scope key does. That is not relied on: the cookie is a session token whose value changes, and ADR-0004's guarantee has to hold on the URL.

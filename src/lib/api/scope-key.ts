@@ -30,21 +30,39 @@ export const SCOPE_KEY_PARAM = "scopeKey";
 
 /**
  * What a response is allowed to vary by, and therefore what the key covers
- * (ADR-0004). Derived from `RequestContext` rather than restated, so adding a
- * scope dimension to the context is a compile error here rather than a silent
- * cache leak.
+ * (ADR-0004): the tenant, what the actor may do, and which rows they may do it
+ * to. `permissions` is in there as well as `actorRole` — the role carries them
+ * today (§21.2, §21.3), but the check a handler makes is against the
+ * permission, and the hash has to cover what the answer depends on rather than
+ * what it currently correlates with.
  *
- * The actor's own id is deliberately *not* one of them: two employees of the
- * same municipality holding the same role and the same scope are entitled to
- * the same rows, and keying by user would give the cache nothing to hit.
+ * Picked from `RequestContext` so the field names cannot drift from the
+ * context's. Nothing makes adding a *new* context field a compile error here,
+ * which is why ADR-0004 says in as many words that a new scope dimension means
+ * changing this hash.
+ *
+ * The actor's own id is deliberately *not* one of the inputs: two employees of
+ * the same municipality holding the same role, permissions and scope are
+ * entitled to the same rows, and keying by user would give the cache nothing
+ * to hit.
  */
 export type ScopeIdentity = Pick<
   RequestContext,
-  "municipalityId" | "actorRole" | "scope"
+  "municipalityId" | "actorRole" | "permissions" | "scope"
 >;
 
-/** The methods whose responses reach the fetch cache, and so require a key. */
-const READ_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD"]);
+/**
+ * Whether a method's response reaches the fetch cache, and so requires a key.
+ *
+ * One definition, exported, because `serverApiFetch` decides what to cache and
+ * `apiRoute` decides what to require: were the two to drift, a cached read
+ * would be one nobody demanded a key of.
+ */
+export function isCacheableRead(method: string | undefined): boolean {
+  const verb = (method ?? "GET").toUpperCase();
+
+  return verb === "GET" || verb === "HEAD";
+}
 
 /** The empty field, spelled so it cannot collide with an id or a role. */
 const ABSENT = "-";
@@ -74,15 +92,26 @@ export function computeScopeKey(identity: ScopeIdentity): string {
   const canonical = JSON.stringify([
     identity.municipalityId ?? ABSENT,
     identity.actorRole ?? ABSENT,
+    // Sorted, and a copy: Clerk's order is not ours to depend on, and two
+    // actors holding the same grants must land on the same entry.
+    [...identity.permissions].sort(),
     scopeField(identity.scope),
   ]);
 
   return createHash("sha256").update(canonical).digest("hex").slice(0, 32);
 }
 
-/** Untrusted input, so a sentinel rather than a throw (CODING_STANDARDS 2.1). */
+/**
+ * Untrusted input, so a sentinel rather than a throw (CODING_STANDARDS 2.1),
+ * and a URL that will not parse reads as no key at all — which refuses the
+ * read rather than answering it.
+ */
 export function readScopeKey(url: string | URL): string | null {
-  return new URL(url).searchParams.get(SCOPE_KEY_PARAM);
+  try {
+    return new URL(url).searchParams.get(SCOPE_KEY_PARAM);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -129,7 +158,7 @@ export function verifyScopeKey(
   request: { readonly method: string; readonly url: string },
 ): ScopeKeyVerdict {
   const supplied = readScopeKey(request.url);
-  const required = READ_METHODS.has(request.method.toUpperCase());
+  const required = isCacheableRead(request.method);
 
   if (supplied === null) {
     return required ? { kind: "ABSENT" } : { kind: "NOT_REQUIRED" };

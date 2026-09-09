@@ -13,7 +13,7 @@ import type { RequestContext } from "@/lib/auth/request-context";
 import { resolveRequestContext } from "@/modules/auth";
 
 import { apiFailure, readApiResponse, toApiResult, type ApiResult } from "./result";
-import { computeScopeKey, withScopeKey } from "./scope-key";
+import { computeScopeKey, isCacheableRead, withScopeKey } from "./scope-key";
 import { tenantCacheTags, type TenantCacheSection } from "./tenant-cache";
 
 /**
@@ -132,13 +132,6 @@ export type ServerFetchInit = RequestInit & {
   readonly tags?: readonly TenantCacheSection[];
 };
 
-/** Anything whose response the fetch cache may store. */
-function isRead(method: string | undefined): boolean {
-  const verb = (method ?? "GET").toUpperCase();
-
-  return verb === "GET" || verb === "HEAD";
-}
-
 /**
  * The scope key for the request being served, or null when it resolved to no
  * actor at all.
@@ -158,31 +151,37 @@ export async function currentScopeKey(): Promise<string | null> {
 /**
  * How a read is cached, which is the whole of ADR-0004 in one decision.
  *
- * A read with a scope key is cacheable: the key is on the URL, so two scopes
- * cannot collide in the cache, and the tenant's tags let a write invalidate
- * it. A read without one is not, ever — there is no actor to key it by, so an
- * entry would be scope-blind, and this overrides a caller that asked for
- * `force-cache`. A write is left exactly as the caller wrote it: nothing here
- * caches a mutation on its behalf.
+ * A tenant's read is cacheable: the scope key is on the URL, so two scopes
+ * cannot collide, and the tenant's tags let a write invalidate the entry.
+ *
+ * Nothing else is. A request whose resolution refused has no actor to key an
+ * entry by, and a read on the platform's own hostname has no tenant to key or
+ * tag one by — every platform actor resolves to the same "no tenant, no role,
+ * no scope" identity (§8.1, §20.2), so an entry there would be shared between
+ * a `super_admin` and somebody who is not one, and a cache hit does not reach
+ * the handler that re-reads the §21.1 grant (CODING_STANDARDS 1.6). Both cases
+ * override a caller that asked for `force-cache`: there is no safe entry to
+ * write, so none is written.
+ *
+ * A write is left exactly as the caller wrote it. Nothing here caches a
+ * mutation on its behalf.
  */
 function cacheOptions(
   init: RequestInit,
   tags: readonly TenantCacheSection[],
   context: RequestContext | null,
 ): RequestInit {
-  if (!isRead(init.method)) {
+  if (!isCacheableRead(init.method)) {
     return {};
   }
 
-  if (context === null) {
+  if (context === null || context.municipalityId === null) {
     return { cache: "no-store" };
   }
 
   return {
     cache: init.cache ?? "force-cache",
-    ...(context.municipalityId === null
-      ? {}
-      : { next: { tags: tenantCacheTags(context.municipalityId, tags) } }),
+    next: { tags: tenantCacheTags(context.municipalityId, tags) },
   };
 }
 

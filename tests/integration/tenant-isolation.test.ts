@@ -678,6 +678,7 @@ describe("ADR-0004's scope key, at the route seam", () => {
     const borrowed = computeScopeKey({
       municipalityId: exampleCityId,
       actorRole: "org:municipal_employee",
+      permissions: AUDIT_READER,
       scope: { kind: "MUNICIPALITY" },
     });
 
@@ -696,6 +697,7 @@ describe("ADR-0004's scope key, at the route seam", () => {
         computeScopeKey({
           municipalityId: exampleCityId,
           actorRole: "org:municipal_employee",
+          permissions: AUDIT_READER,
           scope: { kind: "MUNICIPALITY" },
         }),
       ),
@@ -722,11 +724,13 @@ describe("ADR-0004's scope key, at the route seam", () => {
     const municipal = computeScopeKey({
       municipalityId: sanRoqueId,
       actorRole: "org:municipal_employee",
+      permissions: AUDIT_READER,
       scope: { kind: "MUNICIPALITY" },
     });
     const barangay = computeScopeKey({
       municipalityId: sanRoqueId,
       actorRole: "org:barangay_employee",
+      permissions: AUDIT_READER,
       scope: null,
     });
 

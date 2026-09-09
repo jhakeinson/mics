@@ -61,6 +61,7 @@ const BARANGAY = "0192f0e1-4c2a-7f3b-8a11-000000000011";
 type Identity = {
   municipalityId?: string | null;
   actorRole?: string | null;
+  permissions?: readonly string[];
   scope?: { kind: "MUNICIPALITY" } | { kind: "BARANGAY"; barangayId: string } | null;
 };
 
@@ -68,6 +69,7 @@ type Identity = {
 function signIn(identity: Identity = {}): {
   municipalityId: string | null;
   actorRole: string | null;
+  permissions: readonly string[];
   scope: Identity["scope"];
 } {
   const context = {
@@ -76,7 +78,7 @@ function signIn(identity: Identity = {}): {
     organizationId: "org_sanroque",
     actorId: null,
     actorRole: "org:municipal_employee",
-    permissions: ["org:audit:read"],
+    permissions: ["org:audit:read"] as readonly string[],
     scope: { kind: "MUNICIPALITY" } as Identity["scope"],
     correlationId: CORRELATION_ID,
     ipAddress: null,
@@ -429,6 +431,7 @@ describe("the scope key serverApiFetch appends", () => {
       computeScopeKey({
         municipalityId: context.municipalityId,
         actorRole: context.actorRole,
+        permissions: context.permissions,
         scope: context.scope ?? null,
       }),
     );
@@ -451,6 +454,7 @@ describe("the scope key serverApiFetch appends", () => {
     const ours = computeScopeKey({
       municipalityId: MUNICIPALITY,
       actorRole: "org:municipal_employee",
+      permissions: ["org:audit:read"],
       scope: { kind: "MUNICIPALITY" },
     });
 
@@ -474,6 +478,7 @@ describe("the scope key serverApiFetch appends", () => {
       computeScopeKey({
         municipalityId: context.municipalityId,
         actorRole: context.actorRole,
+        permissions: context.permissions,
         scope: context.scope ?? null,
       }),
     );
@@ -508,14 +513,17 @@ describe("how a read is cached", () => {
     expect(fetchInit().cache).toBe("no-store");
   });
 
-  it("carries no tenant tag on the platform's own hostname, which has none", async () => {
-    signIn({ municipalityId: null, actorRole: null, scope: null });
+  it("is not cached at all on the platform's own hostname", async () => {
+    // Every actor there resolves to the same tenant-less identity, so one
+    // entry would be shared between a super_admin and somebody who is not one
+    // — and a cache hit never reaches the handler that re-reads the §21.1
+    // grant (§20.2, CODING_STANDARDS 1.6).
+    signIn({ municipalityId: null, actorRole: null, permissions: [], scope: null });
 
-    await serverApiFetch("/api/diagnostics");
+    await serverApiFetch("/api/diagnostics", { cache: "force-cache" });
 
+    expect(fetchInit().cache).toBe("no-store");
     expect(fetchInit().next).toBeUndefined();
-    // Still keyed by the scope: a platform read is not a tenant read's twin.
-    expect(fetchedUrl().searchParams.has(SCOPE_KEY_PARAM)).toBe(true);
   });
 
   it("never caches a write on the caller's behalf", async () => {
@@ -595,6 +603,24 @@ describe("a write's revalidation", () => {
     });
 
     expect(after).toEqual({ ok: true, data: { rows: 2 } });
+  });
+
+  it("reaches a read that declared no section, though the write named one", async () => {
+    let rows = 1;
+    modelFetchCache(() => ({ rows }));
+
+    signIn();
+    await serverApiFetch<{ rows: number }>("/api/audit-logs");
+
+    rows = 2;
+    revalidateTenantCache(tenantContext(MUNICIPALITY), ["residents"]);
+
+    // The read carries only `t:<id>`, and a sectioned write flushes that too:
+    // no cached read of the tenant survives a save (ADR-0004).
+    expect(await serverApiFetch<{ rows: number }>("/api/audit-logs")).toEqual({
+      ok: true,
+      data: { rows: 2 },
+    });
   });
 
   it("reaches a read that declared no section through the tenant-wide flush", async () => {

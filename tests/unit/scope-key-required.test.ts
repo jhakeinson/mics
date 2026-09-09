@@ -111,9 +111,8 @@ describe("every API read handler", () => {
       vi.spyOn(console, "log").mockImplementation(() => {});
 
       const borrowed = computeScopeKey({
+        ...CONTEXT,
         municipalityId: "0192f0e1-4c2a-7f3b-8a11-000000000002",
-        actorRole: CONTEXT.actorRole,
-        scope: CONTEXT.scope,
       });
       const route = (await import(join(process.cwd(), file))) as Record<string, unknown>;
       const handlers = READ_METHODS.filter((method) => typeof route[method] === "function");
