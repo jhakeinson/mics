@@ -232,7 +232,7 @@ const auditRowsFor = (municipalityId: string) =>
     .where(eq(auditLogs.municipalityId, municipalityId))
     .orderBy(auditLogs.createdAt, auditLogs.id);
 
-const SEEDED_SAN_ROQUE = DEMO_MUNICIPALITIES[0]!.branding;
+const SEEDED_SAN_ROQUE = DEMO_MUNICIPALITIES[0]!.branding!;
 
 beforeAll(async () => {
   // This suite truncates; refuse to do that to anything but the throwaway
@@ -491,7 +491,7 @@ describe("an update naming another municipality", () => {
 
     expect(await brandingRow(sanRoqueId)).toMatchObject({ appName: "Not Example City" });
     expect(await brandingRow(exampleCityId)).toMatchObject({
-      appName: DEMO_MUNICIPALITIES[1]!.branding.appName!,
+      appName: DEMO_MUNICIPALITIES[1]!.branding!.appName!,
     });
   });
 
@@ -518,7 +518,7 @@ describe("an update naming another municipality", () => {
     expect(refused.status).toBe(404);
     expect(await refused.text()).toBe(await unknown.text());
     expect(await brandingRow(exampleCityId)).toMatchObject({
-      appName: DEMO_MUNICIPALITIES[1]!.branding.appName!,
+      appName: DEMO_MUNICIPALITIES[1]!.branding!.appName!,
     });
   });
 });
