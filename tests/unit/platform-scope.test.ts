@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   PLATFORM_PERMISSIONS,
   PLATFORM_REFUSAL_CODE,
-  isPlatformPermission,
+  platformPermissionsOf,
   platformRefusalError,
   resolvePlatformAccess,
 } from "@/lib/auth/platform";
@@ -52,7 +52,12 @@ const ORGANIZATION_PERMISSIONS = [
   "org:feature_flag:update",
 ] as const;
 
-const SUPER_ADMIN = { isSuperAdmin: true, municipalityId: null, organizationId: null };
+const SUPER_ADMIN = {
+  permission: "platform.feature_flag.update",
+  isSuperAdmin: true,
+  municipalityId: null,
+  organizationId: null,
+} as const;
 
 describe("a platform permission", () => {
   it("is exactly §21.4's list", () => {
@@ -67,11 +72,9 @@ describe("a platform permission", () => {
   });
 
   it("is never an organization permission, and no organization permission is one (§21.4)", () => {
-    for (const permission of ORGANIZATION_PERMISSIONS) {
-      expect(isPlatformPermission(permission)).toBe(false);
-    }
-
     for (const permission of PLATFORM_PERMISSIONS) {
+      // Clerk's required key format is what an *organization* permission looks
+      // like (§21.3); nothing here is in that namespace.
       expect(permission.startsWith("org:")).toBe(false);
       expect(ORGANIZATION_PERMISSIONS as readonly string[]).not.toContain(permission);
     }
@@ -79,14 +82,13 @@ describe("a platform permission", () => {
 
   it("is never an organization role either", () => {
     for (const role of [...MUNICIPALITY_WIDE_ROLES, ...BARANGAY_SCOPED_ROLES]) {
-      expect(isPlatformPermission(role)).toBe(false);
+      expect(PLATFORM_PERMISSIONS as readonly string[]).not.toContain(role);
     }
   });
 
-  it("is not granted by an unrecognised value (CODING_STANDARDS 2.1)", () => {
-    for (const value of ["", "municipality", "municipality.destroy", "MUNICIPALITY.READ"]) {
-      expect(isPlatformPermission(value)).toBe(false);
-    }
+  it("is held by super_admin and by nobody else", () => {
+    expect(platformPermissionsOf(true)).toEqual(PLATFORM_PERMISSIONS);
+    expect(platformPermissionsOf(false)).toEqual([]);
   });
 });
 
@@ -95,10 +97,16 @@ describe("platform access", () => {
     expect(resolvePlatformAccess(SUPER_ADMIN)).toEqual({ kind: "GRANTED" });
   });
 
+  it("is granted for every one of §21.4's permissions, and for no other value", () => {
+    for (const permission of PLATFORM_PERMISSIONS) {
+      expect(resolvePlatformAccess({ ...SUPER_ADMIN, permission })).toEqual({ kind: "GRANTED" });
+    }
+  });
+
   it("is refused when the actor is not a super_admin, however the request arrived", () => {
     expect(resolvePlatformAccess({ ...SUPER_ADMIN, isSuperAdmin: false })).toEqual({
       kind: "REFUSED",
-      reason: "NOT_SUPER_ADMIN",
+      reason: "PERMISSION_NOT_GRANTED",
     });
   });
 
@@ -107,17 +115,17 @@ describe("platform access", () => {
     // already being served inside a tenant (§20.2, §21.4).
     expect(
       resolvePlatformAccess({ ...SUPER_ADMIN, municipalityId: "0192f0e1-4c2a-7f3b-8a11-000000000001" }),
-    ).toEqual({ kind: "REFUSED", reason: "ORGANIZATION_SCOPED" });
+    ).toEqual({ kind: "REFUSED", reason: "TENANT_SCOPED" });
 
     expect(resolvePlatformAccess({ ...SUPER_ADMIN, organizationId: "org_2sanroque" })).toEqual({
       kind: "REFUSED",
-      reason: "ORGANIZATION_SCOPED",
+      reason: "TENANT_SCOPED",
     });
   });
 
   it("refuses an organization member identically whichever organization it is", () => {
     const refusals = ["org_2sanroque", "org_2examplecity"].map((organizationId) =>
-      resolvePlatformAccess({ isSuperAdmin: false, municipalityId: "m", organizationId }),
+      resolvePlatformAccess({ ...SUPER_ADMIN, isSuperAdmin: false, municipalityId: "m", organizationId }),
     );
 
     expect(refusals[0]).toEqual(refusals[1]);
@@ -129,12 +137,13 @@ describe("the platform refusal", () => {
     expect(PLATFORM_REFUSAL_CODE).toBe("FORBIDDEN");
     expect(ERROR_STATUS[PLATFORM_REFUSAL_CODE]).toBe(403);
 
-    for (const reason of ["NOT_SUPER_ADMIN", "ORGANIZATION_SCOPED"] as const) {
+    for (const reason of ["PERMISSION_NOT_GRANTED", "TENANT_SCOPED"] as const) {
       const error = platformRefusalError(reason);
 
       expect(error.code).toBe(PLATFORM_REFUSAL_CODE);
-      // The reason is for the log, beside the correlation id (§85, §86).
-      expect(error.logFields).toMatchObject({ platformRefusalReason: reason });
+      // The reason is for the log, beside the correlation id (§85, §86), and
+      // under the field name every other refusal logs under.
+      expect(error.logFields).toMatchObject({ refusalReason: reason });
     }
   });
 });

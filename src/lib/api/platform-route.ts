@@ -1,13 +1,3 @@
-import {
-  type PlatformPermission,
-  platformRefusalError,
-  resolvePlatformAccess,
-} from "@/lib/auth/platform";
-import type { RequestContext } from "@/lib/auth/request-context";
-import { readIsSuperAdmin } from "@/modules/auth";
-
-import { apiRoute } from "./route";
-
 /**
  * The wrapper a platform-scoped route handler is written with (PRD §21.4).
  *
@@ -20,11 +10,20 @@ import { apiRoute } from "./route";
  * a platform handler receives is a *different* type. That is the point of
  * `PlatformContext` below.
  */
+import {
+  type PlatformPermission,
+  platformRefusalError,
+  resolvePlatformAccess,
+} from "@/lib/auth/platform";
+import type { RequestContext } from "@/lib/auth/request-context";
+import { readIsSuperAdmin } from "@/modules/auth";
+
+import { apiRoute } from "./route";
 
 /**
  * What a platform handler is given: the request's actor and correlation id,
- * with the tenant and the organization narrowed to `null` and the
- * organization permissions *removed*.
+ * with the tenant and the organization narrowed to `null` and the organization
+ * role and permissions *removed*.
  *
  * Removed rather than emptied: §21.4's "a permission carried in an
  * organization token can never authorize a platform-scoped operation" is then
@@ -38,19 +37,19 @@ export type PlatformContext = Omit<
 > & {
   readonly municipalityId: null;
   readonly organizationId: null;
-  /** The §21.4 permission this route was declared to require, for the audit trail. */
+  /** The §21.4 permission this request was granted, and what §46 records it as. */
   readonly platformPermission: PlatformPermission;
 };
 
 /**
- * Wraps a platform-scoped handler.
+ * Wraps a platform-scoped handler in the check for one §21.4 permission.
  *
- * The permission is declared at the route rather than checked inside it, so
- * the route's scope is readable at its definition and cannot be forgotten
- * halfway down a handler (CODING_STANDARDS 1.6). Every §21.4 permission is
- * held by `super_admin` and by nobody else, so the grant is the whole check
- * today; declaring it now is what lets a finer platform grant arrive without
- * revisiting each route.
+ * The permission is declared at the route rather than checked inside it, so a
+ * route's scope is readable at its definition and cannot be forgotten halfway
+ * down a handler (CODING_STANDARDS 1.6, 1.3). It is checked against the
+ * actor's platform grant rather than against the argument itself, so a
+ * narrower platform role than today's would refuse the routes it does not
+ * cover without any route changing.
  */
 export function platformRoute<Args extends unknown[]>(
   permission: PlatformPermission,
@@ -62,6 +61,7 @@ export function platformRoute<Args extends unknown[]>(
 ): (request: Request, ...args: Args) => Promise<Response> {
   return apiRoute(async (context, request, ...args) => {
     const access = resolvePlatformAccess({
+      permission,
       municipalityId: context.municipalityId,
       organizationId: context.organizationId,
       // Verified here, on this call, and never read off the context: §21.1

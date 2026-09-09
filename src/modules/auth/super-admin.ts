@@ -15,6 +15,14 @@ import { clerkClient } from "@clerk/nextjs/server";
  * session token — is exactly the case a cached answer would miss (compare
  * CODING_STANDARDS 1.8).
  *
+ * Nothing in the application grants the role: §21.1 puts it in Clerk user
+ * metadata, so it is granted with the Clerk CLI or dashboard, once per
+ * administrator —
+ * `clerk api PATCH /users/<user_id>/metadata --instance dev -d
+ * '{"public_metadata":{"micsPlatformRole":"super_admin"}}'`.
+ * Deliberately not seeded: a seed that promoted a user would put a
+ * cross-tenant administrator into every environment that runs `pnpm db:seed`.
+ *
  * Its shape mirrors `./account-status` on purpose: one Clerk-reading seam per
  * fact, so the fact's source can move without its call site moving.
  */

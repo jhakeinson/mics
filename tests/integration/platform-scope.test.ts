@@ -90,7 +90,8 @@ const { db: appDb, closeClient } = await import("@/db/client");
 const { seed, DEMO_MUNICIPALITIES } = await import("@/db/seed");
 const { apiSuccess } = await import("@/lib/api/response");
 const { platformRoute } = await import("@/lib/api/platform-route");
-const { PLATFORM_ROLE_METADATA_KEY, SUPER_ADMIN_ROLE } = await import("@/modules/auth");
+const { ACCOUNT_STATUS_METADATA_KEY, PLATFORM_ROLE_METADATA_KEY, SUPER_ADMIN_ROLE } =
+  await import("@/modules/auth");
 
 const db: SchemaDatabase = appDb;
 
@@ -402,7 +403,7 @@ describe("an organization member", () => {
     const logged = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
     expect(logged).toContainEqual(
       expect.objectContaining({
-        platformRefusalReason: "ORGANIZATION_SCOPED",
+        refusalReason: "TENANT_SCOPED",
         correlationId: CORRELATION_ID,
         path: "/api/platform/probe",
       }),
@@ -445,7 +446,10 @@ describe("the grant itself (§21.1)", () => {
     beginRequest(PLATFORM_HOST);
     signIn({ userId: "user_2super" });
     grantSuperAdmin();
-    clerk.publicMetadata = { ...clerk.publicMetadata, micsStatus: "INACTIVE" };
+    clerk.publicMetadata = {
+      ...clerk.publicMetadata,
+      [ACCOUNT_STATUS_METADATA_KEY]: "INACTIVE",
+    };
 
     expect((await get()).status).toBe(403);
     expect(reached).toEqual([]);
