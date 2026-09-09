@@ -7,7 +7,7 @@ import type { RequestContext } from "@/lib/auth/request-context";
 import { resolveScope } from "@/lib/auth/scope";
 import { correlationId } from "@/lib/logging/server";
 import { currentTenant } from "@/modules/tenants/current-tenant";
-import { actorMemberships, type MirroredMembership } from "@/modules/users";
+import { actorMemberships, type ActorMembership } from "@/modules/users";
 
 import { isActiveMembership, readAccountStatus } from "./account-status";
 
@@ -123,7 +123,7 @@ async function resolveSession(): Promise<SessionResolution> {
   const context = (fields: {
     municipalityId: string | null;
     membership: Membership | null;
-    mirrored: MirroredMembership | null;
+    mirrored: ActorMembership | null;
   }): SessionResolution => {
     const role = fields.membership?.role ?? null;
 

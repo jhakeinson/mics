@@ -29,6 +29,12 @@ const SOURCE_ROOT = join(process.cwd(), "src");
  * tightens the pin rather than relaxing it: the webhook verifier is server SDK
  * too, and a list that did not see it would have let the one file that verifies
  * a signature import Clerk without appearing here.
+ *
+ * The list covers `src/` only, which is the whole of what a request can reach.
+ * `scripts/` deliberately holds no SDK call of its own: the mirror
+ * reconciliation's command goes through `clerk-memberships.ts` below rather
+ * than calling Clerk itself, so an operator's command and a request read the
+ * organization through the same seam.
  */
 const CLERK_SERVER_IMPORTERS = [
   // The one resolution: `auth()` for the claims, `clerkClient()` for the
@@ -46,6 +52,13 @@ const CLERK_SERVER_IMPORTERS = [
   // resolution does: the signature is verified once, by the SDK, and a
   // hand-rolled HMAC would be a second unverified verification.
   "src/modules/users/clerk-signature.ts",
+  // The memberships an organization currently has (#62, §16.3) —
+  // `createClerkClient` and `organizations.getOrganizationMembershipList`. The
+  // mirror reconciliation reads the Clerk side from here, and it earns a line
+  // for the seam reason rather than the verification one: it is the second
+  // place a membership's role can be learned, so it is worth being one file
+  // that a diff shows.
+  "src/modules/users/clerk-memberships.ts",
 ];
 
 /** Ways a session token gets parsed by hand instead of verified by the SDK. */

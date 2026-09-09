@@ -114,6 +114,15 @@ export function readWebhookEvent(payload: unknown): WebhookEvent {
 }
 
 /**
+ * The two states a mirrored membership can be in — `user_status`'s values
+ * (§56.2), restated rather than imported so this file and the reconciliation
+ * plan beside it stay free of the schema and of Drizzle. They cannot drift:
+ * `src/modules/users/repository.ts` builds its rows from both types, so a third
+ * enum member would fail to compile there.
+ */
+export type MirroredStatus = "ACTIVE" | "INACTIVE";
+
+/**
  * The status a membership event leaves the mirrored user in (§56.2).
  *
  * A removal closes the membership out rather than deleting the row: §46 needs
@@ -121,6 +130,6 @@ export function readWebhookEvent(payload: unknown): WebhookEvent {
  * Phase 6's residents are attributed to these rows
  * (CODING_STANDARDS 4.5's reasoning, applied to a user).
  */
-export function statusAfter(type: MembershipEventType): "ACTIVE" | "INACTIVE" {
+export function statusAfter(type: MembershipEventType): MirroredStatus {
   return type === "organizationMembership.deleted" ? "INACTIVE" : "ACTIVE";
 }

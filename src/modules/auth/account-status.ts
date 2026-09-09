@@ -1,4 +1,4 @@
-import { actorMemberships, type MirroredMembership } from "@/modules/users";
+import { actorMemberships, type ActorMembership } from "@/modules/users";
 
 /**
  * Whether the actor's MICS account is still allowed to act (PRD §16.5, §56.2,
@@ -24,7 +24,7 @@ import { actorMemberships, type MirroredMembership } from "@/modules/users";
  * an `organizationMembership.deleted` leaves behind (`statusAfter`); nothing
  * else exists, and the enum has two members so that stays true.
  */
-export function isActiveMembership(membership: Pick<MirroredMembership, "status">): boolean {
+export function isActiveMembership(membership: Pick<ActorMembership, "status">): boolean {
   return membership.status === "ACTIVE";
 }
 

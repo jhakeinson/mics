@@ -27,6 +27,8 @@
     "db:test:up": "docker compose up -d --wait",
     "db:test:down": "docker compose down -v",
     "db:extensions": "dotenv -e .env -- node scripts/db-extensions.mjs",
+    "db:mirror:check": "dotenv -e .env -- tsx scripts/db-reconcile-mirror.mts",
+    "db:mirror:reconcile": "dotenv -e .env -- tsx scripts/db-reconcile-mirror.mts --apply",
     "clerk:roles:check": "tsx scripts/clerk-role-matrix.mts --instance dev",
     "clerk:roles:apply": "tsx scripts/clerk-role-matrix.mts --instance dev --apply",
     "setup:worktree": "bash scripts/setup-worktree.sh",

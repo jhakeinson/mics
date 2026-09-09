@@ -30,4 +30,4 @@ export {
   type WebhookDeliveryOutcome,
 } from "./mirror";
 export { actorMemberships } from "./actor";
-export type { MirroredMembership, UserStatus } from "./repository";
+export type { ActorMembership, UserStatus } from "./repository";

@@ -2,7 +2,7 @@ import { cache } from "react";
 
 import { db } from "@/db/client";
 
-import { findActorMemberships, type MirroredMembership } from "./repository";
+import { findActorMemberships, type ActorMembership } from "./repository";
 
 /**
  * The current actor's mirrored memberships (PRD §16.2), read once per request.
@@ -22,6 +22,6 @@ import { findActorMemberships, type MirroredMembership } from "./repository";
  */
 export const actorMemberships: (
   clerkUserId: string,
-) => Promise<MirroredMembership[]> = cache(async (clerkUserId: string) =>
+) => Promise<ActorMembership[]> = cache(async (clerkUserId: string) =>
   findActorMemberships(db, clerkUserId),
 );
