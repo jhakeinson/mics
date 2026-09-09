@@ -1,0 +1,80 @@
+# A gated capability is absent, and the gate sits beside authorization rather than inside it
+
+§33 draws one line and CODING_STANDARDS 1.5 restates it: a flag decides whether
+a capability exists for a municipality, a permission decides whether this user
+may invoke it. The line is easy to agree with and easy to lose, because both
+checks end in a refusal and a single helper that did "check the permission and
+the flag" would make them look like one question with two inputs. So the gate
+is its own seam — `requireFeature` and `availableFeature` in
+`src/modules/feature-flags/gate.ts` — and it takes no permission, returns
+nothing a caller could mistake for one, and is called *after* the permission
+check in §33's own order: authentication, authorization, feature availability,
+business logic.
+
+Two functions rather than one, because the two callers have different answers
+to give. A route handler has none: it refuses. A surface does — it renders
+something else, or nothing — so it gets the evaluation or `null` rather than a
+boolean beside a separately-fetched configuration, which is what makes "off,
+with parameters" a state a page cannot spell. Both go through the accessor, so
+what makes a capability *absent* rather than broken is that the endpoint and the
+surface reach the same verdict from the same evaluation of the same flag for the
+tenant the hostname resolved to.
+
+A refused endpoint answers `FEATURE_DISABLED`, which is a 404 whose message is
+`NOT_FOUND`'s word for word (`src/lib/errors/codes.ts`). The status and the
+wording are what somebody outside the tenant sees, and they must not let anyone
+map another municipality's rollout by trying URLs (CODING_STANDARDS 7.2). The
+*code* is deliberately distinct anyway: it is read by the tenant's own client,
+so it can render "not available here" instead of an error. Which key refused
+goes to the log alone.
+
+Being precise about the disclosure this does *not* prevent, because the gate's
+comments used to overclaim it: a member of the municipality can tell that their
+own capability is on or off — from the code, and from the difference between a
+404 and the reports page's own "you may not read this". That is not a leak in
+this system's terms. `GET /api/feature-flags` already publishes every evaluated
+flag to any member of the tenant, with no permission required, because the
+answer is about the caller's own request and §32 says the browser may have it.
+What is protected is the *other* tenant's rollout and the existence of records
+in it, and that is protected by the status and the wording being identical to
+`NOT_FOUND`'s.
+
+The page gates *before* it authorizes, which is the opposite of the handler's
+order, and both are deliberate. The handler must never let a flag stand in for
+a permission, so it authorizes first; its 403 for an actor holding neither is
+the proof that switching the flag on granted nothing. A page is answering a
+different question — is there a surface here at all — and the flag is what
+decides that. A member of a municipality without the capability sees a page that
+simply is not there, whatever permissions they hold, and an actor who has the
+capability but not the permission is told they may not read it. Hiding either is
+a UX decision; the route handler is the enforcement, independently, every time
+(§63, CODING_STANDARDS 1.6).
+
+Phase 4 ships no module of its own, so the seam is demonstrated on what already
+exists: `GET /api/audit-logs` and `/api/audit-logs/[id]`, gated on
+`advanced_reports` (`src/modules/reports/capability.ts`), and `/reports`, a
+server-rendered surface that omits itself entirely when the capability is off.
+The endpoint was authorized before this decision and stays exactly as
+authorized — that is the point of demonstrating on an existing one rather than
+on something new: the flag was added beside its permission check, not in place
+of it. The consequence is accepted rather than worked around: the flag defaults
+off (CODING_STANDARDS 5.2), so the audit trail is unavailable to a municipality
+until §36's administration switches it on. Later phases point their own modules
+at the same two functions, and when Phase 8 builds the audit history view and
+Phase 10 the reports, the gate moves to whichever key §88 gives them. The seam
+does not move.
+
+The gated read is not cached. ADR-0004's scope key covers the tenant, the
+actor's role, their permissions and their scope — not the capability's state —
+so an entry written while the flag was on would outlive the write that turned it
+off and keep answering for a surface that no longer exists. `/reports` therefore
+reads with `no-store`, which is a cost paid on a summary panel rather than a
+correctness question left open.
+
+Only evaluated values cross to the browser (§32). The one client component on
+the surface receives the events and the number §28's configuration named for
+this municipality, and nothing else: no key, no definition, no `enabled`, no
+targeting, and nothing it could evaluate with. That is what makes §81
+uninteresting rather than dangerous — a flag key set true in local storage has
+no code path to reach, because none exists, and the markup for a capability a
+municipality does not have was never sent.

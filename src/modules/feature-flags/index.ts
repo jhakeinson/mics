@@ -19,6 +19,11 @@
  * free of the database for the same reason, and an administration form imports
  * it directly rather than through this file.
  *
+ * `./gate.ts` is here for the same reason the accessor is: gating a capability
+ * is what a call site actually does with an evaluation, and the two answers it
+ * offers — refuse, or omit the surface — are one decision that a route and a
+ * page must not reach differently (§33, §63).
+ *
  * §36's administration is here beside the accessor, and it is not a second way
  * to read a flag. It changes the configuration and reports what is configured
  * — the rollout an administrator governs — which is a different question from
@@ -76,3 +81,4 @@ export {
   registerFeatureFlagProvider,
   type FeatureFlagEvaluation,
 } from "./accessor";
+export { availableFeature, requireFeature } from "./gate";

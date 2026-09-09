@@ -75,6 +75,21 @@ rather than eliminated, because a flag grants no permission (§33), so a
 capability appearing or disappearing a TTL late is cosmetic (ADR-0010).
 _Avoid_: Cache lag, propagation delay, invalidation window
 
+**Capability Gate**:
+The check that asks whether a capability exists for this request before
+anything acts on it — one evaluation, two answers: a route handler refuses with
+`FEATURE_DISABLED`, a surface omits itself (ADR-0012). It sits *after* the
+permission check in a handler and grants nothing: a capability that is on is
+still refused to an actor who may not invoke it (§33).
+_Avoid_: Feature check as authorization, flag guard, feature permission
+
+**Absent Capability**:
+What a municipality without a capability is shown: no surface and a 404, never
+a disabled control or an explanation. A user is never offered something that
+would fail, and the refusal reads exactly as a page that does not exist, so the
+platform's rollout cannot be mapped by trying URLs (§33, §63).
+_Avoid_: Disabled feature, hidden feature, greyed out
+
 **Rollout Status**:
 The answer to "which municipalities have this flag on", for one flag, across
 every environment at once (§36). Computed through the same layering an
