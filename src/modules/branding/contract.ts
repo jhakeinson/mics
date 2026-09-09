@@ -52,20 +52,28 @@ export type BrandingColourField = (typeof BRANDING_COLOUR_FIELDS)[number];
  *
  * Nullable, because clearing a colour is a real edit: a branding row with no
  * colours renders the platform theme (§64.1), which is what an administrator
- * who wants to start again is asking for.
+ * who wants to start again is asking for. An emptied input clears it too, for
+ * the same reason `textField` below reads `""` as `null` — a form has no other
+ * way to spell "I have removed this", and answering that with "enter a hex
+ * value" would leave a colour unclearable through the editor (#40).
  */
 function colourField(field: BrandingColourField) {
   return z
     .string()
     .trim()
+    .nullable()
+    .transform((value) => (value === null || value === "" ? null : value))
     .superRefine((value, ctx) => {
+      if (value === null) {
+        return;
+      }
+
       const refusal = brandColourRefusal(field, value);
 
       if (refusal !== null) {
         ctx.addIssue({ code: "custom", message: refusal.message });
       }
-    })
-    .nullable();
+    });
 }
 
 /**
@@ -101,9 +109,11 @@ const FOOTER_TEXT_LENGTH = 500;
  * *not supplied* rather than a change to nothing — the reading `buildAuditDiff`
  * and Drizzle's `update()` already share, so the same object goes to both.
  *
- * An empty patch is refused rather than answered with an unchanged row: it
- * would write an audit row naming no field, which is a mutation that did not
- * happen (§46).
+ * A patch naming no field at all is refused rather than answered with an
+ * unchanged row: there is no mutation to audit. A patch that names fields and
+ * happens to change none of them is a different thing and is accepted — the
+ * administrator did save the form, and `writeAuditLog` records that an actor
+ * invoked the mutation even when the diff is empty (§46).
  */
 export const updateBrandingInput = z
   .object({
@@ -120,8 +130,3 @@ export const updateBrandingInput = z
   });
 
 export type UpdateBrandingInput = z.infer<typeof updateBrandingInput>;
-
-/** The editable fields, so a form and the patch cannot name different ones. */
-export const BRANDING_TEXT_FIELDS = ["appName", "headerText", "footerText"] as const;
-
-export type BrandingTextField = (typeof BRANDING_TEXT_FIELDS)[number];

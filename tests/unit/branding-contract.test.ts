@@ -61,6 +61,15 @@ describe("a branding colour", () => {
     expect(issue?.message).toContain("readable text");
   });
 
+  it.each([
+    ["an explicit null", null],
+    // What a form sends when the administrator empties the input; refusing it
+    // would leave a colour unclearable through the editor (#40).
+    ["an emptied input", ""],
+  ])("is cleared back to the platform theme by %s", (_case, value) => {
+    expect(updateBrandingInput.parse({ accentColor: value })).toEqual({ accentColor: null });
+  });
+
   it("names every unusable colour, not only the first", () => {
     const parsed = updateBrandingInput.safeParse({
       primaryColor: "chartreuse",

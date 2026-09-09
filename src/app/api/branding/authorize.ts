@@ -2,6 +2,7 @@ import type { RequestContext } from "@/lib/auth/request-context";
 import {
   requireScope,
   requireTenant,
+  type ScopedRequestContext,
   type TenantRequestContext,
 } from "@/lib/auth/tenant-request-context";
 import {
@@ -34,7 +35,7 @@ import { AppError } from "@/lib/errors/app-error";
  * already knows it exists, so refusing them discloses nothing about another
  * tenant (CODING_STANDARDS 7.2).
  */
-function requireMunicipalityWideScope(context: TenantRequestContext): TenantRequestContext {
+function requireMunicipalityWideScope(context: TenantRequestContext): ScopedRequestContext {
   const scoped = requireScope(context);
 
   if (scoped.scope.kind !== "MUNICIPALITY") {
@@ -50,7 +51,7 @@ function requireMunicipalityWideScope(context: TenantRequestContext): TenantRequ
 function requireBranding(
   context: RequestContext,
   permission: OrganizationPermission,
-): TenantRequestContext {
+): ScopedRequestContext {
   const tenant = requireTenant(context);
 
   requirePermission(tenant, permission);
@@ -59,7 +60,7 @@ function requireBranding(
 }
 
 /** Reading branding: §21.3's `org:branding:read`. */
-export function requireBrandingReader(context: RequestContext): TenantRequestContext {
+export function requireBrandingReader(context: RequestContext): ScopedRequestContext {
   return requireBranding(context, "org:branding:read");
 }
 
@@ -69,6 +70,6 @@ export function requireBrandingReader(context: RequestContext): TenantRequestCon
  * role that may look at the palette but not publish one exist without a
  * handler changing.
  */
-export function requireBrandingEditor(context: RequestContext): TenantRequestContext {
+export function requireBrandingEditor(context: RequestContext): ScopedRequestContext {
   return requireBranding(context, "org:branding:update");
 }

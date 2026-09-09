@@ -82,6 +82,31 @@ vi.mock("@clerk/nextjs/server", async (importOriginal) => {
   };
 });
 
+/**
+ * The one failure this suite injects: an audit row that cannot be written.
+ *
+ * §84 and CODING_STANDARDS 4.2 ask for the mutation and its audit row to
+ * commit or roll back *together*, and only half of that is observable from a
+ * successful save. The writer itself is the real one whenever this is unset —
+ * the rest of the file runs against the production path.
+ */
+const audit = vi.hoisted(() => ({ failure: null as Error | null }));
+
+vi.mock("@/modules/audit", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/modules/audit")>();
+
+  return {
+    ...actual,
+    writeAuditLog: async (...args: Parameters<typeof actual.writeAuditLog>) => {
+      if (audit.failure !== null) {
+        throw audit.failure;
+      }
+
+      return actual.writeAuditLog(...args);
+    },
+  };
+});
+
 const { db, closeClient, transactionalDb } = await import("@/db/client");
 const { seed, DEMO_MUNICIPALITIES } = await import("@/db/seed");
 const { trustedRequestHeaders } = await import("@/proxy");
@@ -226,6 +251,7 @@ beforeEach(async () => {
   clerk.session = { userId: null, orgId: undefined, orgRole: undefined, orgPermissions: undefined };
   clerk.publicMetadata = {};
   clerk.memberships = [];
+  audit.failure = null;
 
   const [sanRoque, exampleCity] = await Promise.all(
     DEMO_MUNICIPALITIES.map(async (demo) => {
@@ -351,6 +377,34 @@ describe("updating the tenant's branding", () => {
       ipAddress: "203.0.113.7",
       userAgent: "vitest",
     });
+  });
+
+  it("rolls the branding row back when its audit row cannot be written (§84)", async () => {
+    signInAtSanRoque(BRANDING_EDITOR);
+    audit.failure = new Error("the audit row could not be written");
+
+    const response = await update({ appName: "San Roque Portal" });
+
+    expect(response.status).toBe(500);
+    // Neither half survived: the save the administrator saw fail really did
+    // not happen, and there is no unattributed visual change (story 16).
+    expect(await brandingRow(sanRoqueId)).toMatchObject({
+      appName: SEEDED_SAN_ROQUE.appName!,
+    });
+    expect(await auditRowsFor(sanRoqueId)).toEqual([]);
+  });
+
+  it("rolls back the row it created for a tenant that had no branding", async () => {
+    await db
+      .delete(municipalityBranding)
+      .where(eq(municipalityBranding.municipalityId, sanRoqueId));
+
+    signInAtSanRoque(BRANDING_EDITOR);
+    audit.failure = new Error("the audit row could not be written");
+
+    await update({ appName: "San Roque Portal" });
+
+    expect(await brandingRow(sanRoqueId)).toBeUndefined();
   });
 
   it("records the before and after values of what changed (story 16)", async () => {
