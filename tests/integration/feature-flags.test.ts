@@ -5,7 +5,10 @@ import { type NewMunicipality, featureFlags, municipalities } from "@/db/schema"
 import { isUniqueViolation, uniqueViolationConstraint } from "@/db/unique-violation";
 import type { RequestContext } from "@/lib/auth/request-context";
 import type { TenantRequestContext } from "@/lib/auth/tenant-request-context";
-import { listApplicableFeatureFlags } from "@/modules/feature-flags";
+// Reached at its own path, not through the module barrel: the barrel offers
+// the OpenFeature accessor only, because application code reads a flag through
+// the client and never through the table (#49, CODING_STANDARDS 5.1).
+import { listApplicableFeatureFlags } from "@/modules/feature-flags/repository";
 
 import { closeClient, testDb } from "../helpers/db";
 

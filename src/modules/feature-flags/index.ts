@@ -1,13 +1,22 @@
 /**
  * The feature-flags module's public surface (PRD §68).
  *
- * Only the storage reads exist so far, and they are not for application code:
- * a feature check goes through the OpenFeature client, never this module's
- * repository (CODING_STANDARDS 5.1). The provider that turns these rows into
- * an evaluation is the next ticket's.
+ * One accessor, and the registration the server runtime performs once. The
+ * repository is deliberately *not* re-exported: a feature check goes through
+ * the OpenFeature client, never the table (§24, CODING_STANDARDS 5.1), and a
+ * barrel that offered both would make querying `feature_flags` directly a
+ * matter of picking the shorter import. `tests/unit/feature-flag-boundary.test.ts`
+ * pins the files that may reach past this.
  *
  * The registry lives in `@/lib/feature-flags/registry` rather than here, so a
  * client component can name a flag without this barrel pulling the database
  * client into the browser bundle (CODING_STANDARDS 6.6).
  */
-export { listApplicableFeatureFlags, type FeatureFlagRecord } from "./repository";
+export {
+  evaluateFeatureFlag,
+  evaluateFeatureFlags,
+  registerFeatureFlagProvider,
+  resetFeatureFlagProvider,
+  FEATURE_FLAG_DOMAIN,
+  type FeatureFlagEvaluation,
+} from "./client";
