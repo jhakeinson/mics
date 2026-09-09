@@ -14,6 +14,21 @@ export type ApiErrorBody = {
     code: ErrorCode;
     message: string;
     correlationId: string;
+    /**
+     * Which inputs need correcting, and what to say about each (PRD §85,
+     * ADR-0014).
+     *
+     * Absent from most failures, and that is the normal case: a form parses the
+     * same zod contract the route parses, so it already knows what it could have
+     * known before sending. This carries the refusals it could not — a
+     * uniqueness constraint only the database can answer (§60) — so the message
+     * lands on the field instead of in a toast the user cannot act on.
+     *
+     * The keys are field names in the request body's own vocabulary, which is
+     * the form's; a caller shows the value against the matching input and falls
+     * back to `message` for anything it does not recognise.
+     */
+    fieldErrors?: Record<string, string>;
   };
 };
 
@@ -35,6 +50,8 @@ const errorBodySchema = z.object({
     code: z.enum(ERROR_CODES),
     message: z.string().min(1),
     correlationId: z.string().min(1),
+    // Optional, because every handler that blames no input answers without it.
+    fieldErrors: z.record(z.string(), z.string()).optional(),
   }),
 });
 
