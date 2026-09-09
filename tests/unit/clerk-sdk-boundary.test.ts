@@ -27,6 +27,9 @@ const CLERK_SERVER_IMPORTERS = [
   "src/modules/auth/account-status.ts",
   // The §21.1 platform grant, re-read on every platform-scoped call (#27).
   "src/modules/auth/super-admin.ts",
+  // The Clerk half of ADR-0005: the Organization a municipality is provisioned
+  // with, reached from one seam so a retry cannot create a second one (#29).
+  "src/modules/municipalities/organizations.ts",
   // `clerkMiddleware` itself, plus the route matcher it consults.
   "src/proxy.ts",
 ];

@@ -75,3 +75,36 @@ export async function closeClient(client: Database): Promise<void> {
 
   await driver.end?.();
 }
+
+/**
+ * The client a multi-statement transaction runs on (PRD §84,
+ * CODING_STANDARDS 4.2).
+ *
+ * `db` above is whatever `defaultDriver` picked, which on Neon is `neon-http`
+ * — one round trip per query, and no transaction at all (4.3). A mutation that
+ * has to commit with its audit row therefore cannot use it, so this is
+ * `node-postgres` over `DATABASE_URL_UNPOOLED`: the direct endpoint, because
+ * the pooler does not hold a session across statements reliably (4.4).
+ *
+ * Lazy and memoized, so the pool is opened by the first mutation rather than
+ * by importing this module, and a deployment that never writes never opens
+ * one.
+ */
+let transactional: NodePostgresDatabase | undefined;
+
+export function transactionalDb(): NodePostgresDatabase {
+  if (!transactional) {
+    // `process.env` directly, as the rest of this file does: `serverEnv()`
+    // validates the whole deployment, and the database client is imported by
+    // scripts that have no Clerk keys to validate (CODING_STANDARDS 3.1).
+    const direct = process.env.DATABASE_URL_UNPOOLED;
+
+    if (!direct) {
+      throw new Error("DATABASE_URL_UNPOOLED is not set");
+    }
+
+    transactional = createClient(direct, { driver: "node-postgres" });
+  }
+
+  return transactional;
+}

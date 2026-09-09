@@ -13,7 +13,9 @@ import {
 import { serverApiFetch } from "@/lib/api/server-fetch";
 import { AppError } from "@/lib/errors/app-error";
 
-import { ApiErrorAlert, DiagnosticsFacts, type Diagnostics } from "./contract-view";
+import { ApiErrorAlert } from "@/components/failure/api-error-alert";
+
+import { DiagnosticsFacts, type Diagnostics } from "./contract-view";
 import { DiagnosticsProbe } from "./probe";
 
 export const metadata: Metadata = {

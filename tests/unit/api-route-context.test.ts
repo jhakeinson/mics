@@ -47,6 +47,17 @@ vi.mock("@/lib/env", () => ({
 }));
 
 /**
+ * The database client, mocked: it opens its connection from `DATABASE_URL` at
+ * import time, and the unit project deliberately has no environment. Nothing
+ * reaches it — the refusal below happens before any handler runs — so an empty
+ * stand-in is enough to let a route module be imported at all.
+ */
+vi.mock("@/db/client", () => ({
+  db: {},
+  transactionalDb: () => ({}),
+}));
+
+/**
  * The seam, mocked: a request with no session at all. Replacing the module
  * wholesale rather than spreading the original, because the original reaches
  * Clerk and the database client, and neither exists in the unit project. How
