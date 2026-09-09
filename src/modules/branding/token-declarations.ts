@@ -1,4 +1,5 @@
 import {
+  DESTRUCTIVE,
   hexToOklch,
   oklchDeclaration,
   readableForeground,
@@ -67,25 +68,30 @@ type BrandColours = {
 };
 
 /**
- * How much colour a neutral surface borrows from the primary's hue.
+ * The neutral steps a palette implies rather than states: how light the
+ * surface is, and how much of the primary's hue it borrows.
  *
- * A branded tenant's page is not grey: the surfaces carry a trace of the
- * municipality's own hue, capped so far below the brand colours that text
- * contrast is decided by lightness alone. The chroma cap is a ceiling rather
- * than a target, so a near-grey primary does not produce surfaces more
- * colourful than the brand itself.
+ * A branded tenant's page is not grey — the surfaces carry a trace of the
+ * municipality's own hue — but the chroma is capped so far below the brand
+ * colours that text contrast is decided by lightness alone. The cap is a
+ * ceiling rather than a target, so a near-grey primary does not produce
+ * surfaces more colourful than the brand itself. The lightnesses are the
+ * platform theme's, so a branded page has the same visual structure as an
+ * unbranded one (§64.1).
  */
-function neutral(brand: BrandColours, lightness: number, chroma: number): TokenColour {
-  return tokenColour(lightness, Math.min(chroma, brand.primary.chroma), brand.primary.hue);
-}
+type NeutralStep = { readonly lightness: number; readonly chroma: number };
 
-/**
- * Danger is semantic, not brand. A municipality chooses its identity, not the
- * colour of a destructive confirmation, so this is the platform theme's own
- * red — declared here anyway because a branded tenant declares the whole
- * contract. It is the value `:root` carries in `src/app/globals.css`.
- */
-const DESTRUCTIVE = tokenColour(0.577, 0.222, 27.3);
+const PAGE_SURFACE: NeutralStep = { lightness: 0.99, chroma: 0.006 };
+const RECESSED_SURFACE: NeutralStep = { lightness: 0.965, chroma: 0.008 };
+const LINE: NeutralStep = { lightness: 0.91, chroma: 0.012 };
+
+function neutral(brand: BrandColours, step: NeutralStep): TokenColour {
+  return tokenColour(
+    step.lightness,
+    Math.min(step.chroma, brand.primary.chroma),
+    brand.primary.hue,
+  );
+}
 
 /**
  * Where each token in the contract gets its colour from.
@@ -93,25 +99,28 @@ const DESTRUCTIVE = tokenColour(0.577, 0.222, 27.3);
  * Keyed by the contract's own names and read by iterating the contract, so a
  * token added to `tokens.ts` without a recipe here fails
  * `tests/unit/branding-token-declarations.test.ts` rather than quietly falling
- * back to the platform theme. The neutral lightnesses match the platform
- * theme's, so a branded page has the same visual structure as an unbranded one
- * (§64.1).
+ * back to the platform theme.
  */
-const SURFACE_RECIPES: Readonly<Record<string, (brand: BrandColours) => TokenColour>> = {
+type Recipe = (brand: BrandColours) => TokenColour;
+
+const SURFACE_RECIPES: Readonly<Record<string, Recipe>> = {
   primary: (brand) => brand.primary,
   secondary: (brand) => brand.secondary,
   accent: (brand) => brand.accent,
+  // Danger is semantic, not brand: a municipality chooses its identity, not
+  // the colour of a destructive confirmation. Declared all the same, because a
+  // branded tenant declares the whole contract.
   destructive: () => DESTRUCTIVE,
-  background: (brand) => neutral(brand, 0.99, 0.006),
-  card: (brand) => neutral(brand, 0.99, 0.006),
-  popover: (brand) => neutral(brand, 0.99, 0.006),
-  muted: (brand) => neutral(brand, 0.965, 0.008),
+  background: (brand) => neutral(brand, PAGE_SURFACE),
+  card: (brand) => neutral(brand, PAGE_SURFACE),
+  popover: (brand) => neutral(brand, PAGE_SURFACE),
+  muted: (brand) => neutral(brand, RECESSED_SURFACE),
 };
 
 /** The lines: a border is not a surface, so it carries no foreground. */
-const LINE_RECIPES: Readonly<Record<string, (brand: BrandColours) => TokenColour>> = {
-  border: (brand) => neutral(brand, 0.91, 0.012),
-  input: (brand) => neutral(brand, 0.91, 0.012),
+const LINE_RECIPES: Readonly<Record<string, Recipe>> = {
+  border: (brand) => neutral(brand, LINE),
+  input: (brand) => neutral(brand, LINE),
   // The focus ring is the brand's, as it is in the platform theme: it marks
   // the element the keyboard is on, which is a brand accent rather than a
   // neutral line.
@@ -172,15 +181,12 @@ function brandColours(
   return { ok: true, colours: { primary, secondary, accent } };
 }
 
-/** The declaration for one token, with the foreground its luminance calls for. */
-function declare(token: string, colour: TokenColour): Readonly<Record<string, string>> {
+/** One token's custom property and value, as a style declaration carries it. */
+function declarationFor(token: string, colour: TokenColour): Readonly<Record<string, string>> {
   return { [`--${token}`]: oklchDeclaration(colour) };
 }
 
-function recipeFor(
-  recipes: Readonly<Record<string, (brand: BrandColours) => TokenColour>>,
-  token: string,
-): (brand: BrandColours) => TokenColour {
+function recipeFor(recipes: Readonly<Record<string, Recipe>>, token: string): Recipe {
   const recipe = recipes[token];
 
   // The contract is the published surface (§17.2): a name added to it is a
@@ -214,11 +220,18 @@ export function brandingTokenDeclarations(palette: BrandPalette): BrandingTokenR
       throw new Error(`--${surface} cannot carry a readable --${foreground}`);
     }
 
-    Object.assign(declarations, declare(surface, colour), declare(foreground, paired));
+    Object.assign(
+      declarations,
+      declarationFor(surface, colour),
+      declarationFor(foreground, paired),
+    );
   }
 
   for (const line of DESIGN_TOKEN_LINES) {
-    Object.assign(declarations, declare(line, recipeFor(LINE_RECIPES, line)(brand.colours)));
+    Object.assign(
+      declarations,
+      declarationFor(line, recipeFor(LINE_RECIPES, line)(brand.colours)),
+    );
   }
 
   return { ok: true, declarations };

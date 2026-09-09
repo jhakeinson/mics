@@ -44,19 +44,21 @@ export type TokenColour = {
  */
 const HEX_COLOUR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
-/** The 0–1 sRGB channels of a validated hex colour. */
-function channelsOf(hex: string): readonly [number, number, number] {
-  const digits = hex.slice(1);
-  const pairs =
-    digits.length === 3
-      ? Array.from(digits, (digit) => `${digit}${digit}`)
-      : [digits.slice(0, 2), digits.slice(2, 4), digits.slice(4, 6)];
+/** Linear-light or gamma-encoded sRGB, red green blue. */
+type Channels = readonly [number, number, number];
 
-  return pairs.map((pair) => Number.parseInt(pair, 16) / 255) as unknown as readonly [
-    number,
-    number,
-    number,
-  ];
+/** `Array.prototype.map` loses the tuple's length, and the channels have one. */
+function mapChannels(channels: Channels, transform: (channel: number) => number): Channels {
+  return [transform(channels[0]), transform(channels[1]), transform(channels[2])];
+}
+
+/** The 0–1 sRGB channels of a validated hex colour. */
+function channelsOf(hex: string): Channels {
+  const digits = hex.slice(1);
+  const wide = digits.length === 6 ? digits : digits.replace(/(.)/g, "$1$1");
+  const byte = (channel: number) => Number.parseInt(wide.slice(channel * 2, channel * 2 + 2), 16);
+
+  return mapChannels([byte(0), byte(1), byte(2)], (channel) => channel / 255);
 }
 
 /** sRGB's transfer function, undone. Contrast and oklch are both linear-light. */
@@ -69,7 +71,7 @@ function toGamma(channel: number): number {
 }
 
 /** WCAG 2.1's relative luminance, from linear-light sRGB. */
-function relativeLuminance([red, green, blue]: readonly [number, number, number]): number {
+function relativeLuminance([red, green, blue]: Channels): number {
   return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
 }
 
@@ -78,9 +80,7 @@ function relativeLuminance([red, green, blue]: readonly [number, number, number]
  * precision on purpose: rounding them moves a converted colour by more than
  * the rounding of the declaration itself.
  */
-function linearToOklch(
-  linear: readonly [number, number, number],
-): Omit<TokenColour, "relativeLuminance"> {
+function linearToOklch(linear: Channels): Omit<TokenColour, "relativeLuminance"> {
   const [red, green, blue] = linear;
 
   const long = Math.cbrt(0.4122214708 * red + 0.5363325363 * green + 0.0514459929 * blue);
@@ -101,11 +101,7 @@ function linearToOklch(
   };
 }
 
-function oklchToLinear(colour: Omit<TokenColour, "relativeLuminance">): readonly [
-  number,
-  number,
-  number,
-] {
+function oklchToLinear(colour: Omit<TokenColour, "relativeLuminance">): Channels {
   const radians = (colour.hue * Math.PI) / 180;
   const a = colour.chroma * Math.cos(radians);
   const b = colour.chroma * Math.sin(radians);
@@ -126,10 +122,12 @@ function clamp(value: number, low: number, high: number): number {
 }
 
 /**
- * The precision a declaration is rounded to, chosen so the round trip is
- * lossless: at five decimals of lightness and chroma and two of hue, every
- * sRGB hex colour comes back as itself. Fewer decimals lose a channel step,
- * which is visible on a large flat surface.
+ * The precision a declaration is rounded to.
+ *
+ * The tolerance promised to a caller is one 8-bit channel step, and these
+ * decimals are what keeps it: sampling the sRGB cube at this precision finds
+ * no colour that moves at all, where four decimals of chroma loses a step and
+ * one decimal of hue loses three — visible on a large flat surface.
  */
 const LIGHTNESS_DECIMALS = 5;
 const CHROMA_DECIMALS = 5;
@@ -148,7 +146,7 @@ export function hexToOklch(value: string): TokenColour | null {
     return null;
   }
 
-  const linear = channelsOf(value).map(toLinear) as unknown as readonly [number, number, number];
+  const linear = mapChannels(channelsOf(value), toLinear);
 
   return { ...linearToOklch(linear), relativeLuminance: relativeLuminance(linear) };
 }
@@ -165,9 +163,9 @@ export function tokenColour(
   const lightness = round(unroundedLightness, LIGHTNESS_DECIMALS);
   const chroma = round(unroundedChroma, CHROMA_DECIMALS);
   const hue = round(unroundedHue, HUE_DECIMALS);
-  const linear = oklchToLinear({ lightness, chroma, hue }).map((channel) =>
+  const linear = mapChannels(oklchToLinear({ lightness, chroma, hue }), (channel) =>
     clamp(channel, 0, 1),
-  ) as unknown as readonly [number, number, number];
+  );
 
   return { lightness, chroma, hue, relativeLuminance: relativeLuminance(linear) };
 }
@@ -218,8 +216,21 @@ export const WCAG_AA_CONTRAST = 4.5;
 export const FOREGROUND_ON_DARK: TokenColour = tokenColour(0.985, 0, 0);
 export const FOREGROUND_ON_LIGHT: TokenColour = tokenColour(0.21, 0, 0);
 
-/** WCAG 2.1's contrast ratio between two relative luminances. */
-export function contrastRatio(one: TokenColour, other: TokenColour): number {
+/**
+ * The platform theme's own red, as `:root` declares `--destructive` in
+ * `src/app/globals.css`.
+ *
+ * It lives here rather than with the emitter because this is the module the
+ * colour-literal guard exempts: danger is semantic and a municipality does not
+ * choose it (§17.2 maps the three stored colours and no more), so it is a
+ * colour spelled out, and every colour spelled out is spelled here.
+ * `tests/unit/branding-token-declarations.test.ts` holds it against the
+ * stylesheet so the two cannot drift.
+ */
+export const DESTRUCTIVE: TokenColour = tokenColour(0.577, 0.222, 27.3);
+
+/** WCAG 2.1's contrast ratio between two colours. */
+function contrastRatio(one: TokenColour, other: TokenColour): number {
   const lighter = Math.max(one.relativeLuminance, other.relativeLuminance);
   const darker = Math.min(one.relativeLuminance, other.relativeLuminance);
 

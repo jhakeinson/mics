@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { HEX_LITERAL, PALETTE_CLASS } from "../helpers/colour-literals";
+import { HEX_LITERAL, OKLCH_LITERAL, PALETTE_CLASS } from "../helpers/colour-literals";
 
 const sourceDirectory = fileURLToPath(new URL("../../src", import.meta.url));
 
@@ -80,6 +80,10 @@ describe("the branding modules emit no colour of their own", () => {
 
   it.each(brandingFiles)("%s contains no Tailwind palette class", (_name, path) => {
     expect(readFileSync(path, "utf8")).not.toMatch(PALETTE_CLASS);
+  });
+
+  it.each(brandingFiles)("%s spells out no oklch value either", (_name, path) => {
+    expect(readFileSync(path, "utf8")).not.toMatch(OKLCH_LITERAL);
   });
 
   it.each(BRANDING_EXEMPTIONS)("%s says why it is exempt", (name) => {

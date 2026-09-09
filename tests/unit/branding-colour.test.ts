@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import { declaredToken } from "../helpers/design-tokens-css";
+
 import {
   FOREGROUND_ON_DARK,
   FOREGROUND_ON_LIGHT,
@@ -149,5 +151,28 @@ describe("pairing a surface with a readable foreground", () => {
   // unreadable palette must not be publishable.
   it.each(["#808080", "#7a7a7a", "#e11d48"])("refuses %s, which neither can carry", (hex) => {
     expect(readableForeground(hexToOklch(hex)!)).toBeNull();
+  });
+});
+
+/** The `L` of an `oklch(L C H)` declaration in the platform theme. */
+function declaredLightness(token: string): number {
+  const declaration = declaredToken(":root", token);
+
+  expect(declaration, `--${token} is missing from globals.css`).toBeDefined();
+  return Number(/^oklch\(\s*([0-9.]+)/.exec(declaration ?? "")?.[1]);
+}
+
+/**
+ * The colours this module spells out are the platform theme's, and the theme
+ * lives in the stylesheet. Pinned against it so an edit there cannot leave a
+ * branded tenant paired against a text colour the platform no longer uses —
+ * on lightness, because these are the theme's colours as neutrals: the pairing
+ * is decided on lightness alone, so borrowing the theme's slight tint would
+ * move the readability verdict with the hue.
+ */
+describe("the text colours the module pairs a surface against", () => {
+  it("are the theme's own text lightnesses", () => {
+    expect(FOREGROUND_ON_LIGHT.lightness).toBe(declaredLightness("foreground"));
+    expect(FOREGROUND_ON_DARK.lightness).toBe(declaredLightness("primary-foreground"));
   });
 });
