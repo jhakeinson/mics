@@ -1,0 +1,90 @@
+import { verifyWebhook } from "@clerk/nextjs/webhooks";
+import { NextRequest } from "next/server";
+
+import { serverEnv } from "@/lib/env";
+import { AppError } from "@/lib/errors/app-error";
+
+/**
+ * The one thing that makes the mirror's only writer trustworthy: Clerk's Svix
+ * signature over the raw request body (PRD §16.3).
+ *
+ * This route answers without a session — there is no actor and no hostname to
+ * resolve a tenant from — so the signature is the entire authorization for it.
+ * An unsigned or wrongly signed request writes nothing, which is what keeps the
+ * mirror unwritable by anyone but Clerk.
+ *
+ * Its own file, and the only one in the codebase that imports Clerk's webhook
+ * verifier, for the reason `tests/unit/clerk-sdk-boundary.test.ts` pins: the
+ * signature is verified once, by the SDK, and never by a hand-rolled HMAC —
+ * a second implementation of a signature check is a second thing that can be
+ * subtly wrong.
+ */
+
+/** Svix's delivery id, and the key `processed_webhook_events` is on (ADR-0005). */
+export const SVIX_MESSAGE_ID_HEADER = "svix-id";
+
+export type VerifiedWebhook = {
+  readonly messageId: string;
+  /**
+   * The verified event, still `unknown`: `readMembershipEvent` decides what
+   * shape it is, in one place (CODING_STANDARDS 2.4).
+   */
+  readonly payload: unknown;
+};
+
+/**
+ * Verifies the request and returns what it carried, or throws the refusal.
+ *
+ * `UNAUTHENTICATED` for a bad or absent signature, which is what it is: the
+ * caller failed to prove who they are. The refusal says nothing about *why* —
+ * a missing header, a stale timestamp and a wrong digest are one answer — and
+ * the detail goes to the log against the request's correlation id (§85, §86,
+ * CODING_STANDARDS 7.1).
+ *
+ * An unconfigured signing secret is `INTERNAL_ERROR` rather than a refusal: a
+ * deployment that cannot verify anything is misconfigured on our side, and
+ * reporting it as a rejected signature would have an operator looking at
+ * Clerk's dashboard for a fault that is in ours. Read through `serverEnv()`
+ * rather than left to the SDK's own `process.env` lookup
+ * (CODING_STANDARDS 3.1), which is also what makes the absence visible here
+ * instead of arriving as a thrown string from inside the SDK.
+ */
+export async function verifyClerkWebhook(request: Request): Promise<VerifiedWebhook> {
+  const signingSecret = serverEnv().CLERK_WEBHOOK_SIGNING_SECRET;
+
+  if (signingSecret === undefined) {
+    throw new AppError("INTERNAL_ERROR", {
+      detail: "CLERK_WEBHOOK_SIGNING_SECRET is not configured, so no webhook can be verified",
+      logFields: { failureReason: "WEBHOOK_SECRET_ABSENT" },
+    });
+  }
+
+  const messageId = request.headers.get(SVIX_MESSAGE_ID_HEADER)?.trim();
+
+  if (!messageId) {
+    // Checked here as well as inside the verifier, because the id is what the
+    // ledger is keyed by: a verified event with no delivery id could not be
+    // recorded as processed, so there would be nothing to make it idempotent.
+    throw new AppError("UNAUTHENTICATED", {
+      detail: `A webhook arrived with no ${SVIX_MESSAGE_ID_HEADER} header`,
+      logFields: { refusalReason: "WEBHOOK_MESSAGE_ID_ABSENT" },
+    });
+  }
+
+  try {
+    // Wrapped rather than passed through: `verifyWebhook` accepts a
+    // `NextRequest`, and while the plain web `Request` a handler is typed for is
+    // one at runtime, the declared parameter is narrower. The wrapper transfers
+    // the body stream, and only the verifier reads it — the raw bytes are what
+    // the signature is over, so nothing may consume them first.
+    const verified = await verifyWebhook(new NextRequest(request), { signingSecret });
+
+    return { messageId, payload: verified };
+  } catch (cause) {
+    throw new AppError("UNAUTHENTICATED", {
+      detail: "A webhook's Svix signature did not verify",
+      logFields: { refusalReason: "WEBHOOK_SIGNATURE_INVALID", messageId },
+      cause,
+    });
+  }
+}

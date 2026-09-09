@@ -116,6 +116,8 @@ const QUERY_BUILDERS: Record<string, string> = {
     "the tenant register itself: `municipalities` has no `municipality_id` to filter by, and its platform scope is enforced by the `PlatformContext` every function takes (#29)",
   "src/modules/barangays/repository.ts":
     "a repository, which applies it: the tenant's own barangays, and the tenant predicate is on its writes as well as its reads because an id is not an authorization (#57, §55, §61)",
+  "src/modules/users/repository.ts":
+    "the mirror's storage and its webhook ledger: it has no request context to take a tenant from, so it resolves the municipality from the organization id Clerk signed and then writes it rather than filtering by it (#58, §16.2, ADR-0005)",
   "src/modules/feature-flags/repository.ts":
     "a repository, which applies it: a tenant's applicable flags are its own overrides plus the platform-wide defaults it inherits, which `tenantOwnedOrGlobal` is for (#48, §29)",
 };

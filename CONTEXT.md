@@ -122,3 +122,29 @@ administrator rather than by the platform, and audited as any other flag change
 is (§37). Distinct from a *rollout*, which is the platform's decision about
 which tenants a capability reaches.
 _Avoid_: Opt-in, subscription, tenant rollout, enablement
+
+**Users Mirror**:
+The `users` table — MICS's own copy of Clerk organization membership, plus the
+`barangay_id` Clerk has no field for (§16.2, §22.1). A **read model**: it
+answers *who are this tenant's users*, *which barangay is this one scoped to*
+and *what role did this actor hold at the time*, and it is never consulted for
+a permission decision, which comes from the session claims (§16.1). Written
+only by the membership webhook.
+_Avoid_: User table (understates that it is a copy), user cache, member
+directory
+
+**Membership Delivery**:
+One Svix call from Clerk carrying one `organizationMembership.*` event. The
+*delivery* is what is made idempotent — its `svix-id` is the ledger's key —
+while the *event* is what is ordered, by Clerk's own `updated_at`. Delivery is
+at-least-once and unordered, so the two hazards have two separate answers
+(ADR-0005).
+_Avoid_: Webhook (ambiguous between the endpoint, the delivery and the event),
+message
+
+**Webhook Ledger**:
+`processed_webhook_events`, the record of which Svix message ids have been
+applied. Claimed in the same transaction as the mirror write, so a redelivery
+finds the id present and does nothing, and a failed write leaves no id behind
+to suppress the retry (§84).
+_Avoid_: Idempotency table, dedupe table, event log (that is the audit trail)

@@ -14,9 +14,15 @@ const serverSchema = z.object({
   DATABASE_URL_UNPOOLED: z.string().url(),
 
   CLERK_SECRET_KEY: z.string().min(1),
-  // `.env.example` ships this blank, and a blank value means the same thing as
-  // an unset one: webhooks are not configured yet (PRD §16.3). Without the
-  // transform, `min(1)` rejects the blank and nothing can read the env at all.
+  // The Svix signing secret the membership webhook verifies against — the
+  // whole authorization for the mirror's only writer (PRD §16.3, #58).
+  //
+  // Optional and blank-tolerant, because the tracked templates ship it blank
+  // (CODING_STANDARDS 3.2) and a blank value means the same thing as an unset
+  // one: webhooks are not configured in this deployment. Without the transform,
+  // `min(1)` rejects the blank and nothing can read the env at all. The route
+  // reports an absent secret as a fault of ours rather than as a rejected
+  // signature — see `verifyClerkWebhook`.
   CLERK_WEBHOOK_SIGNING_SECRET: z
     .string()
     .optional()

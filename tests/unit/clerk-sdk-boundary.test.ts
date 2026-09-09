@@ -18,7 +18,15 @@ import { describe, expect, it } from "vitest";
 
 const SOURCE_ROOT = join(process.cwd(), "src");
 
-/** The files allowed to import Clerk's server SDK, and why each one is. */
+/**
+ * The files allowed to import Clerk's server SDK, and why each one is.
+ *
+ * The specifier the check below matches is `@clerk/nextjs/server` *or*
+ * `@clerk/nextjs/webhooks`. It was the first alone until #58, and widening it
+ * tightens the pin rather than relaxing it: the webhook verifier is server SDK
+ * too, and a list that did not see it would have let the one file that verifies
+ * a signature import Clerk without appearing here.
+ */
 const CLERK_SERVER_IMPORTERS = [
   // The one resolution: `auth()` for the claims, `clerkClient()` for the
   // membership the §20.1 re-scoping needs.
@@ -32,6 +40,11 @@ const CLERK_SERVER_IMPORTERS = [
   "src/modules/municipalities/organizations.ts",
   // `clerkMiddleware` itself, plus the route matcher it consults.
   "src/proxy.ts",
+  // The Svix signature over the webhook body (#58, §16.3) — `verifyWebhook`
+  // from `@clerk/nextjs/webhooks`. It earns a line for the same reason session
+  // resolution does: the signature is verified once, by the SDK, and a
+  // hand-rolled HMAC would be a second unverified verification.
+  "src/modules/users/clerk-signature.ts",
 ];
 
 /** Ways a session token gets parsed by hand instead of verified by the SDK. */
@@ -63,9 +76,9 @@ const files = sourceFiles(SOURCE_ROOT).map((file) => ({
 }));
 
 describe("Clerk's server SDK", () => {
-  it("is imported only where session resolution and the proxy need it", () => {
+  it("is imported only where session resolution, the proxy and the webhook need it", () => {
     const importers = files
-      .filter(({ source }) => /from "@clerk\/nextjs\/server"/.test(source))
+      .filter(({ source }) => /from "@clerk\/nextjs\/(?:server|webhooks)"/.test(source))
       .map(({ path }) => path);
 
     expect(importers.sort()).toEqual([...CLERK_SERVER_IMPORTERS].sort());
