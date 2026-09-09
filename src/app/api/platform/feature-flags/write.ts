@@ -1,11 +1,10 @@
-import { z } from "zod";
-
 import { transactionalDb } from "@/db/client";
 import { readJsonBody } from "@/lib/api/body";
 import type { PlatformContext } from "@/lib/api/platform-route";
 import { apiSuccess } from "@/lib/api/response";
-import { FEATURE_FLAG_KEYS } from "@/lib/feature-flags/registry";
-import { writeFeatureFlag, writeFeatureFlagInput } from "@/modules/feature-flags";
+import { featureFlagKeyInput, writeFeatureFlag, writeFeatureFlagInput } from "@/modules/feature-flags";
+
+import type { FeatureFlagKey } from "@/lib/feature-flags/registry";
 
 import type { FeatureFlagWritePayload } from "./payload";
 
@@ -24,25 +23,14 @@ import type { FeatureFlagWritePayload } from "./payload";
  *
  * A key outside it is `VALIDATION_FAILED` and not `NOT_FOUND`: the route
  * exists and the caller named a capability the platform does not declare
- * (§85). Parsed before it reaches a query for the reason
- * `municipalityRouteId` is, and shared by every `/api/platform/feature-flags/…`
- * handler so one of them cannot forget it.
+ * (§85). Parsed before it reaches a query for the reason `uuidRouteParam` is,
+ * and shared by every `/api/platform/feature-flags/…` handler so one of them
+ * cannot forget it.
  */
-const keySchema = z.enum(FEATURE_FLAG_KEYS);
-
 export async function featureFlagRouteKey(
   params: Promise<{ key: string }>,
-): Promise<z.infer<typeof keySchema>> {
-  return keySchema.parse((await params).key);
-}
-
-/** The municipality an override is written for. A UUID, or it never named one. */
-const municipalityIdSchema = z.uuid();
-
-export async function overrideRouteMunicipalityId(
-  params: Promise<{ municipalityId: string }>,
-): Promise<string> {
-  return municipalityIdSchema.parse((await params).municipalityId);
+): Promise<FeatureFlagKey> {
+  return featureFlagKeyInput.parse((await params).key);
 }
 
 /**
@@ -55,7 +43,7 @@ export async function overrideRouteMunicipalityId(
 export async function writeFeatureFlagRoute(
   context: PlatformContext,
   request: Request,
-  target: { key: z.infer<typeof keySchema>; municipalityId: string | null },
+  target: { key: FeatureFlagKey; municipalityId: string | null },
 ): Promise<Response> {
   const input = writeFeatureFlagInput.parse(await readJsonBody(request));
   const { row, action } = await writeFeatureFlag(context, transactionalDb(), target, input);

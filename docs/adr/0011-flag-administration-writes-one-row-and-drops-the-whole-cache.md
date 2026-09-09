@@ -37,6 +37,20 @@ restart. This is what makes the writing instance's own next evaluation correct;
 every other instance is stale for at most one TTL, which ADR-0010 already
 accepts.
 
+The audit row diffs the three dimensions the administrator writes, not the two
+columns they land in — so a change to §27's targeting reads as
+`changedFields: ["roles"]` rather than as a `config` that moved for reasons the
+trail does not say. §46 asks the trail to name what changed, and "the column"
+is not what changed.
+
+§37 spells its events `FEATURE_FLAG_UPDATED`; the stored `action` is
+`feature_flag.updated`. The constants carry the PRD's names and the values
+carry the `entity.action` spelling the trail already uses for
+`municipality.created`, which `src/modules/audit/writer.ts` documents. One
+convention in one column is worth more than a literal match: a reader greps
+`audit_logs.action` across every phase, and two spellings in it would be two
+greps forever.
+
 The audit row names the tenant the change was about. `audit_logs.municipality_id`
 is null for a global default, which belongs to no tenant, and carries the
 municipality for an override — §37's own example is "Municipality: San Roque" —

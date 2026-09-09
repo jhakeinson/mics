@@ -40,7 +40,7 @@ export const featureFlagKeyInput = z.enum(FEATURE_FLAG_KEYS);
  * unknown one is a `VALIDATION_FAILED` naming the field rather than a driver
  * error about an enum (CODING_STANDARDS 7.1).
  */
-export const featureFlagEnvironmentInput = z.enum(FEATURE_FLAG_ENVIRONMENTS);
+const featureFlagEnvironmentInput = z.enum(FEATURE_FLAG_ENVIRONMENTS);
 
 /**
  * §28's per-feature configuration: a JSON *object* or nothing.
@@ -59,7 +59,7 @@ export const featureFlagEnvironmentInput = z.enum(FEATURE_FLAG_ENVIRONMENTS);
  * and clear it at once, and the loser would be whichever the merge happened to
  * apply second.
  */
-export const featureFlagConfigInput = z
+const featureFlagConfigInput = z
   .record(z.string(), z.unknown())
   .refine((config) => !Object.hasOwn(config, ROLE_TARGETING_KEY), {
     message: `Role targeting is written as "roles", not inside "config".`,
@@ -79,7 +79,7 @@ export const featureFlagConfigInput = z
  * decides whether a capability exists, never whether this user may invoke it
  * (§33, CODING_STANDARDS 1.5).
  */
-export const featureFlagRolesInput = z.array(z.enum(ORGANIZATION_ROLES)).nullable();
+const featureFlagRolesInput = z.array(z.enum(ORGANIZATION_ROLES)).nullable();
 
 /**
  * One write, at whichever layer §29 puts it — the route decides the layer by

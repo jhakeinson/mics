@@ -35,10 +35,12 @@ export {
   readFeatureFlagRollout,
   readFeatureFlagSummaries,
   writeFeatureFlag,
+  type FeatureFlagAuditAction,
   type FeatureFlagTarget,
   type FeatureFlagWrite,
 } from "./administration";
 export {
+  featureFlagKeyInput,
   writeFeatureFlagInput,
   type WriteFeatureFlagInput,
 } from "./contract";

@@ -1,10 +1,7 @@
 import { platformRoute } from "@/lib/api/platform-route";
+import { uuidRouteParam } from "@/lib/api/route-params";
 
-import {
-  featureFlagRouteKey,
-  overrideRouteMunicipalityId,
-  writeFeatureFlagRoute,
-} from "../../../write";
+import { featureFlagRouteKey, writeFeatureFlagRoute } from "../../../write";
 
 /**
  * One municipality's override (PRD §26, §29, §36) — the row that turns a
@@ -29,7 +26,7 @@ export const PUT = platformRoute(
   ) => {
     const [key, municipalityId] = await Promise.all([
       featureFlagRouteKey(routeContext.params),
-      overrideRouteMunicipalityId(routeContext.params),
+      uuidRouteParam(routeContext.params, "municipalityId"),
     ]);
 
     return writeFeatureFlagRoute(context, request, { key, municipalityId });

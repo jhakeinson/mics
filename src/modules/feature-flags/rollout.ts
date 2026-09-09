@@ -11,7 +11,7 @@ import { parseRoleTargeting } from "@/lib/feature-flags/targeting";
 import type { MunicipalityRecord } from "@/modules/municipalities";
 
 import type { FeatureFlagRow } from "./repository";
-import { layerFeatureFlag } from "./resolution";
+import { layerFeatureFlag, type LayeredFeatureFlag } from "./resolution";
 
 /**
  * §36's rollout status: which municipalities have this flag on, and how each
@@ -53,8 +53,8 @@ export type FeatureFlagState = {
    * configured", which is also how a malformed value reads.
    */
   readonly roles: readonly string[] | null;
-  /** Which of §29's layers decided it. */
-  readonly layer: "REGISTRY_DEFAULT" | "GLOBAL" | "MUNICIPALITY";
+  /** Which of §29's layers decided it — every one but the actor-dependent last. */
+  readonly layer: LayeredFeatureFlag["layer"];
   /** When the deciding row last changed, or null when no row decided it. */
   readonly updatedAt: Date | null;
 };
@@ -176,24 +176,47 @@ export function featureFlagRollout(
  * environments, and nesting every tenant under each would be the same data as
  * the rollout view above, five times over, for a screen nobody reads that way.
  * The rollout view is one request away.
+ *
+ * Counted from the rows rather than by building each municipality's answer and
+ * filtering it, which is the same arithmetic without the array: an override is
+ * a row naming a municipality, and a municipality is on when its own row says
+ * so or, having none, when the global default does.
  */
 export function featureFlagSummaries(
   rows: readonly FeatureFlagRow[],
   municipalities: readonly RolloutMunicipality[],
 ): FeatureFlagSummary[] {
   return FEATURE_FLAG_KEYS.map((key) => {
-    const rollout = featureFlagRollout(key, rows, municipalities);
+    const forKey = rows.filter((row) => row.key === key);
 
     return {
       key,
       delegable: FEATURE_FLAGS[key].delegable,
       municipalities: municipalities.length,
-      environments: rollout.environments.map((environment) => ({
-        environment: environment.environment,
-        default: environment.default,
-        overrides: environment.municipalities.filter((entry) => entry.overridden).length,
-        enabled: environment.enabledMunicipalityIds.length,
-      })),
+      environments: FEATURE_FLAG_ENVIRONMENTS.map((environment) => {
+        const inEnvironment = forKey.filter((row) => row.environment === environment);
+        const global = inEnvironment.find((row) => row.municipalityId === null);
+        const overrides = new Map(
+          inEnvironment
+            .filter((row) => row.municipalityId !== null)
+            .map((row) => [row.municipalityId, row]),
+        );
+
+        const enabled = municipalities.filter(
+          (municipality) =>
+            layerFeatureFlag(key, global, overrides.get(municipality.id)).enabled,
+        ).length;
+
+        return {
+          environment,
+          default: stateOf(key, global, undefined),
+          // Only the rows naming a municipality the register still holds: a
+          // row for a tenant that is gone is not an override of anything.
+          overrides: municipalities.filter((municipality) => overrides.has(municipality.id))
+            .length,
+          enabled,
+        };
+      }),
     };
   });
 }

@@ -106,6 +106,13 @@ const { trustedRequestHeaders } = await import("@/proxy");
 const { currentScopeKey } = await import("@/lib/api/server-fetch");
 const { SCOPE_KEY_PARAM } = await import("@/lib/api/scope-key");
 const { PLATFORM_ROLE_METADATA_KEY, SUPER_ADMIN_ROLE } = await import("@/modules/auth");
+const {
+  FEATURE_FLAG_CREATED,
+  FEATURE_FLAG_DISABLED,
+  FEATURE_FLAG_ENABLED,
+  FEATURE_FLAG_ENTITY_TYPE,
+  FEATURE_FLAG_UPDATED,
+} = await import("@/modules/feature-flags");
 const { featureFlagRowCache } = await import("@/modules/feature-flags/source");
 const { GET: LIST } = await import("@/app/api/platform/feature-flags/route");
 const { GET: ROLLOUT, PUT: WRITE_DEFAULT } = await import(
@@ -308,7 +315,7 @@ const flagAudit = () =>
   db
     .select()
     .from(auditLogs)
-    .where(eq(auditLogs.entityType, "feature_flag"))
+    .where(eq(auditLogs.entityType, FEATURE_FLAG_ENTITY_TYPE))
     .orderBy(auditLogs.createdAt, auditLogs.id);
 
 beforeAll(async () => {
@@ -586,9 +593,9 @@ describe("the audit row every change leaves (§37, §84)", () => {
     const [event] = await flagAudit();
 
     expect(event).toMatchObject({
-      entityType: "feature_flag",
+      entityType: FEATURE_FLAG_ENTITY_TYPE,
       entityId: (await flagRow(sanRoqueId))!.id,
-      action: "feature_flag.created",
+      action: FEATURE_FLAG_CREATED,
       // §37's "Municipality: San Roque": the tenant the change was about.
       municipalityId: sanRoqueId,
       actorRole: SUPER_ADMIN_ROLE,
@@ -610,8 +617,8 @@ describe("the audit row every change leaves (§37, §84)", () => {
     const events = await flagAudit();
 
     expect(events.map((event) => event.action)).toEqual([
-      "feature_flag.enabled",
-      "feature_flag.disabled",
+      FEATURE_FLAG_ENABLED,
+      FEATURE_FLAG_DISABLED,
     ]);
     // §37's before and after, on the row that turned it off again.
     expect(events.at(-1)).toMatchObject({
@@ -620,6 +627,43 @@ describe("the audit row every change leaves (§37, §84)", () => {
       changedFields: ["enabled"],
       // A global default belongs to no tenant.
       municipalityId: null,
+    });
+  });
+
+  it("names role targeting as the field that changed, not the column (ADR-0009)", async () => {
+    asSuperAdmin();
+
+    await writeDefault(KEY, { environment: ENVIRONMENT, enabled: true });
+    await writeDefault(KEY, { environment: ENVIRONMENT, roles: [MUNICIPAL_ADMIN] });
+
+    // `roles` and `config` share one column, and the trail is meant to say
+    // which of the two an administrator moved (§46).
+    expect((await flagAudit()).at(-1)).toMatchObject({
+      action: FEATURE_FLAG_UPDATED,
+      previousValues: { roles: null },
+      newValues: { roles: [MUNICIPAL_ADMIN] },
+      changedFields: ["roles"],
+    });
+  });
+
+  it("records a write that changes nothing, because the invocation is the fact", async () => {
+    asSuperAdmin();
+
+    await writeDefault(KEY, { environment: ENVIRONMENT, enabled: true });
+    // The same value again: the contract admits it — the caller named a field
+    // — and §46's diff is empty, so the row records who asked and no change.
+    const response = await writeDefault(KEY, { environment: ENVIRONMENT, enabled: true });
+    const events = await flagAudit();
+
+    expect(response.status).toBe(200);
+    expect(events.map((event) => event.action)).toEqual([
+      FEATURE_FLAG_ENABLED,
+      FEATURE_FLAG_UPDATED,
+    ]);
+    expect(events.at(-1)).toMatchObject({
+      previousValues: null,
+      newValues: null,
+      changedFields: null,
     });
   });
 
@@ -637,7 +681,7 @@ describe("the audit row every change leaves (§37, §84)", () => {
     });
 
     expect((await flagAudit()).at(-1)).toMatchObject({
-      action: "feature_flag.updated",
+      action: FEATURE_FLAG_UPDATED,
       previousValues: { config: { maxImportRows: 5000 } },
       newValues: { config: { maxImportRows: 10000 } },
       changedFields: ["config"],
@@ -782,7 +826,7 @@ describe("what a write may say (CODING_STANDARDS 2.4)", () => {
     expect(await flagAudit()).toEqual([]);
   });
 
-  it("refuses an override for a municipality that has been withdrawn (§47)", async () => {
+  it("still configures a withdrawn municipality, and says it is withdrawn", async () => {
     asSuperAdmin();
 
     await db
@@ -795,8 +839,18 @@ describe("what a write may say (CODING_STANDARDS 2.4)", () => {
       enabled: true,
     });
 
-    expect(response.status).toBe(409);
-    expect(await flagRow(exampleCityId)).toBeUndefined();
-    expect(await flagAudit()).toEqual([]);
+    // §47 archives rather than deletes, so the rows are still there and
+    // configuration about them costs nothing. What the rollout owes a reader
+    // is the status, so a tenant nobody is serving is not read as a live one.
+    expect(response.status).toBe(200);
+
+    asSuperAdmin();
+
+    const { data } = (await (await rolloutOf(KEY)).json()) as RolloutBody;
+    const environment = data?.environments.find((entry) => entry.environment === ENVIRONMENT);
+
+    expect(
+      environment?.municipalities.find((entry) => entry.id === exampleCityId),
+    ).toMatchObject({ status: "ARCHIVED", state: { enabled: true } });
   });
 });

@@ -207,7 +207,7 @@ export function createFeatureFlagRowCache({
     },
 
     clear(): void {
-      entries.clear();
+      this.invalidate();
       hits = 0;
       misses = 0;
       expirations = 0;

@@ -1,10 +1,10 @@
 import { transactionalDb } from "@/db/client";
 import { apiSuccess } from "@/lib/api/response";
 import { platformRoute } from "@/lib/api/platform-route";
+import { uuidRouteParam } from "@/lib/api/route-params";
 import { retryMunicipalityProvisioning } from "@/modules/municipalities";
 
 import { municipalityPayload } from "../../payload";
-import { municipalityRouteId } from "../../route-id";
 
 /**
  * Finishing a municipality that stopped at `PROVISIONING` (ADR-0005, §57).
@@ -17,7 +17,7 @@ import { municipalityRouteId } from "../../route-id";
 export const POST = platformRoute(
   "municipality.create",
   async (context, _request, routeContext: RouteContext<"/api/municipalities/[id]/retry">) => {
-    const id = await municipalityRouteId(routeContext.params);
+    const id = await uuidRouteParam(routeContext.params, "id");
     const municipality = await retryMunicipalityProvisioning(context, transactionalDb(), id);
 
     return apiSuccess(municipalityPayload(municipality));

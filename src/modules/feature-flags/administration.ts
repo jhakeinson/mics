@@ -3,7 +3,12 @@ import type { PlatformContext } from "@/lib/api/platform-route";
 import { AppError } from "@/lib/errors/app-error";
 import type { FeatureFlagKey } from "@/lib/feature-flags/registry";
 import { ROLE_TARGETING_KEY } from "@/lib/feature-flags/targeting";
-import { buildAuditDiff, platformAuditContext, writeAuditLog } from "@/modules/audit";
+import {
+  buildAuditDiff,
+  platformAuditContext,
+  writeAuditLog,
+  type AuditRecord,
+} from "@/modules/audit";
 import { findMunicipality, listMunicipalities } from "@/modules/municipalities";
 
 import type { WriteFeatureFlagInput } from "./contract";
@@ -60,6 +65,18 @@ export const FEATURE_FLAG_UPDATED = "feature_flag.updated";
 export const FEATURE_FLAG_ENABLED = "feature_flag.enabled";
 export const FEATURE_FLAG_DISABLED = "feature_flag.disabled";
 
+/**
+ * The four, as a type. `audit_logs.action` is `text` because §37's names grow
+ * with every phase, but the four this module may write are closed — so a
+ * caller reading the write's answer can switch on them, and a fifth spelling
+ * cannot appear by typo.
+ */
+export type FeatureFlagAuditAction =
+  | typeof FEATURE_FLAG_CREATED
+  | typeof FEATURE_FLAG_UPDATED
+  | typeof FEATURE_FLAG_ENABLED
+  | typeof FEATURE_FLAG_DISABLED;
+
 /** §46's entity type, in the PRD's own vocabulary (CODING_STANDARDS 9.3). */
 export const FEATURE_FLAG_ENTITY_TYPE = "feature_flag";
 
@@ -73,7 +90,7 @@ export type FeatureFlagTarget = {
 export type FeatureFlagWrite = {
   readonly row: FeatureFlagRow;
   /** The §37 event this write appended. */
-  readonly action: string;
+  readonly action: FeatureFlagAuditAction;
 };
 
 /**
@@ -105,7 +122,7 @@ export async function writeFeatureFlag(
 
   const write = await db.transaction(async (tx) => {
     if (target.municipalityId !== null) {
-      await requireWritableMunicipality(context, tx, target.municipalityId);
+      await requireMunicipality(context, tx, target.municipalityId);
     }
 
     const locked = await lockFeatureFlagRow(context, tx, rowKey);
@@ -122,13 +139,17 @@ export async function writeFeatureFlag(
         entityType: FEATURE_FLAG_ENTITY_TYPE,
         entityId: row.id,
         action,
-        // Built from §28's two mutable columns and not from the row, which
-        // also carries `updated_at` and the three columns identifying the row
-        // — none of which an administrator changed (§46). A create diffs
-        // against nothing, so both values are recorded in full.
+        // Diffed over the three dimensions the administrator writes rather
+        // than over §28's two columns. `config` and `roles` share one column
+        // (ADR-0009), so a column diff would report a rollout's role list
+        // changing as `changedFields: ["config"]` and hide the dimension the
+        // boundary deliberately separates — and §46's trail is meant to name
+        // what was changed. The row's other columns are absent for the same
+        // reason: `updated_at` and the three identifying columns are not
+        // anyone's edit.
         diff: buildAuditDiff(
-          previous === null ? null : { enabled: previous.enabled, config: previous.config },
-          values,
+          previous === null ? null : auditableValues(previous),
+          auditableValues(values),
         ),
       },
     );
@@ -191,17 +212,17 @@ async function rolloutMunicipalities(
 }
 
 /**
- * Refuses an override for a municipality that is not there, and for one that
- * has been withdrawn.
+ * Refuses an override for a municipality that is not there.
  *
- * The withdrawal is the same rule §57's edit follows: an `ARCHIVED`
- * municipality is no longer being served, so switching a capability on for it
- * would append a rollout decision about a tenant nobody can reach. The
- * existence check is what keeps the table free of overrides for ids that never
- * named anything — rows nothing would ever evaluate and nothing would ever
- * clean up.
+ * The check is what keeps the table free of overrides for ids that never named
+ * anything — rows nothing would ever evaluate and nothing would ever clean up,
+ * since §28's cascade only fires for a municipality that existed. A withdrawn
+ * one is *not* refused: §47 archives rather than deletes, its rows are still
+ * there, and configuration about a tenant nobody is serving costs nothing —
+ * the rollout view carries each municipality's `status` so a reader can see
+ * which of them that is.
  */
-async function requireWritableMunicipality(
+async function requireMunicipality(
   context: PlatformContext,
   db: SchemaDatabase,
   municipalityId: string,
@@ -214,13 +235,30 @@ async function requireWritableMunicipality(
       logFields: { municipalityId },
     });
   }
+}
 
-  if (municipality.status === "ARCHIVED") {
-    throw new AppError("CONFLICT", {
-      detail: "An archived municipality has no feature flags to configure",
-      logFields: { municipalityId, status: municipality.status },
-    });
-  }
+/**
+ * What the audit row reports: the three dimensions §36 writes, out of §28's
+ * two columns.
+ *
+ * `config` is the feature's own parameters with §27's targeting taken out, and
+ * `roles` is that targeting on its own, so the trail says which of the two an
+ * administrator moved. Both are `null` when absent, which is the value
+ * `buildAuditDiff` needs to record a cleared field rather than an unsupplied
+ * one.
+ */
+function auditableValues(values: { enabled: boolean; config: unknown }): AuditRecord {
+  const stored = asConfigObject(values.config);
+  const parameters = withoutTargeting(stored);
+  const roles = Object.hasOwn(stored, ROLE_TARGETING_KEY)
+    ? stored[ROLE_TARGETING_KEY]
+    : null;
+
+  return {
+    enabled: values.enabled,
+    config: Object.keys(parameters).length === 0 ? null : parameters,
+    roles: roles ?? null,
+  };
 }
 
 /**
@@ -349,7 +387,10 @@ function concurrentWrite(rowKey: FeatureFlagRowKey): AppError {
  * is the transition — on, off, or neither — because that is what an operator
  * greps the trail for when a capability appeared somewhere it should not have.
  */
-function eventFor(previous: FeatureFlagRow | null, row: FeatureFlagRow): string {
+function eventFor(
+  previous: FeatureFlagRow | null,
+  row: FeatureFlagRow,
+): FeatureFlagAuditAction {
   if (previous === null) {
     return FEATURE_FLAG_CREATED;
   }

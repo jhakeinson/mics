@@ -1,5 +1,7 @@
+import type { FeatureFlagEnvironment } from "@/lib/feature-flags/environment";
 import type {
   EnvironmentRollout,
+  FeatureFlagAuditAction,
   FeatureFlagEnvironmentSummary,
   FeatureFlagRollout,
   FeatureFlagState,
@@ -104,10 +106,10 @@ export function featureFlagSummaryPayload(
 export type FeatureFlagWritePayload = {
   key: string;
   municipalityId: string | null;
-  environment: string;
+  environment: FeatureFlagEnvironment;
   enabled: boolean;
   config: unknown;
   /** §37's event this write appended, so the caller can quote it. */
-  action: string;
+  action: FeatureFlagAuditAction;
   updatedAt: string;
 };

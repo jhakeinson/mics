@@ -1,10 +1,10 @@
 import { transactionalDb } from "@/db/client";
 import { platformRoute } from "@/lib/api/platform-route";
+import { uuidRouteParam } from "@/lib/api/route-params";
 import { apiSuccess } from "@/lib/api/response";
 import { archiveMunicipality } from "@/modules/municipalities";
 
 import { municipalityPayload } from "../../payload";
-import { municipalityRouteId } from "../../route-id";
 
 /**
  * Withdrawing a municipality (PRD §57, `municipality.archive` in §21.4).
@@ -22,7 +22,7 @@ import { municipalityRouteId } from "../../route-id";
 export const POST = platformRoute(
   "municipality.archive",
   async (context, _request, routeContext: RouteContext<"/api/municipalities/[id]/archive">) => {
-    const id = await municipalityRouteId(routeContext.params);
+    const id = await uuidRouteParam(routeContext.params, "id");
     const municipality = await archiveMunicipality(context, transactionalDb(), id);
 
     return apiSuccess(municipalityPayload(municipality));
