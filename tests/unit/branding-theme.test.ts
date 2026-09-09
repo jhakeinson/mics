@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import { tenantThemeStyle } from "@/modules/branding/theme";
-import { brandingTokenDeclarations } from "@/modules/branding/token-declarations";
+import {
+  type BrandPalette,
+  brandingTokenDeclarations,
+} from "@/modules/branding/token-declarations";
 import { DESIGN_TOKEN_NAMES } from "@/modules/branding/tokens";
+import type { TenantBranding } from "@/modules/tenants/resolution";
 
 /**
  * The decision the root layout delegates: whether this tenant's stored
@@ -20,6 +24,33 @@ const SEEDED_PALETTE = {
   secondaryColor: "#0f172a",
   accentColor: "#0e7490",
 } as const;
+
+/**
+ * The resolver describes a row and the branding module describes what it
+ * accepts, and the two agree structurally rather than by import — which is
+ * what keeps the tenancy module from depending on the branding module for a
+ * type. Nothing would fail if one side renamed a field, so the agreement is
+ * pinned here: this map does not compile if either type's field names move.
+ */
+const FIELD_AGREEMENT: Readonly<Record<keyof BrandPalette, keyof TenantBranding>> = {
+  primaryColor: "primaryColor",
+  secondaryColor: "secondaryColor",
+  accentColor: "accentColor",
+};
+
+describe("the palette the tenant resolver carries", () => {
+  it("is the palette the emitter accepts, field for field", () => {
+    expect(Object.entries(FIELD_AGREEMENT).every(([row, input]) => row === input)).toBe(
+      true,
+    );
+
+    // And a row shaped as the resolver returns it emits, rather than merely
+    // typechecking.
+    const resolved: TenantBranding = { ...SEEDED_PALETTE };
+
+    expect(tenantThemeStyle(resolved)).toBeDefined();
+  });
+});
 
 describe("a branded tenant", () => {
   it("becomes a custom property for every token in the contract", () => {

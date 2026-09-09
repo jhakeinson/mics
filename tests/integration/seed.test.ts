@@ -205,8 +205,14 @@ it("adds no second hostname after an administrator renames one", async () => {
     orderBy: asc(municipalityDomains.hostname),
   });
 
-  expect(domains.map((domain) => domain.hostname)).toEqual(
-    [...DEMO_MUNICIPALITIES.slice(1).map((demo) => demo.domain.hostname), "sanroque.gov.ph"].sort(),
+  // Both sides through the same comparator: the query orders by SQL `asc` and
+  // this by JavaScript's default sort, which agree on these hostnames and are
+  // not guaranteed to agree on a hostname somebody adds later.
+  expect(domains.map((domain) => domain.hostname).sort()).toEqual(
+    [
+      ...DEMO_MUNICIPALITIES.slice(1).map((demo) => demo.domain.hostname),
+      "sanroque.gov.ph",
+    ].sort(),
   );
 });
 

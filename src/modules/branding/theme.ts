@@ -47,8 +47,8 @@ export function tenantThemeStyle(
     return undefined;
   }
 
-  // The one cast: `CSSProperties` enumerates the standard properties and knows
-  // nothing of custom ones, and this is the only place a token declaration
-  // becomes a `style` prop.
+  // `CSSProperties` enumerates the standard properties and knows nothing of
+  // custom ones, so the cast is unavoidable — and this is the only place in
+  // the application that needs it.
   return emitted.declarations as CSSProperties;
 }

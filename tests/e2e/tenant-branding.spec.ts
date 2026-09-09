@@ -189,12 +189,8 @@ test.describe("two municipalities, two subdomains", () => {
 test.describe("a municipality with no branding row", () => {
   const unbranded = UNBRANDED_DEMO_MUNICIPALITY;
 
-  // The seed's own integration test pins that this tenant exists; here it only
-  // has to be found, because a fixture that had acquired a palette would make
-  // this whole describe assert nothing.
-  test.skip(unbranded === undefined, "the seed carries no unbranded municipality");
   test.use({
-    tenantHostname: withPlatformPort(unbranded?.domain.hostname ?? "", process.env),
+    tenantHostname: withPlatformPort(unbranded.domain.hostname, process.env),
   });
 
   test("renders the platform theme rather than unstyled markup", async ({ page }) => {
@@ -202,7 +198,7 @@ test.describe("a municipality with no branding row", () => {
     await page.goto("/");
 
     await expect(
-      page.getByRole("heading", { name: unbranded!.municipality.name, level: 1 }),
+      page.getByRole("heading", { name: unbranded.municipality.name, level: 1 }),
     ).toBeVisible();
 
     // Nothing inline, so `:root` decides — which is the platform theme. The

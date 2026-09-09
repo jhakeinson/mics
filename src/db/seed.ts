@@ -142,10 +142,27 @@ export const BRANDED_DEMO_MUNICIPALITIES = DEMO_MUNICIPALITIES.filter(
   (demo) => demo.branding !== undefined,
 );
 
-/** The one that does not, which story 12 is about. */
-export const UNBRANDED_DEMO_MUNICIPALITY = DEMO_MUNICIPALITIES.find(
-  (demo) => demo.branding === undefined,
-);
+/**
+ * The one that does not, which story 12 is about.
+ *
+ * Throws at module load rather than resolving to `undefined`, so removing the
+ * unbranded tenant breaks every suite that browses it instead of quietly
+ * turning its assertions into no-ops. It is a fixture the browser suite needs
+ * to exist, not one it can do without.
+ */
+function unbrandedDemoMunicipality(): DemoMunicipality {
+  const unbranded = DEMO_MUNICIPALITIES.filter((demo) => demo.branding === undefined);
+
+  if (unbranded.length !== 1) {
+    throw new Error(
+      `Expected exactly one demo municipality with no branding row, found ${unbranded.length}`,
+    );
+  }
+
+  return unbranded[0]!;
+}
+
+export const UNBRANDED_DEMO_MUNICIPALITY = unbrandedDemoMunicipality();
 
 export type SeedCounts = {
   inserted: number;

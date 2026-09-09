@@ -1,7 +1,9 @@
 import { ClerkProvider } from "@clerk/nextjs";
 import type { Metadata } from "next";
+import type { CSSProperties } from "react";
 import { Geist, Geist_Mono } from "next/font/google";
 import { Toaster } from "@/components/ui/sonner";
+import { requestLogger } from "@/lib/logging/server";
 import { tenantThemeStyle } from "@/modules/branding/theme";
 import { currentTenant } from "@/modules/tenants/current-tenant";
 
@@ -43,10 +45,37 @@ export const metadata: Metadata = {
  * palette: `:root` then decides, and `:root` is the platform theme (stories
  * 11, 12).
  */
+/**
+ * The palette, or the platform theme if it cannot be resolved at all.
+ *
+ * The layout is the one component every route renders through, including the
+ * two that query nothing of their own — the sign-in page and the token
+ * showcase. A database that cannot be reached must not turn those into
+ * `global-error.tsx`: they worked before branding reached the layout root and
+ * they still have everything they need to render.
+ *
+ * The failure is logged rather than shown (CODING_STANDARDS 7.1). A page that
+ * does need the tenant is unaffected — it awaits the same memoized resolution
+ * and gets the same rejection.
+ */
+async function tenantTheme(): Promise<CSSProperties | undefined> {
+  try {
+    const resolution = await currentTenant();
+
+    return resolution.kind === "TENANT"
+      ? tenantThemeStyle(resolution.tenant.branding)
+      : undefined;
+  } catch (error) {
+    const logger = await requestLogger();
+
+    logger.error("Could not resolve branding; rendering the platform theme", { error });
+
+    return undefined;
+  }
+}
+
 export default async function RootLayout({ children }: LayoutProps<"/">) {
-  const resolution = await currentTenant();
-  const theme =
-    resolution.kind === "TENANT" ? tenantThemeStyle(resolution.tenant.branding) : undefined;
+  const theme = await tenantTheme();
 
   return (
     <html

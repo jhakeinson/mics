@@ -92,8 +92,7 @@ describe("a hostname that names a tenant", () => {
         clerkOrgId: null,
         hostname: "sanroque.mics.example.com",
         // Carried since #37: the palette reaches the root layout with the
-        // tenant rather than through a second lookup (§64.1). Null here
-        // because this municipality has no branding row.
+        // tenant rather than through a second lookup (§64.1).
         branding: null,
       },
     });
