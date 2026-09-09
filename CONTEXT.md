@@ -131,7 +131,12 @@ answers *who are this tenant's users*, *which barangay is this one scoped to*,
 (§56.2), and it is never consulted for a permission decision, which comes from
 the session claims (§16.1). Session resolution reads the current actor's own
 rows once per request, which is where a `Request Context` gets its `actorId`,
-its `actorRole` and its barangay scope. Written only by the membership webhook.
+its `actorRole` and its barangay scope.
+
+Its writers are the membership webhook, the mirror reconciliation
+(`pnpm db:mirror:reconcile`, #62) and §56's management surface — which writes
+the two columns that are MICS's own, `barangay_id` (§22.1) and `status`
+(§56.2), and mirrors the role it has just asked Clerk to change.
 _Avoid_: User table (understates that it is a copy), user cache, member
 directory
 
@@ -150,3 +155,22 @@ applied. Claimed in the same transaction as the mirror write, so a redelivery
 finds the id present and does nothing, and a failed write leaves no id behind
 to suppress the retry (§84).
 _Avoid_: Idempotency table, dedupe table, event log (that is the audit trail)
+
+**Scope Assignment**:
+Setting a user's role and barangay as §56.1's one operation — the role in Clerk,
+the barangay in MICS, presented to the administrator as a single action. It is
+what turns a newly accepted member into a working one: until a barangay is
+assigned, a barangay-scoped role resolves to no access rather than to all of it,
+and clearing it returns them to none (§22.1, §56.1). Both halves are always
+stated, so there is no reading under which an unsent barangay might mean *leave
+it* (ADR-0016).
+_Avoid_: Role change (names one half), barangay transfer, scope grant
+(a scope is not a permission)
+
+**Membership Revocation**:
+The Clerk half of §56.2's deactivation. Distinct from the deactivation itself,
+which is `users.status` and is what actually closes the account on the next
+request (§16.5) — the revocation is the convergence, it is attempted after the
+closure has committed, and its failure is reported rather than allowed to reopen
+the account (ADR-0016).
+_Avoid_: Deletion (nothing is deleted), removal, offboarding

@@ -1,12 +1,27 @@
-import { eq, isNotNull, lte, sql } from "drizzle-orm";
+import { asc, count, desc, eq, isNotNull, isNull, lte, sql, type SQL } from "drizzle-orm";
+import type { PgColumn } from "drizzle-orm/pg-core";
 
 import type { SchemaDatabase } from "@/db/client";
 import {
+  barangays,
   municipalities,
   processedWebhookEvents,
   users,
   type UserStatus,
 } from "@/db/schema";
+import { actorScoped, tenantOwned } from "@/db/tenant-scope";
+import { MUNICIPAL_ADMIN_ROLE } from "@/lib/auth/scope";
+import type {
+  ScopedRequestContext,
+  TenantRequestContext,
+} from "@/lib/auth/tenant-request-context";
+
+import {
+  MAX_USER_PAGE_SIZE,
+  UNASSIGNED_BARANGAY,
+  type UserAssignmentInput,
+  type UserListQuery,
+} from "./contract";
 
 import { statusAfter, type MembershipEvent } from "./membership-event";
 // The planner declares the shape it compares, and `listMirroredMemberships`
@@ -45,10 +60,12 @@ import type { MirroredMembership } from "./reconciliation-plan";
  * for the request context is an operator naming a municipality on a command
  * line rather than a request naming one.
  *
- * So there is no untenanted read of a tenant-owned table here. A query
- * answering "who are *this tenant's* users" at request time is a different
- * question again, needs the predicate and a request context both, and belongs
- * to §56's surface and the ticket that builds it.
+ * §56's surface (#61) is the fourth group and the ordinary one: every function
+ * from `listMunicipalityUsers` down takes a request context and applies the
+ * predicate through `tenantOwned` or `actorScoped`, exactly as every other
+ * repository in the codebase does. It is grouped at the bottom of the file
+ * rather than interleaved, so the three exceptions above stay legible as
+ * exceptions.
  */
 
 export type { UserStatus };
@@ -408,4 +425,340 @@ export async function listReconcilableMunicipalities(db: SchemaDatabase): Promis
     row.clerkOrgId === null ? [] : [{ ...row, clerkOrgId: row.clerkOrgId }],
   );
 
+}
+
+/**
+ * §56's management surface, from here down (#61).
+ *
+ * These are the mirror's *request-time* reads and writes, and unlike the three
+ * groups above they are unexceptional: each takes a request context first and
+ * applies the tenant predicate itself, so a call without a tenant fails to
+ * compile (ADR-0002) and a user of another municipality cannot appear however
+ * the request is shaped (§61, CODING_STANDARDS 1.2).
+ *
+ * The predicate is on the writes as well as the reads, for
+ * `@/modules/barangays/repository`'s reason: an `UPDATE … WHERE id = $1` is
+ * correct only for as long as ids are unguessable, and an id is not an
+ * authorization. An id naming another municipality's user therefore matches no
+ * row and is refused exactly as an id naming nothing is (§15,
+ * CODING_STANDARDS 7.2).
+ *
+ * Nothing here writes `clerk_user_id`, `clerk_org_id` or `municipality_id`, and
+ * no function has a parameter that could: a membership is Clerk's to create
+ * (§56.1) and its tenant is the organization's. What MICS owns is
+ * `barangay_id` (§22.1) and `status` (§56.2), plus the mirrored copy of the
+ * role it has just asked Clerk to change.
+ */
+
+/** One of the municipality's users, as §56's screen lists them. */
+export type MunicipalityUser = {
+  readonly id: string;
+  readonly clerkUserId: string;
+  readonly role: string;
+  readonly barangayId: string | null;
+  /**
+   * The barangay's name, joined rather than looked up per row: §56's table
+   * shows a name and a screen that resolved twenty ids one at a time would be
+   * twenty round trips for one page.
+   *
+   * `null` both for a municipality-wide role, which belongs to no barangay, and
+   * for a barangay-scoped one still waiting for its assignment (§56.1). The
+   * two are told apart by the role, which is the only thing that can tell them
+   * apart.
+   */
+  readonly barangayName: string | null;
+  readonly status: UserStatus;
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+};
+
+/**
+ * The mirror row alone, without the join — what a mutation reads and writes.
+ *
+ * The Clerk identifiers are on it because §56.1's other half needs them: the
+ * role change and the membership revoke are addressed to a Clerk organization
+ * and a Clerk user, and taking them from the row the tenant predicate returned
+ * is what stops a caller naming a membership in another organization.
+ */
+export type MirroredUser = {
+  readonly id: string;
+  readonly clerkUserId: string;
+  readonly clerkOrgId: string;
+  readonly role: string;
+  readonly barangayId: string | null;
+  readonly status: UserStatus;
+};
+
+const MIRRORED_COLUMNS = {
+  id: users.id,
+  clerkUserId: users.clerkUserId,
+  clerkOrgId: users.clerkOrgId,
+  role: users.role,
+  barangayId: users.barangayId,
+  status: users.status,
+};
+
+const LISTED_COLUMNS = {
+  id: users.id,
+  clerkUserId: users.clerkUserId,
+  role: users.role,
+  barangayId: users.barangayId,
+  barangayName: barangays.name,
+  status: users.status,
+  createdAt: users.createdAt,
+  updatedAt: users.updatedAt,
+};
+
+/**
+ * The filters §56 offers, as predicates the tenant predicate is narrowed by.
+ *
+ * `UNASSIGNED_BARANGAY` becomes `is null` rather than an equality against a
+ * nullable value, which is the silent match-everything CODING_STANDARDS 1.4
+ * warns about — and it is a filter *for* the rows with no barangay, which is
+ * §56.1's "who still needs access", not the absence of a filter.
+ */
+function listFilters(query: UserListQuery): (SQL | undefined)[] {
+  return [
+    query.role === undefined ? undefined : eq(users.role, query.role),
+    query.barangayId === undefined
+      ? undefined
+      : query.barangayId === UNASSIGNED_BARANGAY
+        ? isNull(users.barangayId)
+        : eq(users.barangayId, query.barangayId),
+    query.status === undefined ? undefined : eq(users.status, query.status),
+  ];
+}
+
+/**
+ * What each of §56's sort keys is an order over. Total, so a key added to the
+ * contract's closed set is a compile error here rather than a silent fallback
+ * to whatever the database felt like returning.
+ */
+const SORT_COLUMNS: Readonly<Record<UserListQuery["sort"], PgColumn>> = {
+  role: users.role,
+  barangay: barangays.name,
+  status: users.status,
+  joined: users.createdAt,
+};
+
+export type MunicipalityUserPage = {
+  readonly users: readonly MunicipalityUser[];
+  /**
+   * How many rows the filters match, not how many this page holds.
+   *
+   * Counted in the database beside the window rather than derived from the
+   * page, because a page cannot know whether there is another one — and §56
+   * exists so that "a large staff is manageable", which means saying how large
+   * it is.
+   */
+  readonly total: number;
+};
+
+/**
+ * The municipality's users, filtered, sorted and paged (§56).
+ *
+ * `actorScoped` and not bare `tenantOwned`, which is the whole of the read's
+ * authorization story. §21.3 grants `org:user:read` to `barangay_admin` as
+ * well as to `municipal_admin`, and a barangay administrator is not entitled to
+ * the municipality's staff list — they are entitled to their own barangay's.
+ * The scope decides which, in the query, through the predicate that is
+ * `tenantOwned` narrowed by `barangay_id`; a row with no barangay belongs to
+ * the municipality and not to any barangay, so a barangay-scoped actor does not
+ * see it (CODING_STANDARDS 1.2, 1.4, §61). The municipality-wide surface — the
+ * writes — is refused to them at the route.
+ *
+ * Every part of the request that shapes the result is applied here: the
+ * filters, the order and the window. None of it happens in the page
+ * (CODING_STANDARDS 4.7) — rows discarded in memory are rows the caller was
+ * handed and may not have been entitled to hold.
+ *
+ * The join is itself narrowed by the tenant. It cannot matter — `barangay_id`
+ * references a row whose municipality is this one — but writing the predicate
+ * is cheaper than reasoning about the day that stops being true, and it is the
+ * same `tenantOwned` the rest of the query is built from.
+ */
+export async function listMunicipalityUsers(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+  query: UserListQuery,
+): Promise<MunicipalityUserPage> {
+  const where = actorScoped(context, users, ...listFilters(query));
+  const order = query.direction === "desc" ? desc : asc;
+
+  const [rows, [counted]] = await Promise.all([
+    db
+      .select(LISTED_COLUMNS)
+      .from(users)
+      .leftJoin(barangays, tenantOwned(context, barangays, eq(barangays.id, users.barangayId)))
+      .where(where)
+      // The tiebreak is the id, which is UUID v7 and so orders by mint time
+      // (ADR-0003). Every sort key above has ties — two users share a role,
+      // a barangay, a status — and a page boundary falling inside one would
+      // repeat or drop a row.
+      .orderBy(order(SORT_COLUMNS[query.sort]), asc(users.id))
+      // Re-applied rather than trusted from the boundary, as `listAuditLogs`
+      // re-applies it: the ceiling is §82's property of the query, not of the
+      // request.
+      .limit(Math.min(query.limit, MAX_USER_PAGE_SIZE))
+      .offset(query.offset),
+    db.select({ total: count() }).from(users).where(where),
+  ]);
+
+  return { users: rows, total: Number(counted?.total ?? 0) };
+}
+
+/**
+ * One of the municipality's users, joined to their barangay's name.
+ *
+ * `null` covers both "no such row" and "a row, but another municipality's",
+ * indistinguishably, because the predicate is part of the lookup — the caller
+ * reports both as §85's `NOT_FOUND`, which is what §15 and
+ * CODING_STANDARDS 7.2 ask of a cross-tenant request.
+ */
+export async function findMunicipalityUser(
+  context: TenantRequestContext,
+  db: SchemaDatabase,
+  id: string,
+): Promise<MunicipalityUser | null> {
+  const [row] = await db
+    .select(LISTED_COLUMNS)
+    .from(users)
+    .leftJoin(barangays, tenantOwned(context, barangays, eq(barangays.id, users.barangayId)))
+    .where(tenantOwned(context, users, eq(users.id, id)))
+    .limit(1);
+
+  return row ?? null;
+}
+
+/**
+ * The same row under its write lock (`SELECT … FOR UPDATE`), without the join.
+ *
+ * A mutation that audits a before-and-after has to read the before value and
+ * write the after one without a second transaction slipping between them:
+ * under READ COMMITTED two concurrent assignments would otherwise both see the
+ * same `previous`, and the second audit row would name values that were never
+ * current (§46). Only inside a transaction is that true, which is why every
+ * caller is one.
+ *
+ * Without the join deliberately. `FOR UPDATE` over a left join would take a
+ * lock on the barangay row too, and a barangay is read by every screen in the
+ * municipality — locking one to change a user's role is a way to make two
+ * unrelated operations wait on each other.
+ */
+export async function lockMirroredUser(
+  context: TenantRequestContext,
+  db: SchemaDatabase,
+  id: string,
+): Promise<MirroredUser | null> {
+  const [row] = await db
+    .select(MIRRORED_COLUMNS)
+    .from(users)
+    .where(tenantOwned(context, users, eq(users.id, id)))
+    .limit(1)
+    .for("update");
+
+  return row ?? null;
+}
+
+/**
+ * §56.1's MICS half: the barangay, and the mirrored copy of the role Clerk is
+ * about to be told about.
+ *
+ * `last_event_at` is bumped to `observedAt`, and that is the part worth saying
+ * out loud. It is the mirror's ordering guard (ADR-0005): a membership event
+ * older than the column is ignored rather than applied. This write is the
+ * newest assertion about the role there is, so stamping it keeps a webhook that
+ * was already in flight when the administrator clicked — carrying the *old*
+ * role — from landing afterwards and undoing it. The webhook for this very
+ * change is stamped by Clerk after this, so it still applies, and it carries
+ * the same role.
+ *
+ * `barangay_id` is not something a webhook can move at all (§22.1), so it needs
+ * no such reasoning; the stamp is about the role travelling beside it.
+ *
+ * Returns `null` for an id this tenant has no row for, rather than throwing:
+ * the caller decides what a missing user means, and for the route it is §85's
+ * `NOT_FOUND`.
+ */
+export async function applyUserAssignment(
+  context: TenantRequestContext,
+  db: SchemaDatabase,
+  id: string,
+  input: UserAssignmentInput,
+  observedAt: Date,
+): Promise<MirroredUser | null> {
+  const [row] = await db
+    .update(users)
+    .set({ role: input.role, barangayId: input.barangayId, lastEventAt: observedAt })
+    .where(tenantOwned(context, users, eq(users.id, id)))
+    .returning(MIRRORED_COLUMNS);
+
+  return row ?? null;
+}
+
+/**
+ * §56.2's MICS half, and the one CODING_STANDARDS 1.8 makes the immediate
+ * authority on access: session resolution reads this column on every request,
+ * so a deactivation closes the account now rather than when a token happens to
+ * refresh (§16.5).
+ *
+ * `last_event_at` is bumped for `applyUserAssignment`'s reason and a sharper
+ * one. Revoking the Clerk membership emits `organizationMembership.deleted`,
+ * and a *stale* `created` still in flight from the invitation would otherwise
+ * be newer than the row's old stamp and reopen the account this statement just
+ * closed. The guard is what stops it, and the guard only helps if the row it
+ * compares against has been stamped.
+ *
+ * `barangay_id` is untouched, which is what makes reactivation restore someone
+ * to the scope they left rather than to none (§22.1).
+ */
+export async function markMirroredUserStatus(
+  context: TenantRequestContext,
+  db: SchemaDatabase,
+  id: string,
+  status: UserStatus,
+  observedAt: Date,
+): Promise<MirroredUser | null> {
+  const [row] = await db
+    .update(users)
+    .set({ status, lastEventAt: observedAt })
+    .where(tenantOwned(context, users, eq(users.id, id)))
+    .returning(MIRRORED_COLUMNS);
+
+  return row ?? null;
+}
+
+/**
+ * The municipality's active administrators, locked (§56.2, §21.2).
+ *
+ * The ids and not a `count()`, because the rows have to be *locked*: two
+ * administrators deactivating each other at the same moment would both count
+ * two seats and both proceed, and the municipality would be left with none and
+ * nobody able to invite one back. `FOR UPDATE` over the matching rows makes the
+ * second attempt wait for the first and then see one seat, which is the answer
+ * that refuses it. An aggregate takes no row locks, which is why this is not
+ * one.
+ *
+ * The actor's own row is among them when they are an administrator, so this
+ * covers deactivating oneself and deactivating the last colleague alike — the
+ * hole is the empty seat, not who emptied it.
+ */
+export async function lockActiveMunicipalAdmins(
+  context: TenantRequestContext,
+  db: SchemaDatabase,
+): Promise<readonly string[]> {
+  const rows = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(
+      tenantOwned(
+        context,
+        users,
+        eq(users.role, MUNICIPAL_ADMIN_ROLE),
+        eq(users.status, "ACTIVE"),
+      ),
+    )
+    .for("update");
+
+  return rows.map((row) => row.id);
 }

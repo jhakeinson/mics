@@ -8,9 +8,20 @@
  * claim or a row.
  */
 
+/**
+ * The tenant's administrator (PRD §21.2), named rather than spelled at each
+ * call site.
+ *
+ * It earns a constant because §56.2's last-seat guard is a comparison against
+ * this role in particular: a municipality whose every `municipal_admin` has
+ * been deactivated has nobody who can invite one back, and the guard that
+ * refuses that has to name the role it is counting.
+ */
+export const MUNICIPAL_ADMIN_ROLE = "org:municipal_admin";
+
 /** Clerk's role keys (PRD §21.2). Instance-wide: every municipality shares them (§16.4). */
 export const MUNICIPALITY_WIDE_ROLES = [
-  "org:municipal_admin",
+  MUNICIPAL_ADMIN_ROLE,
   "org:municipal_employee",
 ] as const;
 

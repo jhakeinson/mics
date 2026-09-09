@@ -1,18 +1,31 @@
 /**
  * The users mirror's public surface (PRD §16.2).
  *
- * The repository's write functions are not exported. `applyMembershipEvent` is
- * the only way a mirror row is written, and it is the transaction that holds
+ * No write function of the repository is exported, and each of the three writers
+ * is exported as the transaction that makes it safe instead.
+ *
+ * `applyMembershipEvent` is the webhook's, and it is the transaction that holds
  * the ledger claim beside the write (ADR-0005, §84) — a caller able to reach
  * `upsertMirroredMembership` directly could mirror a membership with nothing
  * recording that the delivery had been applied, which is the whole mechanism.
  *
- * The read half is `actorMemberships`, and it is the only one: session
- * resolution asks for the current actor's own memberships, once per request, and
- * gets the status §16.5 refuses on, the `actor_id` and `actor_role` §46 records,
- * and the barangay §22.1 narrows scope by. A query answering "who are this
- * tenant's users" is §56's surface and needs a request context to carry the
- * tenant predicate, so it is not here.
+ * `actorMemberships` is session resolution's own read: the current actor's
+ * memberships, once per request, carrying the status §16.5 refuses on, the
+ * `actor_id` and `actor_role` §46 records, and the barangay §22.1 narrows scope
+ * by.
+ *
+ * §56's management surface (#61) is the rest. Its two mutations are exported
+ * and the repository's writes behind them are not, for the reason
+ * `@/modules/barangays` gives: each commits its audit row in the same
+ * transaction as its change (§84), and a caller able to reach
+ * `markMirroredUserStatus` directly could close an account with nothing in the
+ * trail to say who did — and, here, without the Clerk half of §56.2 happening
+ * at all.
+ *
+ * `contract.ts` is deliberately not re-exported. It is the file the management
+ * screen's `"use client"` code imports, and a barrel that also re-exports the
+ * repository would pull the database client and the `pg` driver into the
+ * browser bundle (CODING_STANDARDS 6.6).
  */
 export { verifyClerkWebhook, SVIX_MESSAGE_ID_HEADER } from "./clerk-signature";
 export {
@@ -30,4 +43,20 @@ export {
   type WebhookDeliveryOutcome,
 } from "./mirror";
 export { actorMemberships } from "./actor";
-export type { ActorMembership, UserStatus } from "./repository";
+export {
+  assignUserScope,
+  setUserActivation,
+  USER_ASSIGNED,
+  USER_DEACTIVATED,
+  USER_ENTITY_TYPE,
+  USER_REACTIVATED,
+  type ActivationOutcome,
+} from "./administration";
+export {
+  findMunicipalityUser,
+  listMunicipalityUsers,
+  type ActorMembership,
+  type MunicipalityUser,
+  type MunicipalityUserPage,
+  type UserStatus,
+} from "./repository";

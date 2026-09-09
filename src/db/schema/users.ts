@@ -26,9 +26,13 @@ export const userStatus = pgEnum("user_status", ["ACTIVE", "INACTIVE"]);
  * role *at the time of an action* (§46), and the join against residents Phase 6
  * needs.
  *
- * Its only writer is the membership webhook (§16.3, ADR-0005), which is why
- * every column below is either Clerk's own assertion about a membership or the
- * one thing that is MICS's: `barangay_id`.
+ * Every column below is either Clerk's own assertion about a membership or one
+ * of the two things that are MICS's: `barangay_id` (§22.1) and `status`
+ * (§56.2). That split is what decides who may write what. Clerk's columns are
+ * written by the membership webhook (§16.3, ADR-0005) and by the reconciliation
+ * that repairs a period of its loss (#62); MICS's two are §56's management
+ * surface's, which also mirrors the role it has just asked Clerk to change
+ * (#61, ADR-0016).
  */
 export const users = pgTable(
   "users",

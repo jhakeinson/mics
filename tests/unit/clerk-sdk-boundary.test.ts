@@ -59,6 +59,14 @@ const CLERK_SERVER_IMPORTERS = [
   // place a membership's role can be learned, so it is worth being one file
   // that a diff shows.
   "src/modules/users/clerk-memberships.ts",
+  // The membership *writes* §56 needs (#61, §56.1, §56.2) — the role on a
+  // membership, and whether the membership exists at all. Added deliberately,
+  // and it is the first entry that changes Clerk's mind about a user rather
+  // than reading it: §56.1's role assignment and §56.2's revoke both happen
+  // here, so "what can take somebody's access away" is one file a diff shows.
+  // Kept apart from the read seam above because the two resolve their client
+  // differently — that one has no request behind it, these are request-time.
+  "src/modules/users/clerk-memberships-write.ts",
 ];
 
 /** Ways a session token gets parsed by hand instead of verified by the SDK. */
