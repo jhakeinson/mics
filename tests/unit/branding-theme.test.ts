@@ -46,7 +46,16 @@ describe("the palette the tenant resolver carries", () => {
 
     // And a row shaped as the resolver returns it emits, rather than merely
     // typechecking.
-    const resolved: TenantBranding = { ...SEEDED_PALETTE };
+    // The chrome fields the same row carries (#38) take no part in the theme,
+    // which is the point of spelling the whole row out here.
+    const resolved: TenantBranding = {
+      ...SEEDED_PALETTE,
+      appName: null,
+      logoUrl: null,
+      faviconUrl: null,
+      headerText: null,
+      footerText: null,
+    };
 
     expect(tenantThemeStyle(resolved)).toBeDefined();
   });

@@ -148,6 +148,25 @@ it("gives each branded demo municipality a branding row for Phase 3", async () =
   expect(branding.every((row) => row.appName !== null)).toBe(true);
 });
 
+// #38: the header, the tab icon and the two administrator-controlled lines are
+// only demoable — and only assertable in the browser suite — against seeded
+// rows that carry them, because the uploads that will write the two asset
+// columns are #41.
+it("gives each branded demo municipality a logo, a favicon and its two lines", async () => {
+  await seed(db);
+
+  const branding = await db.query.municipalityBranding.findMany({
+    orderBy: asc(municipalityBranding.municipalityId),
+  });
+
+  for (const row of branding) {
+    expect(row.logoUrl).toMatch(/^\/brand\//);
+    expect(row.faviconUrl).toMatch(/^\/brand\//);
+    expect(row.headerText).not.toBeNull();
+    expect(row.footerText).not.toBeNull();
+  }
+});
+
 // Story 12: the demo data has to include the state a municipality starts in,
 // because "renders the platform theme rather than unstyled markup" is only
 // demonstrable against a tenant that has no palette (§64.1). Asserted here so

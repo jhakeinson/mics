@@ -16,25 +16,34 @@ import { type HostnameConfig, resolveHostname } from "@/lib/tenant/hostname";
  */
 
 /**
- * The tenant's stored palette, as nullable as the columns it comes from
+ * The tenant's stored branding, as nullable as the columns it comes from
  * (§17, §19).
  *
- * The palette alone so far: it is what the root layout needs to emit tokens
- * during server rendering (§64.1), and it is deliberately the *stored* hex
- * rather than anything derived — conversion and validation happen in
- * `@/modules/branding` at emission, in one place (story 14). The rest of the
- * branding row — the application name, the logo, the favicon — joins this type
- * in the tickets that render them.
+ * Deliberately the *stored* values rather than anything derived: hex is
+ * converted and validated in `@/modules/branding` at emission, in one place
+ * (story 14), and an asset URL is validated there too, on the way to an `src`
+ * attribute (CODING_STANDARDS 2.3, #38). The resolver's job is to fetch the
+ * row, not to judge it.
  *
- * Structurally `BrandPalette` from `@/modules/branding/token-declarations`,
- * and not an import of it: the resolver describes a row, the branding module
- * describes what it accepts, and the two agreeing is what makes the palette
- * usable rather than a coupling either one needs.
+ * Every column §19 lists, because the whole identity is decided in the render
+ * the layout is already doing: the palette becomes the tokens (§64.1), and the
+ * name, the assets and the administrator's two lines become the header, the
+ * footer, the document title and the favicon (§17, §18).
+ *
+ * Structurally `BrandPalette` and `BrandChromeSource` from
+ * `@/modules/branding`, and not an import of either: the resolver describes a
+ * row, the branding module describes what it accepts, and the two agreeing is
+ * what makes the row usable rather than a coupling either one needs.
  */
 export type TenantBranding = {
+  appName: string | null;
+  logoUrl: string | null;
+  faviconUrl: string | null;
   primaryColor: string | null;
   secondaryColor: string | null;
   accentColor: string | null;
+  headerText: string | null;
+  footerText: string | null;
 };
 
 /** The tenant a request is served as. */
@@ -53,8 +62,9 @@ export type Tenant = {
   /** The normalized hostname it resolved from, and the key it was found by. */
   hostname: string;
   /**
-   * The palette to render as, read in the same lookup so a branded page costs
-   * no second round trip and needs no client-side fetch (§64.1).
+   * The branding to render as — the palette and the chrome alike — read in the
+   * same lookup so a branded page costs no second round trip and needs no
+   * client-side fetch (§64.1, §17).
    *
    * `null` means no branding row at all, which is where a municipality starts
    * (story 12) and is not a failure: the platform theme covers it. A row whose
@@ -112,9 +122,14 @@ async function findTenantByHostname(
       // Selected so an existing row with no colours is distinguishable from no
       // row at all: a left join reports both as three nulls.
       brandingId: municipalityBranding.id,
+      appName: municipalityBranding.appName,
+      logoUrl: municipalityBranding.logoUrl,
+      faviconUrl: municipalityBranding.faviconUrl,
       primaryColor: municipalityBranding.primaryColor,
       secondaryColor: municipalityBranding.secondaryColor,
       accentColor: municipalityBranding.accentColor,
+      headerText: municipalityBranding.headerText,
+      footerText: municipalityBranding.footerText,
     })
     .from(municipalityDomains)
     .innerJoin(municipalities, eq(municipalities.id, municipalityDomains.municipalityId))
@@ -138,11 +153,33 @@ async function findTenantByHostname(
     return undefined;
   }
 
-  const { brandingId, primaryColor, secondaryColor, accentColor, ...tenant } = row;
+  const {
+    brandingId,
+    appName,
+    logoUrl,
+    faviconUrl,
+    primaryColor,
+    secondaryColor,
+    accentColor,
+    headerText,
+    footerText,
+    ...tenant
+  } = row;
 
   return {
     ...tenant,
-    branding: brandingId ? { primaryColor, secondaryColor, accentColor } : null,
+    branding: brandingId
+      ? {
+          appName,
+          logoUrl,
+          faviconUrl,
+          primaryColor,
+          secondaryColor,
+          accentColor,
+          headerText,
+          footerText,
+        }
+      : null,
   };
 }
 

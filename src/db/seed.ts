@@ -83,6 +83,13 @@ export const DEMO_MUNICIPALITIES: readonly DemoMunicipality[] = [
     },
     branding: {
       appName: "San Roque Municipal Information System",
+      // Served from `public/brand`, not from blob storage: the uploads that
+      // will write these columns are #41, and the render has to be demoable
+      // before they exist. A root-relative path is one of the two shapes
+      // `brandAssetUrl` accepts, so the seed exercises the same validation an
+      // uploaded URL will (#38, CODING_STANDARDS 2.3).
+      logoUrl: "/brand/san-roque-logo.svg",
+      faviconUrl: "/brand/san-roque-favicon.svg",
       primaryColor: "#1d4ed8",
       secondaryColor: "#0f172a",
       accentColor: "#0e7490",
@@ -107,6 +114,8 @@ export const DEMO_MUNICIPALITIES: readonly DemoMunicipality[] = [
     },
     branding: {
       appName: "Example City Information System",
+      logoUrl: "/brand/example-city-logo.svg",
+      faviconUrl: "/brand/example-city-favicon.svg",
       primaryColor: "#166533",
       secondaryColor: "#052e16",
       accentColor: "#b4530a",

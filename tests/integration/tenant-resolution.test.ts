@@ -157,11 +157,31 @@ describe("a hostname that names a tenant", () => {
   });
 });
 
-describe("the branding that travels with the tenant (#37, §64.1)", () => {
+describe("the branding that travels with the tenant (#37, #38, §64.1)", () => {
   const PALETTE = {
     primaryColor: "#1d4ed8",
     secondaryColor: "#0f172a",
     accentColor: "#0e7490",
+  } as const;
+
+  /** The rest of the identity, which the chrome renders (§17, §18, #38). */
+  const CHROME = {
+    appName: "San Roque Municipal Information System",
+    logoUrl: "/brand/san-roque-logo.svg",
+    faviconUrl: "/brand/san-roque-favicon.svg",
+    headerText: "Serving the people of San Roque",
+    footerText: "Local Government Unit of San Roque",
+  } as const;
+
+  const EMPTY_BRANDING = {
+    appName: null,
+    logoUrl: null,
+    faviconUrl: null,
+    headerText: null,
+    footerText: null,
+    primaryColor: null,
+    secondaryColor: null,
+    accentColor: null,
   } as const;
 
   it("carries the tenant's palette", async () => {
@@ -170,7 +190,27 @@ describe("the branding that travels with the tenant (#37, §64.1)", () => {
 
     const resolution = await resolveTenant(db, "sanroque.mics.example.com", config);
 
-    expect(resolution.kind === "TENANT" && resolution.tenant.branding).toEqual(PALETTE);
+    expect(resolution.kind === "TENANT" && resolution.tenant.branding).toEqual({
+      ...EMPTY_BRANDING,
+      ...PALETTE,
+    });
+  });
+
+  // The chrome travels in the same lookup as the palette, and for the same
+  // reason: the header, the document title and the favicon are decided during
+  // the render the layout is already doing (§64.1, #38).
+  it("carries the name, the assets and the administrator's two lines", async () => {
+    const id = await insertTenant({}, subdomain("sanroque.mics.example.com"));
+    await db
+      .insert(municipalityBranding)
+      .values({ ...PALETTE, ...CHROME, municipalityId: id });
+
+    const resolution = await resolveTenant(db, "sanroque.mics.example.com", config);
+
+    expect(resolution.kind === "TENANT" && resolution.tenant.branding).toEqual({
+      ...PALETTE,
+      ...CHROME,
+    });
   });
 
   // Story 12: the absent row is the state a municipality starts in, and the
@@ -195,9 +235,8 @@ describe("the branding that travels with the tenant (#37, §64.1)", () => {
     const resolution = await resolveTenant(db, "sanroque.mics.example.com", config);
 
     expect(resolution.kind === "TENANT" && resolution.tenant.branding).toEqual({
-      primaryColor: null,
-      secondaryColor: null,
-      accentColor: null,
+      ...EMPTY_BRANDING,
+      appName: "San Roque MIS",
     });
   });
 

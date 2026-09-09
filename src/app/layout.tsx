@@ -2,10 +2,14 @@ import { ClerkProvider } from "@clerk/nextjs";
 import type { Metadata } from "next";
 import type { CSSProperties } from "react";
 import { Geist, Geist_Mono } from "next/font/google";
+import { BrandFooter } from "@/components/chrome/brand-footer";
+import { BrandHeader } from "@/components/chrome/brand-header";
 import { Toaster } from "@/components/ui/sonner";
 import { requestLogger } from "@/lib/logging/server";
+import { type BrandChrome, platformChrome, tenantChrome } from "@/modules/branding/chrome";
 import { tenantThemeStyle } from "@/modules/branding/theme";
 import { currentTenant } from "@/modules/tenants/current-tenant";
+import type { TenantResolution } from "@/modules/tenants/resolution";
 
 import "./globals.css";
 
@@ -19,13 +23,31 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
-// Still the platform's: the tenant's application name and favicon become
-// generated metadata in the tickets that render them (§64, #38, #39). The
-// palette does not wait for them — it is a style attribute, not metadata.
-export const metadata: Metadata = {
-  title: "MICS",
-  description: "Municipal Information & Consolidation System",
-};
+/**
+ * The palette, the name, the seal and the tab icon, or the platform's own if
+ * the tenant cannot be resolved at all.
+ *
+ * The layout is the one component every route renders through, including the
+ * two that query nothing of their own — the sign-in page and the token
+ * showcase. A database that cannot be reached must not turn those into
+ * `global-error.tsx`: they worked before branding reached the layout root and
+ * they still have everything they need to render.
+ *
+ * The failure is logged rather than shown (CODING_STANDARDS 7.1). A page that
+ * does need the tenant is unaffected — it awaits the same memoized resolution
+ * and gets the same rejection.
+ */
+async function resolution(): Promise<TenantResolution | null> {
+  try {
+    return await currentTenant();
+  } catch (error) {
+    const logger = await requestLogger();
+
+    logger.error("Could not resolve branding; rendering the platform's own", { error });
+
+    return null;
+  }
+}
 
 /**
  * The element a tenant's palette is applied to (PRD §64.1).
@@ -39,53 +61,70 @@ export const metadata: Metadata = {
  * municipality's branding (CODING_STANDARDS 6.4, story 9).
  *
  * `currentTenant` is memoized per request, so the page that already asked for
- * the tenant and this layout share one lookup, and the branding arrived inside
- * it. No style attribute is the correct answer for the platform hostname, for
- * a hostname that names nothing, and for a municipality with no usable
- * palette: `:root` then decides, and `:root` is the platform theme (stories
- * 11, 12).
+ * the tenant, this layout and `generateMetadata` share one lookup, and the
+ * branding arrived inside it.
+ *
+ * No style attribute is the correct answer for the platform hostname, for a
+ * hostname that names nothing, and for a municipality with no usable palette:
+ * `:root` then decides, and `:root` is the platform theme (stories 11, 12).
  */
+function tenantTheme(resolved: TenantResolution | null): CSSProperties | undefined {
+  return resolved?.kind === "TENANT"
+    ? tenantThemeStyle(resolved.tenant.branding)
+    : undefined;
+}
+
 /**
- * The palette, or the platform theme if it cannot be resolved at all.
+ * Whose system this is, for the header, the footer, the tab and the title
+ * (§17, §18, stories 1, 2, 3, 5, 11).
  *
- * The layout is the one component every route renders through, including the
- * two that query nothing of their own — the sign-in page and the token
- * showcase. A database that cannot be reached must not turn those into
- * `global-error.tsx`: they worked before branding reached the layout root and
- * they still have everything they need to render.
- *
- * The failure is logged rather than shown (CODING_STANDARDS 7.1). A page that
- * does need the tenant is unaffected — it awaits the same memoized resolution
- * and gets the same rejection.
+ * The platform's own identity covers every case that is not a resolved tenant,
+ * and that is deliberate rather than incidental: a hostname that names nothing
+ * renders `not-found.tsx`, which must name no municipality and disclose no
+ * tenant (CODING_STANDARDS 7.2, §15).
  */
-async function tenantTheme(): Promise<CSSProperties | undefined> {
-  try {
-    const resolution = await currentTenant();
+function chromeFor(resolved: TenantResolution | null): BrandChrome {
+  return resolved?.kind === "TENANT"
+    ? tenantChrome(resolved.tenant.name, resolved.tenant.branding)
+    : platformChrome();
+}
 
-    return resolution.kind === "TENANT"
-      ? tenantThemeStyle(resolution.tenant.branding)
-      : undefined;
-  } catch (error) {
-    const logger = await requestLogger();
+/**
+ * The tab a staff member picks this portal out of a row of them by (§17,
+ * stories 1 and 3).
+ *
+ * Generated rather than a static export, and there is no `app/favicon.ico`
+ * beside this file any more: Next's file convention emits its own
+ * `<link rel="icon">` that would win over anything declared here, so the
+ * tenant's favicon could never replace the platform's. The platform's icon is
+ * served from `public/` instead, at the same path it had, and reached through
+ * the fallback in `chrome.ts`.
+ */
+export async function generateMetadata(): Promise<Metadata> {
+  const chrome = chromeFor(await resolution());
 
-    logger.error("Could not resolve branding; rendering the platform theme", { error });
-
-    return undefined;
-  }
+  return {
+    title: chrome.applicationName,
+    description: "Municipal Information & Consolidation System",
+    icons: { icon: chrome.faviconUrl },
+  };
 }
 
 export default async function RootLayout({ children }: LayoutProps<"/">) {
-  const theme = await tenantTheme();
+  const resolved = await resolution();
+  const chrome = chromeFor(resolved);
 
   return (
     <html
       lang="en"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
-      style={theme}
+      style={tenantTheme(resolved)}
     >
       <body className="min-h-full flex flex-col">
         <ClerkProvider>
+          <BrandHeader chrome={chrome} />
           {children}
+          <BrandFooter chrome={chrome} />
           <Toaster />
         </ClerkProvider>
       </body>

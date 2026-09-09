@@ -61,7 +61,14 @@ const BRANDED: TenantResolution = {
     name: "Municipality of San Roque",
     clerkOrgId: null,
     hostname: "sanroque.localhost",
-    branding: SEEDED_PALETTE,
+    branding: {
+      ...SEEDED_PALETTE,
+      appName: "San Roque Municipal Information System",
+      logoUrl: null,
+      faviconUrl: null,
+      headerText: null,
+      footerText: null,
+    },
   },
 };
 
