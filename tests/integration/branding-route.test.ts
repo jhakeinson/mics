@@ -64,6 +64,22 @@ vi.mock("react", async (importOriginal) => {
   };
 });
 
+/**
+ * The tags a save invalidates (#40, ADR-0004).
+ *
+ * `next/cache` needs a request store this suite has no way to provide, and the
+ * tag is the only observable half of the invalidation anyway — the fetch cache
+ * it evicts from does not exist here. Modelled the same way
+ * `tests/unit/server-api-fetch.test.ts` models it.
+ */
+const cache = vi.hoisted(() => ({ revalidated: [] as string[] }));
+
+vi.mock("next/cache", () => ({
+  revalidateTag: (tag: string) => {
+    cache.revalidated.push(tag);
+  },
+}));
+
 vi.mock("@clerk/nextjs/server", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
 
@@ -113,6 +129,7 @@ const { trustedRequestHeaders } = await import("@/proxy");
 const { currentScopeKey } = await import("@/lib/api/server-fetch");
 const { SCOPE_KEY_PARAM } = await import("@/lib/api/scope-key");
 const { GET, PATCH } = await import("@/app/api/branding/route");
+const { tenantCacheTag } = await import("@/lib/api/tenant-cache");
 
 const CORRELATION_ID = "3f2504e0-4f89-41d3-9a0c-0305e82c3339";
 
@@ -252,6 +269,7 @@ beforeEach(async () => {
   clerk.publicMetadata = {};
   clerk.memberships = [];
   audit.failure = null;
+  cache.revalidated = [];
 
   const [sanRoque, exampleCity] = await Promise.all(
     DEMO_MUNICIPALITIES.map(async (demo) => {
@@ -480,6 +498,50 @@ describe("updating the tenant's branding", () => {
     await update({ primaryColor: null });
 
     expect(await brandingRow(sanRoqueId)).toMatchObject({ primaryColor: null });
+  });
+});
+
+describe("a save reaching the application's rendering", () => {
+  /**
+   * Ticket #40's fourth acceptance criterion. The editor page reads
+   * `/api/branding` through `serverApiFetch`, which caches a tenant's read
+   * under the tenant's tag (ADR-0004) — so without this the administrator
+   * saves a palette and is handed back the one they replaced.
+   */
+  it("invalidates the tenant's cached reads once the save has committed", async () => {
+    signInAtSanRoque(BRANDING_EDITOR);
+
+    await update({ primaryColor: "#0e7490" });
+
+    expect(cache.revalidated).toContain(tenantCacheTag(sanRoqueId));
+  });
+
+  it("invalidates nothing when the save was refused", async () => {
+    signInAtSanRoque(BRANDING_READER);
+
+    await update({ primaryColor: "#0e7490" });
+
+    expect(cache.revalidated).toEqual([]);
+  });
+
+  it("invalidates nothing when the transaction rolled back", async () => {
+    signInAtSanRoque(BRANDING_EDITOR);
+    audit.failure = new Error("the audit row could not be written");
+
+    await update({ primaryColor: "#0e7490" });
+
+    // A flush after a rollback would replace a correct cached read with a
+    // fresh read of the row the save did not change — harmless, but it would
+    // also say the write happened.
+    expect(cache.revalidated).toEqual([]);
+  });
+
+  it("never invalidates another municipality's reads", async () => {
+    signInAtSanRoque(BRANDING_EDITOR);
+
+    await update({ primaryColor: "#0e7490" });
+
+    expect(cache.revalidated.every((tag) => tag.includes(sanRoqueId))).toBe(true);
   });
 });
 

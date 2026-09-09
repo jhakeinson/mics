@@ -1,5 +1,6 @@
 import { db, transactionalDb } from "@/db/client";
 import { readJsonBody } from "@/lib/api/body";
+import { revalidateTenantCache } from "@/lib/api/tenant-cache";
 import { apiSuccess } from "@/lib/api/response";
 import { apiRoute } from "@/lib/api/route";
 import { findBranding, updateBranding } from "@/modules/branding";
@@ -48,6 +49,13 @@ export const PATCH = apiRoute(async (context, request) => {
   // CODING_STANDARDS 2.3, 2.4).
   const patch = updateBrandingInput.parse(await readJsonBody(request));
   const branding = await updateBranding(tenant, transactionalDb(), patch);
+
+  // After the transaction, not before: a rollback must leave the cached reads
+  // describing the row that is actually there. Branding names no section —
+  // it colours and titles every page — so this is ADR-0004's tenant-wide
+  // flush, which is what makes the save visible on the editor's own cached
+  // read of `GET` above and on any other page reading the tenant (#40).
+  revalidateTenantCache(tenant);
 
   return apiSuccess(brandingPayload(branding));
 });
