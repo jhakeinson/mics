@@ -82,6 +82,7 @@ describe("the flag registry", () => {
 
   it("reads delegability at the call, so a registry change is enough (#52)", () => {
     const definition = FEATURE_FLAGS.new_dashboard as { delegable: boolean };
+    const declared = definition.delegable;
 
     expect(isDelegableFeatureFlag("new_dashboard")).toBe(false);
     expect(delegableFeatureFlagKeys()).not.toContain("new_dashboard");
@@ -94,7 +95,9 @@ describe("the flag registry", () => {
       expect(isDelegableFeatureFlag("new_dashboard")).toBe(true);
       expect(delegableFeatureFlagKeys()).toContain("new_dashboard");
     } finally {
-      definition.delegable = false;
+      // Restored to what the registry declared, not to a literal: this test
+      // must not be the thing that decides what the flag is.
+      definition.delegable = declared;
     }
   });
 

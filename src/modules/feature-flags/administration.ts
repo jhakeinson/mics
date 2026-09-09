@@ -125,15 +125,17 @@ export async function writeFeatureFlag(
     environment: input.environment,
   };
 
+  const { municipalityId } = target;
+
   return commitFeatureFlagWrite(context, db, rowKey, input, {
     // The tenant an override belongs to, so §37's "Municipality: San Roque"
     // is on the row and a trail read per tenant finds it. Null for a global
     // default, which belongs to no tenant.
-    audit: platformAuditContext(context, target.municipalityId),
+    audit: platformAuditContext(context, municipalityId),
     beforeWrite:
-      target.municipalityId === null
+      municipalityId === null
         ? undefined
-        : (tx) => requireMunicipality(context, tx, target.municipalityId!),
+        : (tx) => requireMunicipality(context, tx, municipalityId),
   });
 }
 

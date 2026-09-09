@@ -11,7 +11,7 @@ import {
 import { commitFeatureFlagWrite, type FeatureFlagWrite } from "./administration";
 import type { DelegatedFeatureFlagInput } from "./contract";
 import { listApplicableFeatureFlags, type FeatureFlagRowKey } from "./repository";
-import { layerFeatureFlag } from "./resolution";
+import { layerFeatureFlag, selectFeatureFlagLayers } from "./resolution";
 
 /**
  * §36's other half: what a *municipal* administrator does to the configuration
@@ -94,13 +94,9 @@ export async function readDelegatedFeatureFlags(
   const rows = await listApplicableFeatureFlags(context, db, environment);
 
   return delegableFeatureFlagKeys().map((key) => {
-    const applicable = rows.filter((row) => row.key === key);
-    const global = applicable.find((row) => row.municipalityId === null);
-    // By id, and not "the row that has one": the query returned this tenant's
-    // rows and the global ones, and naming the municipality is what keeps that
-    // true if a future source ever returned more (the same discipline
-    // `resolveFeatureFlag` applies).
-    const override = applicable.find((row) => row.municipalityId === context.municipalityId);
+    // The same selection an evaluation makes, so this cannot come to call a
+    // row an override that an evaluation would not.
+    const { global, override } = selectFeatureFlagLayers(key, rows, context.municipalityId);
     const layered = layerFeatureFlag(key, global, override);
     const deciding = layered.layer === "MUNICIPALITY" ? override : global;
 
@@ -141,6 +137,18 @@ export function requireDelegableFeatureFlag(key: string): FeatureFlagKey {
 }
 
 /**
+ * What one delegated write answers with: the row, the §37 event it appended,
+ * and the key as a declared one.
+ *
+ * The key is carried separately because `FeatureFlagRow.key` is the column,
+ * which is `text` so an old row stays readable (§28). This write validated the
+ * key against §88's registry before it touched anything, so its answer can say
+ * so — and the payload a caller parses is typed from it rather than widening
+ * back to a string at the boundary.
+ */
+export type DelegatedFeatureFlagWrite = FeatureFlagWrite & { readonly key: FeatureFlagKey };
+
+/**
  * Adopts — or drops — one delegable capability for the caller's own
  * municipality, and records it (§36, §37, #52).
  *
@@ -170,12 +178,15 @@ export async function writeDelegatedFeatureFlag(
   db: SchemaDatabase,
   key: string,
   input: DelegatedFeatureFlagInput,
-): Promise<FeatureFlagWrite> {
+): Promise<DelegatedFeatureFlagWrite> {
+  const delegable = requireDelegableFeatureFlag(key);
   const rowKey: FeatureFlagRowKey = {
-    key: requireDelegableFeatureFlag(key),
+    key: delegable,
     municipalityId: context.municipalityId,
     environment: serverEnv().FEATURE_FLAG_ENVIRONMENT,
   };
 
-  return commitFeatureFlagWrite(context, db, rowKey, input, { audit: context });
+  const write = await commitFeatureFlagWrite(context, db, rowKey, input, { audit: context });
+
+  return { ...write, key: delegable };
 }

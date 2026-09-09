@@ -160,10 +160,18 @@ type WriteBody = {
   data?: { key: string; enabled: boolean; action: string; updatedAt: string };
 };
 
-function beginRequest(host: string, path: string): void {
+function beginRequest(host: string, path: string, inbound: Record<string, string> = {}): void {
   const headers = trustedRequestHeaders(
     new NextRequest(`http://${host}${path}`, {
-      headers: new Headers({ host, "user-agent": "vitest", "x-forwarded-for": "203.0.113.9" }),
+      headers: new Headers({
+        host,
+        "user-agent": "vitest",
+        "x-forwarded-for": "203.0.113.9",
+        // Whatever a caller sent under the names the proxy sets for itself
+        // (§80, CODING_STANDARDS 2.2). Empty for every request but the one
+        // case that spoofs a tenant.
+        ...inbound,
+      }),
     }),
   );
 
@@ -184,8 +192,9 @@ function signIn(options: {
   path?: string;
   role?: string;
   permissions?: string[];
+  inbound?: Record<string, string>;
 }): void {
-  beginRequest(options.host, options.path ?? "/api/feature-flags/settings");
+  beginRequest(options.host, options.path ?? "/api/feature-flags/settings", options.inbound);
   clerk.session = {
     userId: "user_2admin",
     orgId: options.organizationId,
@@ -377,6 +386,9 @@ describe("reading what a municipality may adopt (§36)", () => {
     // A platform rollout is not a tenant's to see, whoever is asking: §36
     // keeps system-level flags platform controlled, and a key absent from the
     // list is a key nobody can infer anything from (CODING_STANDARDS 7.2).
+    // The municipality-wide roles are the ones that can read this surface at
+    // all; a barangay-scoped actor is refused before a list is built, which
+    // the denial case below asserts. Between the two, no role sees the key.
     for (const role of [MUNICIPAL_ADMIN, MUNICIPAL_EMPLOYEE]) {
       signIn({ host: SAN_ROQUE_HOST, organizationId: SAN_ROQUE_ORG, role });
 
@@ -566,6 +578,55 @@ describe("what a delegated caller may not do (CODING_STANDARDS 8.2)", () => {
     expect(entry).toMatchObject({ municipalityId: sanRoqueId });
   });
 
+  it("refuses a member of one municipality on another's hostname", async () => {
+    // The nearest thing to "writing another municipality's row" that a request
+    // can express: the actor's Clerk membership is San Roque's, the hostname is
+    // Example City's, and §20's reconciliation resolves against the hostname
+    // rather than the token (CODING_STANDARDS 1.7). They hold no membership
+    // there, so they are refused — and nothing is written for either tenant.
+    signIn({ host: EXAMPLE_CITY_HOST, organizationId: SAN_ROQUE_ORG });
+    clerk.memberships = [];
+
+    const read = await readSettings();
+    const write = await adopt(DELEGABLE, { enabled: true }, EXAMPLE_CITY_HOST);
+
+    expect(read.status).toBeGreaterThanOrEqual(400);
+    expect(write.status).toBeGreaterThanOrEqual(400);
+    expect(await flagRow(exampleCityId)).toBeUndefined();
+    expect(await flagRow(sanRoqueId)).toBeUndefined();
+    expect(await flagAudit()).toEqual([]);
+  });
+
+  it("ignores a tenant header and a query parameter naming another municipality", async () => {
+    signIn({
+      host: SAN_ROQUE_HOST,
+      organizationId: SAN_ROQUE_ORG,
+      // The header the proxy sets for itself, arriving from outside: deleted
+      // before it is read, so it never becomes a tenant (§14, §80,
+      // CODING_STANDARDS 1.1, 2.2).
+      inbound: { "x-mics-municipality-id": exampleCityId },
+    });
+
+    const response = await ADOPT(
+      new Request(
+        `http://${SAN_ROQUE_HOST}/api/feature-flags/settings/${DELEGABLE}?municipalityId=${exampleCityId}`,
+        {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ enabled: true }),
+        },
+      ),
+      {
+        params: Promise.resolve({ key: DELEGABLE }),
+      } as RouteContext<"/api/feature-flags/settings/[key]">,
+    );
+
+    expect(response.status).toBe(200);
+    expect(await flagRow(sanRoqueId)).toMatchObject({ enabled: true });
+    expect(await flagRow(exampleCityId)).toBeUndefined();
+    expect((await settingsFlags())[DELEGABLE]).toMatchObject({ enabled: true });
+  });
+
   it("refuses the platform's own hostname, which has no tenant to configure", async () => {
     // §21.4's surface is `/api/platform/feature-flags`; this one is a tenant's,
     // and a hostname with no tenant is refused as a missing record would be
@@ -599,9 +660,13 @@ describe("making a flag delegable (§36)", () => {
    * touched in between.
    */
   const definition = () => FEATURE_FLAGS.new_dashboard as { delegable: boolean };
+  const declared = definition().delegable;
 
   afterEach(() => {
-    definition().delegable = false;
+    // What the registry said when this file loaded, not a literal: were
+    // `new_dashboard` ever made delegable for real, a hardcoded `false` here
+    // would quietly rewrite the registry for the rest of the run.
+    definition().delegable = declared;
   });
 
   it("is refused and hidden while the registry says it is not", async () => {

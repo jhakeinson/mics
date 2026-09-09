@@ -117,8 +117,12 @@ export type WriteFeatureFlagInput = z.infer<typeof writeFeatureFlagInput>;
  * The module's write takes this rather than the parsed body: which row is
  * being changed is settled by the route that matched — §29's global default,
  * one municipality's override, or the caller's own tenant (#52) — and a
- * function that took the whole body would carry an `environment` beside a row
- * key that already names one, with nothing to say which of the two wins.
+ * parameter typed as the whole body would invite a second opinion about the
+ * environment beside a row key that already names one.
+ *
+ * It narrows the *type* and not the value: the platform's route passes its
+ * parsed body straight in, so an `environment` still travels at runtime — it
+ * is simply not read, because the row key is where the environment is settled.
  */
 export type FeatureFlagPatch = Omit<WriteFeatureFlagInput, "environment">;
 

@@ -57,7 +57,7 @@ export function delegatedFeatureFlagPayload(
  * it when they go looking for the row in their own audit trail (§46).
  */
 export type DelegatedFeatureFlagWritePayload = {
-  key: string;
+  key: FeatureFlagKey;
   enabled: boolean;
   action: FeatureFlagAuditAction;
   updatedAt: string;

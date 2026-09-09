@@ -55,6 +55,25 @@ a caller who sends an id is simply served their own row, the way branding
 already behaves. The delegated read's query carries the same tenant predicate,
 plus the global rows §29 has it inherit.
 
+#52 asks for a denial test for that case, and this is where the implementation
+departs from the wording: there is no denial to test, because a stronger
+property took its place. What the suite asserts instead is both halves of it —
+a body, a query parameter and a spoofed `x-mics-municipality-id` naming another
+municipality all leave that municipality's row untouched and write the caller's
+own; and the request that *can* name another tenant, a member of one
+municipality arriving on another's hostname, is refused outright by §20's
+reconciliation with nothing written for either. A refusal keyed on an id in the
+body would have been the weaker design: it would mean something read the id.
+
+**The delegated read publishes `overridden` and `updatedAt` as well as the
+value.** More than "the value resolved for that municipality", deliberately:
+the caller is deciding whether to adopt a capability, and the difference
+between "we chose this" and "the platform's default chose it for us" is the
+decision they are making. Both are facts about their own municipality's row, so
+neither discloses anything the tenant does not own — and without `overridden`
+the surface could not tell an administrator whether their own adoption is what
+is in force.
+
 **Both halves of §36 commit through one transaction.**
 `commitFeatureFlagWrite` is shared by the platform's write and the delegated
 one, so a municipality's own row moves under the same lock and appends one of

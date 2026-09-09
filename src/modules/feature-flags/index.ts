@@ -60,6 +60,7 @@ export {
   requireDelegableFeatureFlag,
   writeDelegatedFeatureFlag,
   type DelegatedFeatureFlag,
+  type DelegatedFeatureFlagWrite,
 } from "./delegation";
 export type {
   EnvironmentRollout,

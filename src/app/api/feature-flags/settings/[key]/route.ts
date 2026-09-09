@@ -42,7 +42,7 @@ export const PUT = apiRoute(
     // Parsed before the transaction opens, so a malformed body is refused with
     // nothing written and nothing to roll back (CODING_STANDARDS 2.3, 2.4).
     const input = delegatedFeatureFlagInput.parse(await readJsonBody(request));
-    const { row, action } = await writeDelegatedFeatureFlag(
+    const { row, action, key: written } = await writeDelegatedFeatureFlag(
       tenant,
       transactionalDb(),
       key,
@@ -50,7 +50,8 @@ export const PUT = apiRoute(
     );
 
     return apiSuccess<DelegatedFeatureFlagWritePayload>({
-      key: row.key,
+      // The validated key rather than the row's column, which is `text` (§28).
+      key: written,
       enabled: row.enabled,
       action,
       updatedAt: row.updatedAt.toISOString(),
