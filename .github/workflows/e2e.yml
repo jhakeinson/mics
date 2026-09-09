@@ -4,11 +4,16 @@
 # default branch, so a regression is caught within a day and always before a
 # release, without slowing anyone's feedback down.
 #
-# Like the pull-request gate, it reads no secret. The two pages it exercises
-# are public (see PUBLIC_ROUTE_PATTERNS in src/proxy.ts) and query no
-# database, so the environment below only has to satisfy the shapes the
-# application boots with — a placeholder Clerk publishable key is enough to
-# render `ClerkProvider`, and no credential is exchanged with Clerk.
+# Like the pull-request gate, it reads no secret. The pages it exercises are
+# public (see PUBLIC_ROUTE_PATTERNS in src/proxy.ts), so a placeholder Clerk
+# publishable key is enough to render `ClerkProvider` and no credential is
+# exchanged with Clerk.
+#
+# It does need a database: from Phase 2 the landing page is the tenant the
+# hostname resolves to (PRD §13), so the isolation test browses the two demo
+# municipalities the seed creates. Like ci.yml it gets a throwaway service
+# container it migrates and seeds itself — never a shared or remote database
+# (CODING_STANDARDS 8.3) — which costs the workflow no secret.
 name: E2E
 
 on:
@@ -34,8 +39,31 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: mics
+          POSTGRES_PASSWORD: mics
+          POSTGRES_DB: mics_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mics -d mics_e2e"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
     env:
       CI: "true"
+
+      # Not secrets, for ci.yml's reason: the container lives and dies with
+      # this job and is reachable only from it. All three name the same
+      # database — the application reads the first, the seed writes over the
+      # second, and the migration script resolves the third.
+      DATABASE_URL: postgresql://mics:mics@localhost:5432/mics_e2e
+      DATABASE_URL_UNPOOLED: postgresql://mics:mics@localhost:5432/mics_e2e
+      TEST_DATABASE_URL: postgresql://mics:mics@localhost:5432/mics_e2e
 
       # Not credentials. Both keys decode to the host `clerk.mics.invalid` —
       # `.invalid` is reserved by RFC 2606 and can never resolve — so they
@@ -78,6 +106,22 @@ jobs:
       # runner does not have.
       - name: Install Playwright browsers
         run: pnpm exec playwright install --with-deps chromium
+
+      # The same three steps as ci.yml's integration job, for the same reasons:
+      # a bare service container has no init directory for the extensions, and
+      # the schema arrives by applying the committed migrations rather than by
+      # pushing the schema.
+      - name: Install Postgres extensions
+        run: pnpm db:extensions "$DATABASE_URL"
+
+      - name: Apply migrations
+        run: pnpm db:test:migrate
+
+      # The two demo municipalities the isolation test browses (§79, §80).
+      # Idempotent, and it writes over DATABASE_URL_UNPOOLED, which this job
+      # points at the same container as everything else.
+      - name: Seed the demo tenants
+        run: pnpm db:seed
 
       # Built here rather than by the harness: the suite runs against the
       # production output, which is what token emission during server

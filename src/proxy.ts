@@ -2,8 +2,16 @@ import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
 import { NextResponse, type NextRequest } from "next/server";
 
 import { applyCorrelationId } from "@/lib/logging/correlation";
-import { TENANT_HEADERS, TENANT_HEADER_NAMES } from "@/lib/tenant/headers";
-import { parsePlatformHostnames, resolveHostname } from "@/lib/tenant/hostname";
+import {
+  TENANT_HEADERS,
+  TENANT_HEADER_NAMES,
+  inboundHostname,
+} from "@/lib/tenant/headers";
+import {
+  DEFAULT_ROOT_DOMAIN,
+  parsePlatformHostnames,
+  resolveHostname,
+} from "@/lib/tenant/hostname";
 
 /**
  * Routes reachable without a session. Everything else requires one.
@@ -44,17 +52,16 @@ export const isPublicRoute = createRouteMatcher([...PUBLIC_ROUTE_PATTERNS]);
  */
 const hostnameConfig = {
   platformHostnames: parsePlatformHostnames(process.env.PLATFORM_HOSTNAMES),
-  rootDomain: process.env.NEXT_PUBLIC_ROOT_DOMAIN ?? "localhost",
+  rootDomain: process.env.NEXT_PUBLIC_ROOT_DOMAIN ?? DEFAULT_ROOT_DOMAIN,
 };
 
 /**
  * Republishes the request's hostname and a freshly minted correlation id as
  * trusted headers.
  *
- * `x-forwarded-host` is preferred because Vercel sets it, and it is the only
- * one of the two a proxy is allowed to rewrite. Any inbound copy of a header
- * we set is discarded first, so a client can neither inject a tenant (PRD §80)
- * nor choose the id its request is logged and audited under (PRD §86).
+ * Any inbound copy of a header we set is discarded first, so a client can
+ * neither inject a tenant (PRD §80) nor choose the id its request is logged
+ * and audited under (PRD §86).
  */
 export function trustedRequestHeaders(request: NextRequest): Headers {
   const headers = new Headers(request.headers);
@@ -65,8 +72,7 @@ export function trustedRequestHeaders(request: NextRequest): Headers {
 
   applyCorrelationId(headers);
 
-  const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
-  const resolution = resolveHostname(host, hostnameConfig);
+  const resolution = resolveHostname(inboundHostname(request.headers), hostnameConfig);
 
   if (resolution) {
     headers.set(TENANT_HEADERS.domainKind, resolution.kind);

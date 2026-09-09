@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { LOG_LEVELS } from "@/lib/logging/logger";
+import { DEFAULT_ROOT_DOMAIN } from "@/lib/tenant/hostname";
 
 /**
  * Server-side environment schema. Import this instead of reading
@@ -19,6 +20,11 @@ const serverSchema = z.object({
     .string()
     .optional()
     .transform((value) => value || undefined),
+
+  // The root domain platform subdomains hang off (PRD §8.2). The default is
+  // shared with `src/proxy.ts`, which reads the variable from `process.env`
+  // under CODING_STANDARDS 3.1's one exception, so the two cannot disagree.
+  NEXT_PUBLIC_ROOT_DOMAIN: z.string().min(1).default(DEFAULT_ROOT_DOMAIN),
 
   // Hostnames that are the platform itself rather than a tenant (PRD §8.1).
   PLATFORM_HOSTNAMES: z
