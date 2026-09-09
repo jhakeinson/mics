@@ -80,7 +80,21 @@ has to be loud.
 Every scope that read anything reports what it cost under the request's
 correlation id (§86, CODING_STANDARDS 7.3): this request's memo hits, cache
 hits and misses, and the process's cumulative counters and entry count as of
-the read. At `debug`, because it is a cost report for every request that
-consults a flag rather than an event; the cumulative counters are what make a
-hit rate (§35, and the operations view in the PRD's metrics) computable from a
-single line.
+the read. At `info`, which is `LOG_LEVEL`'s default, because §86 lists
+feature-flag cache hit/miss metrics among the things production logging should
+include — a per-request cost line would otherwise be `debug`, but a metric
+nobody can see at the deployed level is not observability. The counters are
+cumulative so that a hit rate is computable from a single line; one request's
+single read cannot express one.
+
+The bound is `FEATURE_FLAG_CACHE_MAX_ENTRIES`, 256, and
+`tests/unit/feature-flag-cache.test.ts` pins the number so changing it is a
+reviewable decision rather than a tuning edit (CODING_STANDARDS 8.5).
+
+One caveat is worth writing down, because no type enforces it: the per-request
+memo is keyed on the resolved context *object*. `requireScope` returns
+`{ ...context, scope }` — a new object — so a call site that evaluates from a
+derived context misses the memo and is answered by the TTL map behind it. That
+costs a query and a log line and cannot cost a wrong answer, since every layer
+is keyed by something the request resolved to. It is pinned in
+`tests/unit/feature-flag-observability.test.ts`.

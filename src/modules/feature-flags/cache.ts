@@ -25,7 +25,6 @@ import type { FeatureFlagRecord } from "./repository";
 /** The rows one key holds: the tenant's applicable layers (§29). */
 export type FeatureFlagRows = readonly FeatureFlagRecord[];
 
-/** Whether a read was answered from the map or had to load. */
 export type FeatureFlagCacheOutcome = "HIT" | "MISS";
 
 /**
@@ -134,17 +133,10 @@ export function createFeatureFlagRowCache({
      * The tenant's rows, from the map when they are still fresh and from
      * `load` when they are not.
      *
-     * The *promise* is what is stored, not the resolved rows, so requests that
-     * miss together share one load rather than each opening their own — the
-     * stampede a cold instance would otherwise send at the database.
-     *
-     * A rejected load is not kept. The per-request memo deliberately holds on
-     * to its rejection, because two reads of one request must not disagree;
-     * this layer must not hold on to one, because that would keep answering
-     * from an outage for a whole TTL after the store came back. So the entry
-     * is removed when the load fails, and the next request retries — and it is
-     * the caller's throw, not a cached one, that degrades to the safe default
-     * (§35).
+     * The *promise* is what is stored, so requests that miss together share
+     * one load rather than each sending its own at a cold instance's database.
+     * A rejected one is dropped rather than kept for the rest of its TTL,
+     * which is the half of ADR-0010 about a store that comes back.
      */
     read(key, load) {
       const lifetime = ttlMs();

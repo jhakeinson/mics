@@ -46,10 +46,11 @@ export type FeatureFlagReadTally = {
   /** Reads that reached the store. */
   cacheMisses: number;
   /**
-   * The cache's own counters as of this scope's read, absent when every
-   * evaluation was a memo hit and the cache was never consulted.
+   * The cache's own report for this scope's read — the last one, though a
+   * scope performs at most one. Absent when every evaluation was a memo hit
+   * and the cache was never consulted.
    */
-  cache?: FeatureFlagCacheReport;
+  lastCacheRead?: FeatureFlagCacheReport;
 };
 
 export type FeatureFlagEvaluationScope = {
@@ -79,6 +80,14 @@ const storage = new AsyncLocalStorage<FeatureFlagEvaluationScope>();
  * It survives more than one accessor call, which the scope above does not: two
  * `evaluateFeatureFlag` calls in one request are two scopes, and it is this
  * memo that makes the second of them free.
+ *
+ * The identity it rests on is the pipeline's to keep. A *derived* context —
+ * `requireScope` returns `{ ...context, scope }`, a new object — is not the one
+ * the memo holds, so evaluating from one misses this layer and is answered by
+ * the TTL map behind it. That costs a query and a log line; it cannot cost a
+ * wrong answer, because every layer is keyed by something the request resolved
+ * to. `tests/unit/feature-flag-observability.test.ts` pins the behaviour so it
+ * stays a known cost rather than a surprise.
  */
 const requestMemo = new WeakMap<
   TenantRequestContext,
@@ -149,7 +158,7 @@ export function recordFeatureFlagCacheRead(report: FeatureFlagCacheReport): void
     scope.reads.cacheMisses += 1;
   }
 
-  scope.reads.cache = report;
+  scope.reads.lastCacheRead = report;
 }
 
 /**

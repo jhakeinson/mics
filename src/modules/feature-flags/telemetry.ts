@@ -72,31 +72,38 @@ export function logFeatureFlagStoreUnavailable(
  * and miss counters as of the read (§35's observability, under the request's
  * correlation id per CODING_STANDARDS 7.3).
  *
- * `debug`, because it is a cost report for every request that consults a flag
- * and not an event: an operator asks for it while looking at load, and §86's
- * levels are what that dial is for. The counters are cumulative on purpose —
- * a hit rate is the thing worth watching, and it cannot be computed from
- * one request's single read.
+ * `info`, and not the `debug` a per-request cost line would otherwise deserve:
+ * §86 lists "feature-flag cache hit/miss metrics" among the things *production*
+ * logging should include, and `LOG_LEVEL` defaults to `info`. A metric nobody
+ * can see at the deployed level is not observability. The counters are
+ * cumulative on purpose — the hit rate is the thing worth watching, and it
+ * cannot be computed from one request's single read.
  *
  * Nothing here may throw. It runs as evaluation unwinds, including when
  * evaluation is unwinding because the store is down, and a logger that failed
  * then would replace a degraded answer with a broken request.
  */
 export function reportFeatureFlagEvaluationCost(scope: FeatureFlagEvaluationScope): void {
-  const { memoHits, cacheHits, cacheMisses, cache } = scope.reads;
+  const { memoHits, cacheHits, cacheMisses, lastCacheRead } = scope.reads;
 
   if (memoHits === 0 && cacheHits === 0 && cacheMisses === 0) {
     return;
   }
 
   try {
-    loggerFor(scope.context).debug("Feature flag evaluation cost", {
+    loggerFor(scope.context).info("Feature flag evaluation cost", {
       environment: scope.environment,
       municipalityId: scope.context.municipalityId,
       reads: { memoHits, cacheHits, cacheMisses },
-      ...(cache === undefined
+      ...(lastCacheRead === undefined
         ? {}
-        : { cache: { outcome: cache.outcome, ttlMs: cache.ttlMs, ...cache.stats } }),
+        : {
+            cache: {
+              outcome: lastCacheRead.outcome,
+              ttlMs: lastCacheRead.ttlMs,
+              ...lastCacheRead.stats,
+            },
+          }),
     });
   } catch {
     // Observability is not worth a request.

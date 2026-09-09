@@ -22,14 +22,14 @@ const CORRELATION_ID = "3f2504e0-4f89-41d3-9a0c-0305e82c3339";
 
 /**
  * §30's environment and §34's lifetime are server configuration, and the unit
- * project deliberately loads none. `debug` because the cost line is a cost
- * line (§86); the level is the dial an operator turns to see it.
+ * project deliberately loads none. `info` is `LOG_LEVEL`'s own default, so the
+ * assertions below are about what a deployment actually logs (§86).
  */
 const env = vi.hoisted(() => ({
   FEATURE_FLAG_ENVIRONMENT: "test",
   FEATURE_FLAG_FAILSAFE_DEFAULT: false,
   FEATURE_FLAG_CACHE_TTL_MS: 30_000,
-  LOG_LEVEL: "debug",
+  LOG_LEVEL: "info",
 }));
 
 vi.mock("@/lib/env", () => ({ serverEnv: () => env }));
@@ -135,6 +135,21 @@ describe("one request, one query (§34's request memo)", () => {
     expect(query).toHaveBeenCalledTimes(1);
   });
 
+  it("misses the memo for a context derived after resolution, and still answers", async () => {
+    env.FEATURE_FLAG_CACHE_TTL_MS = 0;
+
+    const context = contextFor();
+    // What `requireScope` hands back: the same request, a new object. The memo
+    // is keyed on identity, so this costs a query rather than an answer — the
+    // cost is recorded here so it stays known (see `evaluation-scope.ts`).
+    const derived = { ...context } as typeof context;
+
+    expect((await evaluateFeatureFlag(context, "household_registry")).enabled).toBe(true);
+    expect((await evaluateFeatureFlag(derived, "household_registry")).enabled).toBe(true);
+
+    expect(query).toHaveBeenCalledTimes(2);
+  });
+
   it("does not answer one request from another's memo", async () => {
     env.FEATURE_FLAG_CACHE_TTL_MS = 0;
 
@@ -174,7 +189,7 @@ describe("what a request reports (§35, §86, CODING_STANDARDS 7.3)", () => {
     // Five keys, ten evaluations, one line: the request is the unit of cost.
     expect(costLines()).toHaveLength(1);
     expect(costLines()[0]).toMatchObject({
-      level: "debug",
+      level: "info",
       correlationId: CORRELATION_ID,
       environment: "test",
       municipalityId: SAN_ROQUE,

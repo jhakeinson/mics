@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   createFeatureFlagRowCache,
+  FEATURE_FLAG_CACHE_MAX_ENTRIES,
   type FeatureFlagCacheReport,
   type FeatureFlagRows,
 } from "@/modules/feature-flags/cache";
@@ -114,6 +115,23 @@ describe("the TTL bound (§34, §35)", () => {
 });
 
 describe("the entry bound (§35: no unbounded growth)", () => {
+  it("bounds an unconfigured cache at the number ADR-0010 documents", async () => {
+    const { cache } = cacheWith();
+
+    // Pinned rather than derived: the number is in the ADR and in an
+    // operator's head, and changing it is a decision (CODING_STANDARDS 8.5).
+    expect(FEATURE_FLAG_CACHE_MAX_ENTRIES).toBe(256);
+
+    for (let tenant = 0; tenant <= FEATURE_FLAG_CACHE_MAX_ENTRIES; tenant += 1) {
+      await cache.read(`m${tenant}:test`, loaderFor("household_registry"));
+    }
+
+    expect(cache.stats()).toMatchObject({
+      entries: FEATURE_FLAG_CACHE_MAX_ENTRIES,
+      evictions: 1,
+    });
+  });
+
   it("evicts rather than growing past its bound", async () => {
     const { cache } = cacheWith({ maxEntries: 3 });
 

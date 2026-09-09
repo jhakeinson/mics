@@ -271,8 +271,12 @@ describe("the flag store is unavailable (§35, ADR-0010)", () => {
     signIn();
     const recovered = (await (await read()).json()) as ApiBody;
 
-    // The outage is not cached, so the capability comes back with the store
-    // rather than a TTL later.
+    // The capability comes back with the store, and the failure was logged
+    // once for the request that met the outage rather than once per
+    // evaluation. That the outage is not *cached* for a TTL is
+    // `tests/unit/feature-flag-observability.test.ts`'s to prove:
+    // `.env.test` sets the lifetime to zero, so nothing here is cached across
+    // requests at all.
     expect(
       recovered.data?.flags.find((flag) => flag.key === "household_registry")?.enabled,
     ).toBe(true);
