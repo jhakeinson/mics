@@ -147,42 +147,44 @@ async function completeProvisioning(
   db: SchemaDatabase,
   municipality: MunicipalityRecord,
 ): Promise<MunicipalityRecord> {
-  let organization;
-
   try {
-    organization = await ensureMunicipalityOrganization(municipality);
+    const organization = await ensureMunicipalityOrganization(municipality);
+
+    return await db.transaction(async (tx) => {
+      const activated = await markMunicipalityActive(
+        context,
+        tx,
+        municipality.id,
+        organization.clerkOrgId,
+      );
+
+      await writeAuditLog(platformAuditContext(context), tx, {
+        entityType: ENTITY_TYPE,
+        entityId: activated.id,
+        action: MUNICIPALITY_ACTIVATED,
+        diff: buildAuditDiff(
+          { status: municipality.status, clerkOrgId: municipality.clerkOrgId },
+          { status: activated.status, clerkOrgId: activated.clerkOrgId },
+        ),
+      });
+
+      return activated;
+    });
   } catch (cause) {
+    // Both steps are caught, not just the Clerk call. An activation that
+    // rolls back leaves exactly the same thing behind as a Clerk outage does —
+    // a committed `PROVISIONING` row — and reporting that one as a failed
+    // request would hide the row the administrator has to retry, which is the
+    // one outcome ADR-0005 exists to rule out. What went wrong is in the log
+    // against this request's correlation id (§86, CODING_STANDARDS 7.1).
     const logger = await requestLogger();
 
-    logger.error("Provisioning a municipality's Clerk organization failed", {
+    logger.error("Provisioning a municipality's second system failed", {
       municipalityId: municipality.id,
-      // The row is still `PROVISIONING`, still listed, and still retryable —
-      // ADR-0005's whole reason for the state.
       status: municipality.status,
       detail: cause instanceof Error ? cause.message : String(cause),
     });
 
     return municipality;
   }
-
-  return db.transaction(async (tx) => {
-    const activated = await markMunicipalityActive(
-      context,
-      tx,
-      municipality.id,
-      organization.clerkOrgId,
-    );
-
-    await writeAuditLog(platformAuditContext(context), tx, {
-      entityType: ENTITY_TYPE,
-      entityId: activated.id,
-      action: MUNICIPALITY_ACTIVATED,
-      diff: buildAuditDiff(
-        { status: municipality.status, clerkOrgId: municipality.clerkOrgId },
-        { status: activated.status, clerkOrgId: activated.clerkOrgId },
-      ),
-    });
-
-    return activated;
-  });
 }

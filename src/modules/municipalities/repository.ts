@@ -152,11 +152,38 @@ export async function markMunicipalityActive(
   id: string,
   clerkOrgId: string,
 ): Promise<MunicipalityRecord> {
-  const [row] = await db
-    .update(municipalities)
-    .set({ status: "ACTIVE", clerkOrgId })
-    .where(eq(municipalities.id, id))
-    .returning(RECORD_COLUMNS);
+  let row: MunicipalityRecord | undefined;
 
-  return row!;
+  try {
+    [row] = await db
+      .update(municipalities)
+      .set({ status: "ACTIVE", clerkOrgId })
+      .where(eq(municipalities.id, id))
+      .returning(RECORD_COLUMNS);
+  } catch (cause) {
+    if (isUniqueViolation(cause)) {
+      // `clerk_org_id` is unique: one organization is one municipality, never
+      // a hierarchy of them (§16, §91). Adopting another municipality's
+      // organization is a conflict, not a fault on our side.
+      throw new AppError("CONFLICT", {
+        detail: "That Clerk organization already backs another municipality",
+        logFields: { municipalityId: id, clerkOrgId },
+        cause,
+      });
+    }
+
+    throw cause;
+  }
+
+  if (row === undefined) {
+    // The row was there when provisioning read it and is not there now. The
+    // transaction rolls back, so no audit row claims an activation that did
+    // not happen (CODING_STANDARDS 4.2).
+    throw new AppError("NOT_FOUND", {
+      detail: "The municipality disappeared between reading it and activating it",
+      logFields: { municipalityId: id },
+    });
+  }
+
+  return row;
 }

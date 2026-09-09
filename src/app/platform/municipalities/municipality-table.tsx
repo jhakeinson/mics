@@ -1,7 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
-import { toast } from "sonner";
+import { useState } from "react";
 
 import type { MunicipalityPayload } from "@/app/api/municipalities/payload";
 import { Badge } from "@/components/ui/badge";
@@ -15,6 +14,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { apiFetch } from "@/lib/api/fetch";
+
+import { reportProvisioningOutcome } from "./outcome";
 
 /**
  * The register, and the surface ADR-0005's intermediate state is visible on
@@ -54,38 +55,31 @@ export function MunicipalityTable({
   municipalities: MunicipalityPayload[];
   onRetried: (municipality: MunicipalityPayload) => void;
 }) {
+  /**
+   * The row a retry is in flight for, which is both the pending flag and the
+   * one button to disable: a second row's retry is a different request, and
+   * disabling it would be a claim this component has no reason to make.
+   */
   const [retrying, setRetrying] = useState<string | null>(null);
-  const [pending, startTransition] = useTransition();
 
-  const retry = (municipality: MunicipalityPayload) => {
+  const retry = async (municipality: MunicipalityPayload) => {
     setRetrying(municipality.id);
 
-    startTransition(async () => {
-      const result = await apiFetch<MunicipalityPayload>(
-        `/api/municipalities/${municipality.id}/retry`,
-        { method: "POST" },
-      );
+    const result = await apiFetch<MunicipalityPayload>(
+      `/api/municipalities/${municipality.id}/retry`,
+      { method: "POST" },
+    );
 
-      setRetrying(null);
+    setRetrying(null);
 
-      if (!result.ok) {
-        toast.error(result.error.message, {
-          description: `Reference ${result.error.correlationId}`,
-        });
+    const retried = reportProvisioningOutcome(
+      result,
+      "Its organization still could not be created. Try again shortly.",
+    );
 
-        return;
-      }
-
-      onRetried(result.data);
-
-      if (result.data.status === "ACTIVE") {
-        toast.success(`${result.data.name} is active.`);
-      } else {
-        toast.warning(`${result.data.name} is still unfinished.`, {
-          description: "Its organization could not be created. Try again shortly.",
-        });
-      }
-    });
+    if (retried !== null) {
+      onRetried(retried);
+    }
   };
 
   if (municipalities.length === 0) {
@@ -113,7 +107,9 @@ export function MunicipalityTable({
             <TableCell className="font-medium">{municipality.name}</TableCell>
             <TableCell>{municipality.province}</TableCell>
             <TableCell>{municipality.region}</TableCell>
-            <TableCell className="font-mono text-xs">{municipality.psgcCode}</TableCell>
+            <TableCell className="font-mono text-xs">
+              {municipality.psgcCode ?? "—"}
+            </TableCell>
             <TableCell>
               <Badge variant={STATUS_VARIANT[municipality.status]}>
                 {STATUS_LABEL[municipality.status]}
@@ -127,8 +123,8 @@ export function MunicipalityTable({
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={pending}
-                  onClick={() => retry(municipality)}
+                  disabled={retrying === municipality.id}
+                  onClick={() => void retry(municipality)}
                 >
                   {retrying === municipality.id ? "Retrying…" : "Retry"}
                 </Button>

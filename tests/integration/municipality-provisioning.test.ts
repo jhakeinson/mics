@@ -377,6 +377,51 @@ describe("when Clerk fails (ADR-0005's reason for PROVISIONING)", () => {
   });
 });
 
+describe("when the activation itself fails", () => {
+  it("still leaves a visible PROVISIONING row rather than a failed request", async () => {
+    asSuperAdmin();
+
+    // A first municipality, provisioned normally, holding `org_1`.
+    const { data: first } = (await (await POST(createRequest(BACOOR))).json()) as MunicipalityBody;
+
+    const { data: second } = (await (
+      await duringClerkOutage(() =>
+        POST(createRequest({ ...BACOOR, name: "Municipality of Imus", psgcCode: "0421907000" })),
+      )
+    ).json()) as MunicipalityBody;
+
+    // Clerk hands the second municipality the organization the first already
+    // has, which `clerk_org_id`'s uniqueness refuses (§16): the activation
+    // transaction rolls back after the Clerk call succeeded.
+    const slug = municipalityOrganizationSlug(second.id);
+    clerk.organizations.set(slug, {
+      id: first.clerkOrgId!,
+      name: "Municipality of Imus",
+      slug,
+      publicMetadata: { [MUNICIPALITY_ID_METADATA_KEY]: second.id },
+    });
+
+    const response = await retry(second.id);
+    const { data } = (await response.json()) as MunicipalityBody;
+
+    expect(response.status).toBe(200);
+    expect(data).toMatchObject({ id: second.id, status: "PROVISIONING", clerkOrgId: null });
+
+    // The row is intact and still listed, and no half-written activation was
+    // audited (CODING_STANDARDS 4.2).
+    const [row] = await db.select().from(municipalities).where(eq(municipalities.id, second.id));
+    expect(row).toMatchObject({ status: "PROVISIONING", clerkOrgId: null });
+
+    const events = await db.select().from(auditLogs).where(eq(auditLogs.entityId, second.id));
+    expect(events.map((event) => event.action)).toEqual(["municipality.created"]);
+
+    const { data: listed } = (await (await GET(listRequest())).json()) as ListBody;
+    expect(listed.municipalities.find((entry) => entry.id === second.id)).toMatchObject({
+      status: "PROVISIONING",
+    });
+  });
+});
+
 describe("retrying a PROVISIONING municipality", () => {
   it("completes it to ACTIVE without creating a duplicate of either record", async () => {
     asSuperAdmin();

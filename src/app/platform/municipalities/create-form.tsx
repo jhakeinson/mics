@@ -1,7 +1,6 @@
 "use client";
 
 import { useState, useTransition } from "react";
-import { toast } from "sonner";
 
 import type { MunicipalityPayload } from "@/app/api/municipalities/payload";
 import { Button } from "@/components/ui/button";
@@ -28,6 +27,8 @@ import {
   type CreateMunicipalityField,
 } from "@/modules/municipalities";
 
+import { reportProvisioningOutcome } from "./outcome";
+
 /**
  * Onboarding a tenant without a deployment (PRD §57).
  *
@@ -43,22 +44,18 @@ import {
  * (CODING_STANDARDS 1.6, §63).
  */
 
-const LABELS: Record<CreateMunicipalityField, string> = {
-  name: "Name",
-  province: "Province",
-  region: "Region",
-  psgcCode: "PSGC code",
-};
+/** The copy for one input. Iterated in the contract's order, so a field added there shows up here. */
+type FieldCopy = { label: string; placeholder: string; description?: string };
 
-const DESCRIPTIONS: Partial<Record<CreateMunicipalityField, string>> = {
-  psgcCode: "The Philippine Standard Geographic Code — nine or ten digits.",
-};
-
-const PLACEHOLDERS: Record<CreateMunicipalityField, string> = {
-  name: "Municipality of San Roque",
-  province: "Northern Samar",
-  region: "Region VIII (Eastern Visayas)",
-  psgcCode: "0484822000",
+const COPY: Record<CreateMunicipalityField, FieldCopy> = {
+  name: { label: "Name", placeholder: "Municipality of San Roque" },
+  province: { label: "Province", placeholder: "Northern Samar" },
+  region: { label: "Region", placeholder: "Region VIII (Eastern Visayas)" },
+  psgcCode: {
+    label: "PSGC code",
+    placeholder: "0484822000",
+    description: "The Philippine Standard Geographic Code — nine or ten digits.",
+  },
 };
 
 type FormValues = Record<CreateMunicipalityField, string>;
@@ -83,7 +80,12 @@ export function CreateMunicipalityForm({
     if (!parsed.success) {
       setErrors(
         Object.fromEntries(
-          parsed.error.issues.map((issue) => [issue.path[0], issue.message]),
+          parsed.error.issues
+            // An issue with no field path belongs to no input and has nowhere
+            // to be shown; the route validates the same schema, so it is not
+            // the only thing standing between a bad body and the database.
+            .filter((issue) => typeof issue.path[0] === "string")
+            .map((issue) => [issue.path[0], issue.message]),
         ),
       );
 
@@ -99,26 +101,19 @@ export function CreateMunicipalityForm({
         body: JSON.stringify(parsed.data),
       });
 
-      if (!result.ok) {
-        toast.error(result.error.message, {
-          description: `Reference ${result.error.correlationId}`,
-        });
+      const municipality = reportProvisioningOutcome(
+        result,
+        // ADR-0005's visible intermediate state, said out loud: the row exists
+        // and is in the list, and the retry beside it is what finishes it.
+        "Its organization could not be created. Retry it from the list.",
+      );
 
+      if (municipality === null) {
         return;
       }
 
-      onProvisioned(result.data);
+      onProvisioned(municipality);
       setValues(EMPTY);
-
-      if (result.data.status === "ACTIVE") {
-        toast.success(`${result.data.name} is active.`);
-      } else {
-        // ADR-0005's visible intermediate state, said out loud: the row exists
-        // and is in the list, and the retry beside it is what finishes it.
-        toast.warning(`${result.data.name} was created but is not finished.`, {
-          description: "Its organization could not be created. Retry it from the list.",
-        });
-      }
     });
   };
 
@@ -135,20 +130,20 @@ export function CreateMunicipalityForm({
           <FieldGroup>
             {CREATE_MUNICIPALITY_FIELDS.map((field) => (
               <Field key={field} data-invalid={errors[field] !== undefined}>
-                <FieldLabel htmlFor={field}>{LABELS[field]}</FieldLabel>
+                <FieldLabel htmlFor={field}>{COPY[field].label}</FieldLabel>
                 <Input
                   id={field}
                   name={field}
                   value={values[field]}
-                  placeholder={PLACEHOLDERS[field]}
+                  placeholder={COPY[field].placeholder}
                   aria-invalid={errors[field] !== undefined}
                   disabled={pending}
                   onChange={(event) =>
                     setValues((current) => ({ ...current, [field]: event.target.value }))
                   }
                 />
-                {DESCRIPTIONS[field] === undefined ? null : (
-                  <FieldDescription>{DESCRIPTIONS[field]}</FieldDescription>
+                {COPY[field].description === undefined ? null : (
+                  <FieldDescription>{COPY[field].description}</FieldDescription>
                 )}
                 <FieldError>{errors[field]}</FieldError>
               </Field>

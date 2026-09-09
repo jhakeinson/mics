@@ -1,4 +1,5 @@
 import { db, transactionalDb } from "@/db/client";
+import { readJsonBody } from "@/lib/api/body";
 import { apiSuccess } from "@/lib/api/response";
 import { platformRoute } from "@/lib/api/platform-route";
 import {
@@ -7,7 +8,6 @@ import {
   listMunicipalities,
 } from "@/modules/municipalities";
 
-import { readJsonBody } from "./body";
 import { municipalityPayload } from "./payload";
 
 /**

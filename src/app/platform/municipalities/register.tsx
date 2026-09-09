@@ -18,12 +18,18 @@ import { MunicipalityTable } from "./municipality-table";
 export function MunicipalityRegister({ initial }: { initial: MunicipalityPayload[] }) {
   const [municipalities, setMunicipalities] = useState(initial);
 
-  /** Newest first, matching the order the repository returns. */
+  /**
+   * A row already on screen is replaced where it is — a retry changes its
+   * state, not its age, and moving it would contradict the repository's
+   * newest-first order. A row that is not there yet is the one just created,
+   * which is the newest there is.
+   */
   const upsert = (municipality: MunicipalityPayload) =>
-    setMunicipalities((current) => [
-      municipality,
-      ...current.filter((row) => row.id !== municipality.id),
-    ]);
+    setMunicipalities((current) =>
+      current.some((row) => row.id === municipality.id)
+        ? current.map((row) => (row.id === municipality.id ? municipality : row))
+        : [municipality, ...current],
+    );
 
   return (
     <>
