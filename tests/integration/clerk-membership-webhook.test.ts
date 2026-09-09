@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -31,11 +31,16 @@ import { ERROR_MESSAGES } from "@/lib/errors/codes";
  */
 
 /**
- * Set before anything reads the environment, because `serverEnv()` validates
- * and memoizes the whole of it on first call. `.env.test.example` ships this
- * blank — a blank signing secret means "webhooks are not configured here"
- * (src/lib/env.ts) — so the suite supplies its own rather than depending on a
- * developer having pasted a real one in (CODING_STANDARDS 3.2).
+ * Not a credential: a signing secret invented here, and any base64 of the right
+ * shape would do — verification only needs the signer and the verifier to hold
+ * the same bytes, and both are in this process. Nothing it could authenticate
+ * exists (CODING_STANDARDS 3.2).
+ *
+ * Set on `process.env` before anything reads the environment, because
+ * `serverEnv()` validates and memoizes the whole of it on first call.
+ * `.env.test.example` ships the variable blank — a blank signing secret means
+ * "webhooks are not configured here" (src/lib/env.ts) — so the suite supplies
+ * its own rather than depending on a developer having pasted a real one in.
  */
 const SIGNING_SECRET = `whsec_${Buffer.from("not-a-secret-invented-by-the-suite").toString("base64")}`;
 
@@ -77,7 +82,6 @@ vi.mock("@/modules/users/repository", async (importOriginal) => {
 const { db, closeClient, transactionalDb } = await import("@/db/client");
 const { seed, DEMO_MUNICIPALITIES } = await import("@/db/seed");
 const { POST } = await import("@/app/api/webhooks/clerk/route");
-const { findMirroredMembership } = await import("@/modules/users");
 
 const CORRELATION_ID = "3f2504e0-4f89-41d3-9a0c-0305e82c3339";
 const SAN_ROQUE_ORG = "org_2sanroque";
@@ -188,6 +192,22 @@ const bodyOf = async (response: Response) => (await response.json()) as ApiBody;
 
 const mirrorRows = () => db.select().from(users);
 const ledgerRows = () => db.select().from(processedWebhookEvents);
+
+/**
+ * The mirrored row for one membership, read here rather than through a
+ * repository function: nothing in production reads the mirror yet, and a read
+ * of a tenant-owned table with no tenant predicate is one this suite may do and
+ * `src/` may not (CODING_STANDARDS 1.2).
+ */
+async function mirroredMembership(clerkOrgId: string, clerkUserId: string) {
+  const [row] = await db
+    .select()
+    .from(users)
+    .where(and(eq(users.clerkOrgId, clerkOrgId), eq(users.clerkUserId, clerkUserId)))
+    .limit(1);
+
+  return row;
+}
 
 beforeAll(async () => {
   // This suite truncates; refuse to do that to anything but the throwaway
@@ -335,7 +355,7 @@ describe("a redelivered message", () => {
     expect(replay.status).toBe(200);
     expect((await bodyOf(replay)).data).toEqual({ outcome: "REPLAYED" });
 
-    const row = await findMirroredMembership(db, SAN_ROQUE_ORG, "user_2ana");
+    const row = await mirroredMembership(SAN_ROQUE_ORG, "user_2ana");
 
     expect(row!.role).toBe("org:barangay_employee");
     expect(await ledgerRows()).toHaveLength(1);
@@ -416,7 +436,7 @@ describe("organizationMembership.updated", () => {
     });
 
     expect((await bodyOf(response)).data).toEqual({ outcome: "APPLIED" });
-    expect((await findMirroredMembership(db, SAN_ROQUE_ORG, "user_2ana"))!.role).toBe(
+    expect((await mirroredMembership(SAN_ROQUE_ORG, "user_2ana"))!.role).toBe(
       "org:barangay_admin",
     );
   });
@@ -440,7 +460,7 @@ describe("organizationMembership.updated", () => {
 
     expect(stale.status).toBe(200);
     expect((await bodyOf(stale)).data).toEqual({ outcome: "STALE" });
-    expect((await findMirroredMembership(db, SAN_ROQUE_ORG, "user_2ana"))!.role).toBe(
+    expect((await mirroredMembership(SAN_ROQUE_ORG, "user_2ana"))!.role).toBe(
       "org:municipal_admin",
     );
     // Recorded as processed all the same: it was applied-or-decided, and a
@@ -468,7 +488,7 @@ describe("organizationMembership.updated", () => {
 
     // §22.1: the role is Clerk's, the barangay is ours, and a membership update
     // must not silently reset the scope an administrator assigned (§56.1).
-    expect((await findMirroredMembership(db, SAN_ROQUE_ORG, "user_2ana"))!.barangayId).toBe(
+    expect((await mirroredMembership(SAN_ROQUE_ORG, "user_2ana"))!.barangayId).toBe(
       barangay!.id,
     );
   });
@@ -486,7 +506,7 @@ describe("organizationMembership.deleted", () => {
 
     expect((await bodyOf(response)).data).toEqual({ outcome: "APPLIED" });
 
-    const row = await findMirroredMembership(db, SAN_ROQUE_ORG, "user_2ana");
+    const row = await mirroredMembership(SAN_ROQUE_ORG, "user_2ana");
 
     // §56.2's status, and the row kept: §46 needs the actor's role at the time
     // of an action long after the membership is gone.
@@ -504,7 +524,7 @@ describe("organizationMembership.deleted", () => {
     const late = await deliverMembership({ messageId: "msg_a", updatedAt: 1_000 });
 
     expect((await bodyOf(late)).data).toEqual({ outcome: "STALE" });
-    expect((await findMirroredMembership(db, SAN_ROQUE_ORG, "user_2ana"))!.status).toBe(
+    expect((await mirroredMembership(SAN_ROQUE_ORG, "user_2ana"))!.status).toBe(
       "INACTIVE",
     );
   });

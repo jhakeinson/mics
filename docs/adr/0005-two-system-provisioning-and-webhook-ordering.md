@@ -63,6 +63,25 @@ claims rolls the ledger claim back rather than recording the delivery as
 handled. Provisioning spans two systems, so a first membership can genuinely
 arrive before the `municipalities` row carries its `clerk_org_id`, and marking
 that event processed would leave the mirror missing a member permanently.
-Svix's redeliveries are the retry. An event type the mirror does not record is
-the opposite case and *is* recorded, because no later state can make it
-applicable.
+Svix's redeliveries are the retry.
+
+An event type this phase has no writer for — `user.*`, `organization.*` — is
+the opposite case and *is* recorded, because nothing about the current
+deployment can make it applicable. That is a claim about this phase and not
+about the endpoint: a later phase that begins mirroring those events needs its
+own backfill from Clerk, not these swallowed deliveries.
+
+Two gaps are accepted rather than solved, and named here so the phase that
+needs them does not rediscover them:
+
+* Svix retries a delivery a finite number of times and then stops. A membership
+  whose organization is unclaimed for longer than that window is absent from
+  the mirror with nothing left to redeliver it. The reconciliation that closes
+  this — read the memberships of an organization from Clerk and upsert them —
+  belongs with §56's user management, which has an operator to run it and a
+  screen to show the result.
+* A payload that claims to be a membership event and does not fit the shape is
+  refused before the ledger claim, so it is retried until Svix gives up. That
+  is the wanted loudness: the signature proved Clerk sent it, so the shape
+  changing is a contract change between Clerk and us, and the alternative —
+  swallowing it as processed — would lose the membership silently instead.

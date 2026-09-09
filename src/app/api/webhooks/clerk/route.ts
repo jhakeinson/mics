@@ -6,7 +6,7 @@ import {
   readWebhookEvent,
   recordUnmirroredEvent,
   verifyClerkWebhook,
-  type MembershipMirrorOutcome,
+  type WebhookDeliveryOutcome,
 } from "@/modules/users";
 
 /**
@@ -33,7 +33,7 @@ import {
 
 /** What the delivery did. Clerk reads the status code; this is for an operator's log. */
 type WebhookOutcomePayload = {
-  outcome: MembershipMirrorOutcome | "IGNORED";
+  outcome: WebhookDeliveryOutcome;
 };
 
 export const POST = clerkWebhookRoute(async (request) => {

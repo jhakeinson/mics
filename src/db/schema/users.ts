@@ -105,9 +105,17 @@ export const users = pgTable(
      */
     unique("users_clerk_org_id_clerk_user_id_key").on(table.clerkOrgId, table.clerkUserId),
     /**
-     * §83's two composites over this table, and not a third index on
-     * `municipality_id` alone: it is the leading column of both, so the tenant
-     * predicate every query carries (CODING_STANDARDS 1.2) is already served.
+     * §83's two composites over this table, and deliberately none of its
+     * standalone entries.
+     *
+     * `municipality_id` alone is the leading column of both composites, so the
+     * tenant predicate every query carries is already served. `barangay_id` and
+     * `status` alone would serve a query with no tenant predicate, and there is
+     * no such query: a barangay-scoped read filters by *both*
+     * (CODING_STANDARDS 1.2, 1.4), which is the composite. `created_at` and
+     * `updated_at` are §83's resident-table entries — nothing sorts or ranges
+     * this table by either, and §82's scale here is a municipality's staff
+     * rather than its population.
      *
      * `(municipality_id, barangay_id)` is §61's scoped read — the barangay's own
      * staff — and `(municipality_id, status)` is §56's list, which filters by

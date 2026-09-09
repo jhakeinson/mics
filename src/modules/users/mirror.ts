@@ -1,7 +1,7 @@
 import type { SchemaDatabase } from "@/db/client";
 import { AppError } from "@/lib/errors/app-error";
 
-import { statusAfter, type MembershipEvent } from "./membership-event";
+import type { MembershipEvent } from "./membership-event";
 import {
   claimWebhookEvent,
   findMunicipalityIdByClerkOrgId,
@@ -35,6 +35,17 @@ export type MembershipMirrorOutcome =
   | "REPLAYED"
   /** The row already held a newer event for this member, so this one was not applied. */
   | "STALE";
+
+/**
+ * Every answer a delivery can get, mirror or not — the type the route reports.
+ *
+ * Named here beside the three rather than widened at the route, so the four
+ * outcomes are one closed union a later reader can switch on.
+ */
+export type WebhookDeliveryOutcome =
+  | MembershipMirrorOutcome
+  /** Not one of the three events the mirror records: claimed, and nothing else. */
+  | "IGNORED";
 
 export type MembershipDelivery = {
   /** The `svix-id` of this delivery — the ledger's key, not the event's identity. */
@@ -86,16 +97,9 @@ export async function applyMembershipEvent(
       });
     }
 
-    const applied = await upsertMirroredMembership(tx, {
-      municipalityId,
-      clerkOrgId: event.clerkOrgId,
-      clerkUserId: event.clerkUserId,
-      role: event.role,
-      status: statusAfter(event.type),
-      eventAt: event.eventAt,
-    });
-
-    return applied ? "APPLIED" : "STALE";
+    return (await upsertMirroredMembership(tx, municipalityId, event))
+      ? "APPLIED"
+      : "STALE";
   });
 }
 

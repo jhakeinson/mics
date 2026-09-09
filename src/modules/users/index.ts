@@ -24,5 +24,6 @@ export {
   recordUnmirroredEvent,
   type MembershipDelivery,
   type MembershipMirrorOutcome,
+  type WebhookDeliveryOutcome,
 } from "./mirror";
-export { findMirroredMembership, type UserStatus } from "./repository";
+export type { UserStatus } from "./repository";

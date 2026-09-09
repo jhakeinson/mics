@@ -1,4 +1,4 @@
-import { and, eq, lte, sql } from "drizzle-orm";
+import { eq, lte, sql } from "drizzle-orm";
 
 import type { SchemaDatabase } from "@/db/client";
 import {
@@ -7,6 +7,8 @@ import {
   users,
   type UserStatus,
 } from "@/db/schema";
+
+import { statusAfter, type MembershipEvent } from "./membership-event";
 
 /**
  * The mirror's storage (PRD §16.2) and the ledger that makes writing it safe to
@@ -22,6 +24,12 @@ import {
  * below then write the municipality that lookup produced, which is the same
  * shape `src/modules/audit/writer.ts` has: an insert writes a tenant, it does
  * not filter by one.
+ *
+ * So there is no untenanted *read* of a tenant-owned table here, and there is
+ * deliberately no read of `users` at all: a query answering "who are this
+ * tenant's users" needs the predicate and therefore needs a request context, so
+ * it belongs to §56's surface and the ticket that builds it — not here, where
+ * there would be no context to apply.
  */
 
 export type { UserStatus };
@@ -78,15 +86,6 @@ export async function claimWebhookEvent(
   return claimed.length > 0;
 }
 
-export type MirroredMembership = {
-  municipalityId: string;
-  clerkOrgId: string;
-  clerkUserId: string;
-  role: string;
-  status: UserStatus;
-  eventAt: Date;
-};
-
 /**
  * Writes one membership into the mirror, and reports whether the event was
  * applied or was older than what the row already held.
@@ -114,19 +113,18 @@ export type MirroredMembership = {
  */
 export async function upsertMirroredMembership(
   db: SchemaDatabase,
-  membership: MirroredMembership,
+  municipalityId: string,
+  event: MembershipEvent,
 ): Promise<boolean> {
-  const { municipalityId, clerkOrgId, clerkUserId, role, status, eventAt } = membership;
-
   const applied = await db
     .insert(users)
     .values({
       municipalityId,
-      clerkOrgId,
-      clerkUserId,
-      role,
-      status,
-      lastEventAt: eventAt,
+      clerkOrgId: event.clerkOrgId,
+      clerkUserId: event.clerkUserId,
+      role: event.role,
+      status: statusAfter(event.type),
+      lastEventAt: event.eventAt,
     })
     .onConflictDoUpdate({
       target: [users.clerkOrgId, users.clerkUserId],
@@ -141,34 +139,4 @@ export async function upsertMirroredMembership(
     .returning({ id: users.id });
 
   return applied.length > 0;
-}
-
-/**
- * One mirrored membership, by the Clerk pair the unique constraint is on.
- *
- * Exported for the webhook's own tests and for the phase that points session
- * resolution at the mirror; nothing reads the mirror in production yet, which
- * is why there is no listing query here (§56 is the next ticket's).
- */
-export async function findMirroredMembership(
-  db: SchemaDatabase,
-  clerkOrgId: string,
-  clerkUserId: string,
-) {
-  const [row] = await db
-    .select({
-      id: users.id,
-      municipalityId: users.municipalityId,
-      barangayId: users.barangayId,
-      clerkUserId: users.clerkUserId,
-      clerkOrgId: users.clerkOrgId,
-      role: users.role,
-      status: users.status,
-      lastEventAt: users.lastEventAt,
-    })
-    .from(users)
-    .where(and(eq(users.clerkOrgId, clerkOrgId), eq(users.clerkUserId, clerkUserId)))
-    .limit(1);
-
-  return row ?? null;
 }
