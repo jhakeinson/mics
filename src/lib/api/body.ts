@@ -13,3 +13,18 @@ export async function readJsonBody(request: Request): Promise<unknown> {
     return undefined;
   }
 }
+
+/**
+ * The multipart counterpart, for the one surface that takes a file (#41).
+ *
+ * Same reading: a body that is not multipart, or is truncated mid-part, is a
+ * client's mistake rather than ours, so it becomes `undefined` and the caller
+ * refuses it as `VALIDATION_FAILED` (CODING_STANDARDS 2.1).
+ */
+export async function readFormBody(request: Request): Promise<FormData | undefined> {
+  try {
+    return await request.formData();
+  } catch {
+    return undefined;
+  }
+}

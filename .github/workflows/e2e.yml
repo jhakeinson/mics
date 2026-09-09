@@ -10,8 +10,9 @@
 # exchanged with Clerk.
 #
 # It does need a database: from Phase 2 the landing page is the tenant the
-# hostname resolves to (PRD §13), so the isolation test browses the two demo
-# municipalities the seed creates. Like ci.yml it gets a throwaway service
+# hostname resolves to (PRD §13), so the isolation test browses the demo
+# municipalities the seed creates — two branded, and one with no branding row,
+# which is what proves the platform theme still covers it (§64.1). Like ci.yml it gets a throwaway service
 # container it migrates and seeds itself — never a shared or remote database
 # (CODING_STANDARDS 8.3) — which costs the workflow no secret.
 name: E2E
@@ -117,7 +118,8 @@ jobs:
       - name: Apply migrations
         run: pnpm db:test:migrate
 
-      # The two demo municipalities the isolation test browses (§79, §80).
+      # The demo municipalities the isolation and branding tests browse
+      # (§79, §80, §64.1).
       # Idempotent, and it writes over DATABASE_URL_UNPOOLED, which this job
       # points at the same container as everything else.
       - name: Seed the demo tenants

@@ -27,6 +27,11 @@ function stylesheet(): string {
   return cached;
 }
 
+/** The stylesheet itself, for a question the helpers below do not answer. */
+export function stylesheetSource(): string {
+  return stylesheet();
+}
+
 /** The declarations inside one top-level rule, e.g. `:root` or `@theme inline`. */
 export function tokenBlock(selector: string): string | undefined {
   const source = stylesheet();

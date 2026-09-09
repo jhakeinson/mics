@@ -58,6 +58,24 @@ export type OrganizationPermission = (typeof ORGANIZATION_PERMISSIONS)[number];
  * active — the context already carries the reconciled organization's
  * permissions, which is where §20's reconciliation put them.
  *
+ * A boolean, for the caller that has a second answer to give: a page hiding a
+ * form from somebody who may not submit it is a UX decision and renders
+ * something else instead (§63, CODING_STANDARDS 1.6). Going through this
+ * rather than reading `context.permissions` at the call site is what keeps the
+ * union closed there too — a misspelled permission would refuse everybody, and
+ * on a page it would hide a form nobody could find again.
+ */
+export function hasPermission(
+  context: RequestContext,
+  permission: OrganizationPermission,
+): boolean {
+  return context.permissions.includes(permission);
+}
+
+/**
+ * The same question as a refusal, which is what a route handler wants: it has
+ * no second answer to give.
+ *
  * `FORBIDDEN`, not `NOT_FOUND`: the actor is a member of this municipality and
  * already knows it exists, so saying they may not do this discloses nothing
  * about another tenant (CODING_STANDARDS 7.2). Which permission was missing
@@ -67,7 +85,7 @@ export function requirePermission(
   context: RequestContext,
   permission: OrganizationPermission,
 ): void {
-  if (!context.permissions.includes(permission)) {
+  if (!hasPermission(context, permission)) {
     throw new AppError("FORBIDDEN", {
       detail: `The actor does not hold ${permission}`,
       logFields: { missingPermission: permission },

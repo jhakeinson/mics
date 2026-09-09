@@ -37,6 +37,18 @@ const serverSchema = z.object({
         .filter(Boolean),
     ),
 
+  // Vercel Blob's read-write token, which the branding asset upload puts a
+  // logo and a favicon through (§17, #41). Optional and blank-tolerant for the
+  // same reason as the webhook secret above: the tracked templates ship blank
+  // values (CODING_STANDARDS 3.2), and neither Vitest project nor a
+  // no-secrets CI job has a real one — so an absent token means "uploads are
+  // not configured here", which the route reports rather than discovering as a
+  // failed request to blob storage.
+  BLOB_READ_WRITE_TOKEN: z
+    .string()
+    .optional()
+    .transform((value) => value || undefined),
+
   FEATURE_FLAG_ENVIRONMENT: z
     .enum(["development", "test", "preview", "production"])
     .default("development"),

@@ -110,6 +110,8 @@ const QUERY_BUILDERS: Record<string, string> = {
     "the hostname lookup that produces the tenant; it cannot filter by one",
   "src/modules/domains/repository.ts":
     "a repository: it writes and reads the hostname-to-tenant map itself, which is what a tenant predicate is later derived from (#31)",
+  "src/modules/branding/repository.ts":
+    "a repository, which applies it: the tenant's one branding row, reached by hostname and never by an id a caller sent (#39)",
   "src/modules/municipalities/repository.ts":
     "the tenant register itself: `municipalities` has no `municipality_id` to filter by, and its platform scope is enforced by the `PlatformContext` every function takes (#29)",
 };

@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 
-import { declaredToken } from "../helpers/design-tokens-css";
+import { asPainted, expectSameColour, platformThemeValue } from "./fixtures/painted-colour";
 import { expect, test } from "./fixtures/tenant";
 
 /**
@@ -15,76 +15,6 @@ import { expect, test } from "./fixtures/tenant";
 
 /** Tokens the showcase paints directly: a surface, the page ground, and a line. */
 const TOKENS = ["primary", "background", "border"] as const;
-
-/**
- * How far apart two colour components may be and still be the same colour.
- *
- * They are never string-identical: the stylesheet is authored in `oklch` and
- * reaches the browser converted, so the last decimal place is the build's
- * rounding rather than a different colour.
- */
-const COMPONENT_TOLERANCE = 0.05;
-
-/** The numbers in a computed colour, with `lab(38.8% ...)`-style units dropped. */
-function colourComponents(computed: string): { space: string; values: number[] } {
-  const parsed = /^([a-z-]+)\((.+)\)$/.exec(computed.trim());
-
-  expect(parsed, `not a functional colour: ${computed}`).not.toBeNull();
-
-  return {
-    space: parsed![1],
-    values: parsed![2]
-      .split(/[\s,/]+/)
-      .filter(Boolean)
-      .map((component) => Number.parseFloat(component)),
-  };
-}
-
-/**
- * The colour the browser would paint for a value written the way
- * `globals.css` writes it.
- *
- * The stylesheet's text cannot be compared with a painted colour directly:
- * the CSS pipeline converts `oklch()` on the way out, and a computed colour
- * comes back in the space it landed in. `color-mix` makes the browser perform
- * that conversion, which is the only conversion worth trusting here.
- */
-function asPainted(page: Page, declared: string): Promise<string> {
-  return page.evaluate((value) => {
-    const probe = document.createElement("span");
-    probe.style.background = `color-mix(in lab, ${value} 100%, ${value})`;
-    document.body.append(probe);
-    const computed = getComputedStyle(probe).backgroundColor;
-    probe.remove();
-
-    return computed;
-  }, declared);
-}
-
-function expectSameColour(painted: string, expected: string, token: string): void {
-  const actual = colourComponents(painted);
-  const wanted = colourComponents(expected);
-
-  expect(actual.space, `--${token} was painted in an unexpected colour space`).toBe(
-    wanted.space,
-  );
-  expect(actual.values).toHaveLength(wanted.values.length);
-  actual.values.forEach((component, index) => {
-    // `toBeCloseTo` counts decimal places; the tolerance is stated once above.
-    expect(component, `--${token} component ${index}`).toBeCloseTo(
-      wanted.values[index],
-      Math.round(-Math.log10(COMPONENT_TOLERANCE)),
-    );
-  });
-}
-
-/** The platform theme's declared value for `--token` — its `:root` value (§64.1). */
-function platformThemeValue(token: string): string {
-  const declared = declaredToken(":root", token);
-
-  expect(declared, `--${token} is not declared in :root in src/app/globals.css`).toBeDefined();
-  return declared!;
-}
 
 /** The swatch the showcase renders for `--token`, inside one of its sections. */
 function swatch(page: Page, heading: string, token: string) {

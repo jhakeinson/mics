@@ -12,6 +12,12 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Playwright's own output. Both are gitignored, but a local `pnpm
+    // test:e2e` leaves them in the working tree and the report bundles
+    // minified vendor JavaScript, which lints as thousands of findings in
+    // somebody else's code.
+    "playwright-report/**",
+    "test-results/**",
   ]),
   {
     // A Playwright fixture takes a `use` callback and calls it. The React

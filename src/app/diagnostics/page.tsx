@@ -19,7 +19,7 @@ import { DiagnosticsFacts, type Diagnostics } from "./contract-view";
 import { DiagnosticsProbe } from "./probe";
 
 export const metadata: Metadata = {
-  title: "Diagnostics · MICS",
+  title: "Diagnostics",
   description: "The error contract and the two fetch layers, observable.",
 };
 

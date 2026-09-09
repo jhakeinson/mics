@@ -8,7 +8,7 @@ import { serverEnv } from "@/lib/env";
 import { MunicipalityRegister } from "./register";
 
 export const metadata: Metadata = {
-  title: "Municipalities · MICS",
+  title: "Municipalities",
   description: "The platform's tenants, and the state each one is provisioned in.",
 };
 

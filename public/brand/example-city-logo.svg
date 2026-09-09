@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-label="Seal of the City of Example">
+  <title>Seal of the City of Example</title>
+  <circle cx="48" cy="48" r="46" fill="#166533" />
+  <circle cx="48" cy="48" r="39" fill="none" stroke="#f0fdf4" stroke-width="2" />
+  <rect x="30" y="30" width="14" height="26" fill="#f0fdf4" />
+  <rect x="52" y="38" width="14" height="18" fill="#f0fdf4" />
+  <text x="48" y="74" font-family="Georgia, serif" font-size="14" font-weight="bold" fill="#f0fdf4" text-anchor="middle">EC</text>
+</svg>

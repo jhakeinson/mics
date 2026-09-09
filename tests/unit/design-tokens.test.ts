@@ -4,9 +4,17 @@ import { DESIGN_TOKEN_NAMES, DESIGN_TOKEN_PAIRS } from "@/modules/branding/token
 
 import { declaredToken, tokenBlock } from "../helpers/design-tokens-css";
 
+/**
+ * The selector the platform theme is declared on. It is the only theme the
+ * stylesheet declares: dark mode was retired with its scaffolding in #35, and
+ * a tenant's palette overrides these same properties on a wrapper rather than
+ * adding a block here (§64.1).
+ */
+const PLATFORM_THEME_SELECTOR = ":root";
+
 /** The `L` of an `oklch(L C H)` declaration, on oklch's 0–1 scale. */
-function lightnessOf(selector: string, token: string): number {
-  const lightness = /^oklch\(\s*([0-9.]+)/.exec(declaredToken(selector, token) ?? "")?.[1];
+function lightnessOf(token: string): number {
+  const lightness = /^oklch\(\s*([0-9.]+)/.exec(declaredToken(PLATFORM_THEME_SELECTOR, token) ?? "")?.[1];
 
   expect(lightness, `--${token} is not an oklch declaration`).toBeDefined();
   return Number(lightness);
@@ -17,19 +25,22 @@ const MINIMUM_LIGHTNESS_GAP = 0.3;
 describe("the design token contract", () => {
   // PRD §64.1: the platform theme is what a municipality with no branding row
   // renders as, so every token needs a default even before Phase 3 exists.
-  describe.each([":root", ".dark"])("%s", (selector) => {
+  describe(PLATFORM_THEME_SELECTOR, () => {
     it("is declared at all", () => {
-      expect(tokenBlock(selector), `${selector} is missing from globals.css`).toBeDefined();
+      expect(
+        tokenBlock(PLATFORM_THEME_SELECTOR),
+        `${PLATFORM_THEME_SELECTOR} is missing from globals.css`,
+      ).toBeDefined();
     });
 
     it.each(DESIGN_TOKEN_NAMES)("declares --%s", (token) => {
-      expect(declaredToken(selector, token)).toBeDefined();
+      expect(declaredToken(PLATFORM_THEME_SELECTOR, token)).toBeDefined();
     });
 
     // §17.2: branding arrives as hex and is converted once, on emit. A default
     // in another colour space means two conversions and two rounding stories.
     it.each(DESIGN_TOKEN_NAMES)("declares --%s in oklch", (token) => {
-      expect(declaredToken(selector, token)).toMatch(/^oklch\(/);
+      expect(declaredToken(PLATFORM_THEME_SELECTOR, token)).toMatch(/^oklch\(/);
     });
 
     // CODING_STANDARDS 6.3. A floor on the lightness gap, not a WCAG contrast
@@ -38,7 +49,7 @@ describe("the design token contract", () => {
     it.each(DESIGN_TOKEN_PAIRS)(
       "keeps --$foreground legible on --$surface",
       ({ surface, foreground }) => {
-        const gap = Math.abs(lightnessOf(selector, surface) - lightnessOf(selector, foreground));
+        const gap = Math.abs(lightnessOf(surface) - lightnessOf(foreground));
 
         expect(gap).toBeGreaterThanOrEqual(MINIMUM_LIGHTNESS_GAP);
       },

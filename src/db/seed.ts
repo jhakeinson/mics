@@ -39,15 +39,20 @@ export const PLATFORM_SETTINGS: readonly NewSystemSetting[] = [
  * A demo tenant: the municipality, the hostname it answers on, and its
  * branding. `psgcCode` is the natural key the seed re-recognizes the row by, so
  * every demo municipality must carry one.
+ *
+ * `branding` is optional because an absent branding row is a state the
+ * platform has to serve, not a gap in the fixture: it is where every
+ * municipality starts, and it must render the platform theme rather than
+ * unstyled markup (§64.1, story 12).
  */
 type DemoMunicipality = {
   municipality: NewMunicipality & { psgcCode: string };
   domain: Omit<NewMunicipalityDomain, "municipalityId">;
-  branding: Omit<NewMunicipalityBranding, "municipalityId">;
+  branding?: Omit<NewMunicipalityBranding, "municipalityId">;
 };
 
 /**
- * Two demo tenants, so local work can prove isolation rather than assume it:
+ * Three demo tenants, so local work can prove isolation rather than assume it:
  * a single tenant cannot show that a query filtered by the wrong municipality
  * returns nothing (§79, §80).
  *
@@ -78,6 +83,13 @@ export const DEMO_MUNICIPALITIES: readonly DemoMunicipality[] = [
     },
     branding: {
       appName: "San Roque Municipal Information System",
+      // Served from `public/brand`, not from blob storage: the uploads that
+      // will write these columns are #41, and the render has to be demoable
+      // before they exist. A root-relative path is one of the two shapes
+      // `brandAssetUrl` accepts, so the seed exercises the same validation an
+      // uploaded URL will (#38, CODING_STANDARDS 2.3).
+      logoUrl: "/brand/san-roque-logo.svg",
+      faviconUrl: "/brand/san-roque-favicon.svg",
       primaryColor: "#1d4ed8",
       secondaryColor: "#0f172a",
       accentColor: "#0e7490",
@@ -102,6 +114,8 @@ export const DEMO_MUNICIPALITIES: readonly DemoMunicipality[] = [
     },
     branding: {
       appName: "Example City Information System",
+      logoUrl: "/brand/example-city-logo.svg",
+      faviconUrl: "/brand/example-city-favicon.svg",
       primaryColor: "#166533",
       secondaryColor: "#052e16",
       accentColor: "#b4530a",
@@ -109,7 +123,55 @@ export const DEMO_MUNICIPALITIES: readonly DemoMunicipality[] = [
       footerText: "City Government of Example",
     },
   },
+  {
+    // The third tenant carries no branding row on purpose. Two branded
+    // municipalities show that the hostname decides the palette; this one
+    // shows that a municipality which has not configured one yet still gets a
+    // usable page — the platform theme — rather than unstyled markup (§64.1,
+    // story 12). It is the state every tenant is created in.
+    municipality: {
+      name: "Municipality of Plainview",
+      province: "Nueva Ecija",
+      region: "Region III (Central Luzon)",
+      psgcCode: "0304914000",
+      status: "ACTIVE",
+    },
+    domain: {
+      hostname: "plainview.localhost",
+      domainType: "PLATFORM_SUBDOMAIN",
+      isPrimary: true,
+      isVerified: true,
+      isActive: true,
+    },
+  },
 ];
+
+/** The demo tenants that carry a palette, which is not all of them. */
+export const BRANDED_DEMO_MUNICIPALITIES = DEMO_MUNICIPALITIES.filter(
+  (demo) => demo.branding !== undefined,
+);
+
+/**
+ * The one that does not, which story 12 is about.
+ *
+ * Throws at module load rather than resolving to `undefined`, so removing the
+ * unbranded tenant breaks every suite that browses it instead of quietly
+ * turning its assertions into no-ops. It is a fixture the browser suite needs
+ * to exist, not one it can do without.
+ */
+function unbrandedDemoMunicipality(): DemoMunicipality {
+  const unbranded = DEMO_MUNICIPALITIES.filter((demo) => demo.branding === undefined);
+
+  if (unbranded.length !== 1) {
+    throw new Error(
+      `Expected exactly one demo municipality with no branding row, found ${unbranded.length}`,
+    );
+  }
+
+  return unbranded[0]!;
+}
+
+export const UNBRANDED_DEMO_MUNICIPALITY = unbrandedDemoMunicipality();
 
 export type SeedCounts = {
   inserted: number;
@@ -123,11 +185,15 @@ export type SeedResult = {
   municipalityBranding: SeedCounts;
 };
 
-/** Whether each of one demo tenant's three rows was inserted or already there. */
+/**
+ * Whether each of one demo tenant's rows was inserted or already there.
+ * `branding` is `null` for a tenant that declares none — neither inserted nor
+ * unchanged, because there was never a row to count.
+ */
 type DemoMunicipalityCounts = {
   municipality: boolean;
   domain: boolean;
-  branding: boolean;
+  branding: boolean | null;
 };
 
 function tally(inserted: readonly boolean[]): SeedCounts {
@@ -214,16 +280,18 @@ async function seedDemoMunicipality(
         .onConflictDoNothing({ target: municipalityDomains.hostname })
         .returning({ id: municipalityDomains.id });
 
-  const insertedBranding = await tx
-    .insert(municipalityBranding)
-    .values({ ...demo.branding, municipalityId })
-    .onConflictDoNothing({ target: municipalityBranding.municipalityId })
-    .returning({ id: municipalityBranding.id });
+  const insertedBranding = demo.branding
+    ? await tx
+        .insert(municipalityBranding)
+        .values({ ...demo.branding, municipalityId })
+        .onConflictDoNothing({ target: municipalityBranding.municipalityId })
+        .returning({ id: municipalityBranding.id })
+    : undefined;
 
   return {
     municipality: insertedMunicipality !== undefined,
     domain: insertedDomain.length > 0,
-    branding: insertedBranding.length > 0,
+    branding: insertedBranding === undefined ? null : insertedBranding.length > 0,
   };
 }
 
@@ -239,6 +307,8 @@ export async function seed(db: SchemaDatabase): Promise<SeedResult> {
     systemSettings,
     municipalities: tally(demo.map((counts) => counts.municipality)),
     municipalityDomains: tally(demo.map((counts) => counts.domain)),
-    municipalityBranding: tally(demo.map((counts) => counts.branding)),
+    municipalityBranding: tally(
+      demo.map((counts) => counts.branding).filter((counted) => counted !== null),
+    ),
   };
 }

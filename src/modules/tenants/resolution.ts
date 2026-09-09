@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 
 import type { SchemaDatabase } from "@/db/client";
-import { municipalities, municipalityDomains } from "@/db/schema";
+import { municipalities, municipalityBranding, municipalityDomains } from "@/db/schema";
 import { type HostnameConfig, resolveHostname } from "@/lib/tenant/hostname";
 
 /**
@@ -14,6 +14,37 @@ import { type HostnameConfig, resolveHostname } from "@/lib/tenant/hostname";
  * request-scoped accessor that wires it to the current request lives in
  * `./current-tenant`.
  */
+
+/**
+ * The tenant's stored branding, as nullable as the columns it comes from
+ * (§17, §19).
+ *
+ * Deliberately the *stored* values rather than anything derived: hex is
+ * converted and validated in `@/modules/branding` at emission, in one place
+ * (story 14), and an asset URL is validated there too, on the way to an `src`
+ * attribute (CODING_STANDARDS 2.3, #38). The resolver's job is to fetch the
+ * row, not to judge it.
+ *
+ * Every column §19 lists, because the whole identity is decided in the render
+ * the layout is already doing: the palette becomes the tokens (§64.1), and the
+ * name, the assets and the administrator's two lines become the header, the
+ * footer, the document title and the favicon (§17, §18).
+ *
+ * Structurally `BrandPalette` and `BrandChromeSource` from
+ * `@/modules/branding`, and not an import of either: the resolver describes a
+ * row, the branding module describes what it accepts, and the two agreeing is
+ * what makes the row usable rather than a coupling either one needs.
+ */
+export type TenantBranding = {
+  appName: string | null;
+  logoUrl: string | null;
+  faviconUrl: string | null;
+  primaryColor: string | null;
+  secondaryColor: string | null;
+  accentColor: string | null;
+  headerText: string | null;
+  footerText: string | null;
+};
 
 /** The tenant a request is served as. */
 export type Tenant = {
@@ -30,6 +61,19 @@ export type Tenant = {
   clerkOrgId: string | null;
   /** The normalized hostname it resolved from, and the key it was found by. */
   hostname: string;
+  /**
+   * The branding to render as — the palette and the chrome alike — read in the
+   * same lookup so a branded page costs no second round trip and needs no
+   * client-side fetch (§64.1, §17).
+   *
+   * `null` means no branding row at all, which is where a municipality starts
+   * (story 12) and is not a failure: the platform theme covers it. A row whose
+   * colours are all null is reported as itself rather than flattened to
+   * `null`, because "not configured yet" and "nothing to configure" are
+   * different answers to the branding editor even though the layout treats
+   * them the same.
+   */
+  branding: TenantBranding | null;
 };
 
 /** Why a request has no tenant, when it has none. */
@@ -75,9 +119,26 @@ async function findTenantByHostname(
       name: municipalities.name,
       clerkOrgId: municipalities.clerkOrgId,
       hostname: municipalityDomains.hostname,
+      // Selected so an existing row with no colours is distinguishable from no
+      // row at all: a left join reports both as three nulls.
+      brandingId: municipalityBranding.id,
+      appName: municipalityBranding.appName,
+      logoUrl: municipalityBranding.logoUrl,
+      faviconUrl: municipalityBranding.faviconUrl,
+      primaryColor: municipalityBranding.primaryColor,
+      secondaryColor: municipalityBranding.secondaryColor,
+      accentColor: municipalityBranding.accentColor,
+      headerText: municipalityBranding.headerText,
+      footerText: municipalityBranding.footerText,
     })
     .from(municipalityDomains)
     .innerJoin(municipalities, eq(municipalities.id, municipalityDomains.municipalityId))
+    // Left, not inner: a municipality with no branding row still resolves and
+    // still serves — it renders the platform theme (§64.1, story 12).
+    .leftJoin(
+      municipalityBranding,
+      eq(municipalityBranding.municipalityId, municipalities.id),
+    )
     .where(
       and(
         eq(municipalityDomains.hostname, hostname),
@@ -88,7 +149,38 @@ async function findTenantByHostname(
     )
     .limit(1);
 
-  return row;
+  if (!row) {
+    return undefined;
+  }
+
+  const {
+    brandingId,
+    appName,
+    logoUrl,
+    faviconUrl,
+    primaryColor,
+    secondaryColor,
+    accentColor,
+    headerText,
+    footerText,
+    ...tenant
+  } = row;
+
+  return {
+    ...tenant,
+    branding: brandingId
+      ? {
+          appName,
+          logoUrl,
+          faviconUrl,
+          primaryColor,
+          secondaryColor,
+          accentColor,
+          headerText,
+          footerText,
+        }
+      : null,
+  };
 }
 
 /**
