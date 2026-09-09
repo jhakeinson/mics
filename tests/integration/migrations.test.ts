@@ -15,6 +15,7 @@ const db = testDb();
  */
 const MIGRATED_TABLES = [
   "audit_logs",
+  "feature_flags",
   "municipalities",
   "municipality_branding",
   "municipality_domains",
