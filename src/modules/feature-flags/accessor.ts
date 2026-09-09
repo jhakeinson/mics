@@ -63,7 +63,7 @@ let client: Client | undefined;
  *
  * Once, and not per request: the provider is stateless with respect to a
  * request by construction — the tenant arrives through
- * `withFeatureFlagEvaluationScope` — and #50's process-wide cache lives inside
+ * `withFeatureFlagEvaluationScope` — and §34's process-wide cache lives behind
  * it, which a per-request provider would throw away on every call. The guard
  * is the memoized client rather than a boolean, so "registered" and "the
  * client we hand out" cannot disagree.
@@ -117,10 +117,12 @@ export type FeatureFlagEvaluation = {
  * key, for a provider that threw, and for a store that is unreachable — §35's
  * failsafe, and the reason a typo cannot activate a capability.
  *
- * The boolean and the config are two evaluations of one flag, and the scope
+ * The boolean and the config are two evaluations of one flag, and the memo
  * they share reads the tenant's rows once, so they cannot report the on-ness
- * of one write beside the parameters of another. Making that read outlive the
- * call — the cache §34 asks for, with a TTL and counters — is #50.
+ * of one write beside the parameters of another. That memo outlives this call:
+ * it is keyed on the request's context, so a second `evaluateFeatureFlag` for
+ * the same request costs nothing either, and behind it sits §34's TTL cache
+ * for the requests that follow (ADR-0010).
  */
 export async function evaluateFeatureFlag(
   context: TenantRequestContext,

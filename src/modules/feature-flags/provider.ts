@@ -39,14 +39,15 @@ import { resolveFeatureFlag, type ResolvedFeatureFlag } from "./resolution";
  * A throw is the fifth, and it is not handled here on purpose: the SDK catches
  * a provider's error and returns the caller's default value with an error
  * code, which is the same safe default by a shorter path. Catching it here as
- * well would swallow the detail §85 wants logged, and #50 is where the failure
- * is logged and the store's unavailability is degraded deliberately.
+ * well would swallow the detail §85 wants logged. The source logs it before
+ * rethrowing (`./source.ts`), so the detail is kept and the degradation to the
+ * safe default stays the SDK's shortest path to it (ADR-0010).
  */
 
 /**
  * Where the rows come from. A function rather than the repository directly, so
- * the provider can be unit-tested against a handful of rows — and so the cache
- * #50 adds slots in here rather than inside the resolution.
+ * the provider can be unit-tested against a handful of rows — and so §34's cache
+ * slots in here rather than inside the resolution.
  *
  * It takes the resolved `TenantRequestContext`, not a municipality id: the
  * predicate the repository applies is built from a context that a request

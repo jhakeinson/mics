@@ -1,9 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-import type { FeatureFlagEnvironment } from "@/lib/feature-flags/environment";
 import type { TenantRequestContext } from "@/lib/auth/tenant-request-context";
+import type { FeatureFlagEnvironment } from "@/lib/feature-flags/environment";
 
-import type { FeatureFlagRecord } from "./repository";
+import type { FeatureFlagCacheReport, FeatureFlagRows } from "./cache";
+import { reportFeatureFlagEvaluationCost } from "./telemetry";
 
 /**
  * The resolved context one evaluation runs under, bound to the async call
@@ -30,32 +31,80 @@ import type { FeatureFlagRecord } from "./repository";
  * prove, and resolves to the safe default rather than guessing one (§35).
  */
 
+/**
+ * What this scope's evaluations cost, for the line §35 asks for.
+ *
+ * Per scope and not per process: the process's counters live in the cache
+ * itself, and what a correlation id wants beside them is what *this* request
+ * did.
+ */
+export type FeatureFlagReadTally = {
+  /** Evaluations answered from the request memo, at no cost at all. */
+  memoHits: number;
+  /** Reads the TTL map answered without a query (§34). */
+  cacheHits: number;
+  /** Reads that reached the store. */
+  cacheMisses: number;
+  /**
+   * The cache's own report for this scope's read — the last one, though a
+   * scope performs at most one. Absent when every evaluation was a memo hit
+   * and the cache was never consulted.
+   */
+  lastCacheRead?: FeatureFlagCacheReport;
+};
+
 export type FeatureFlagEvaluationScope = {
   readonly context: TenantRequestContext;
   readonly environment: FeatureFlagEnvironment;
-  /**
-   * The rows this scope has already read, if it has.
-   *
-   * Not the cache §34 asks for — that is #50, and it spans requests and has a
-   * TTL. This is narrower and is about correctness rather than load: one
-   * accessor call asks the provider twice, once for `enabled` and once for
-   * §28's `config`, and two reads could straddle an administrator's write and
-   * report a capability's on-ness with the other configuration's parameters.
-   * Memoized per scope, the pair cannot tear.
-   */
-  readonly read: { rows?: Promise<readonly FeatureFlagRecord[]> };
+  readonly reads: FeatureFlagReadTally;
 };
 
 const storage = new AsyncLocalStorage<FeatureFlagEvaluationScope>();
 
 /**
+ * The first of §34's two cache layers: the rows one request has already read.
+ *
+ * Keyed on the resolved context *object*, which is the request's identity —
+ * the pipeline resolves one per request and hands the same one to every call
+ * site — so an entry lives exactly as long as the request does. A `WeakMap`
+ * and not a map of ids: the request ends, the context becomes unreachable, and
+ * the entry goes with it. There is nothing to expire and nothing to bound,
+ * which is why this layer has neither.
+ *
+ * Keyed on the context and not on the municipality id for the tenancy reason
+ * as well: two requests naming the same municipality are still two requests,
+ * and an id-keyed memo would be a cross-request cache pretending to be a
+ * per-request one. The cache that genuinely spans requests is `./cache.ts`,
+ * where the sharing is the point and is bounded in time.
+ *
+ * It survives more than one accessor call, which the scope above does not: two
+ * `evaluateFeatureFlag` calls in one request are two scopes, and it is this
+ * memo that makes the second of them free.
+ *
+ * The identity it rests on is the pipeline's to keep. A *derived* context —
+ * `requireScope` returns `{ ...context, scope }`, a new object — is not the one
+ * the memo holds, so evaluating from one misses this layer and is answered by
+ * the TTL map behind it. That costs a query and a log line; it cannot cost a
+ * wrong answer, because every layer is keyed by something the request resolved
+ * to. `tests/unit/feature-flag-observability.test.ts` pins the behaviour so it
+ * stays a known cost rather than a surprise.
+ */
+const requestMemo = new WeakMap<
+  TenantRequestContext,
+  Map<FeatureFlagEnvironment, Promise<FeatureFlagRows>>
+>();
+
+/**
  * Runs `evaluate` with this tenant's context bound to it.
  *
  * A scope already open for the same context and environment is reused rather
- * than nested, so evaluating every declared key for one request reads the
- * tenant's rows once instead of once per key. Identity, not equality: two
- * contexts that happen to name the same tenant are still two requests, and
- * sharing a read between them would be sharing more than the rows.
+ * than nested, so evaluating every declared key for one request keeps one
+ * tally rather than one per key. Identity, not equality: two contexts that
+ * happen to name the same tenant are still two requests.
+ *
+ * The outermost scope reports what it cost as it unwinds — in a `finally`, so
+ * a failed evaluation is still accounted for, which is the case an operator
+ * most wants the numbers from.
  */
 export function withFeatureFlagEvaluationScope<T>(
   context: TenantRequestContext,
@@ -68,7 +117,19 @@ export function withFeatureFlagEvaluationScope<T>(
     return evaluate();
   }
 
-  return storage.run({ context, environment, read: {} }, evaluate);
+  const scope: FeatureFlagEvaluationScope = {
+    context,
+    environment,
+    reads: { memoHits: 0, cacheHits: 0, cacheMisses: 0 },
+  };
+
+  return storage.run(scope, async () => {
+    try {
+      return await evaluate();
+    } finally {
+      reportFeatureFlagEvaluationCost(scope);
+    }
+  });
 }
 
 /** The scope this evaluation is inside, or `null` if it is inside none. */
@@ -77,20 +138,64 @@ export function currentFeatureFlagEvaluationScope(): FeatureFlagEvaluationScope 
 }
 
 /**
- * The tenant's applicable rows, read at most once per scope.
+ * Records what the TTL map made of a read, on whichever scope asked for it.
+ *
+ * Wired to the cache in `./source.ts` rather than called by it: the cache
+ * knows nothing about a request, and this knows nothing about a clock.
+ * A read from outside a scope — a script, a warm-up — is counted by the
+ * cache's own totals and has no request to attribute.
+ */
+export function recordFeatureFlagCacheRead(report: FeatureFlagCacheReport): void {
+  const scope = storage.getStore();
+
+  if (scope === undefined) {
+    return;
+  }
+
+  if (report.outcome === "HIT") {
+    scope.reads.cacheHits += 1;
+  } else {
+    scope.reads.cacheMisses += 1;
+  }
+
+  scope.reads.lastCacheRead = report;
+}
+
+/**
+ * The tenant's applicable rows, read at most once per request.
  *
  * A rejected read is memoized with the rest: a store that is down for the
  * boolean is down for the config, and reporting the failure twice would only
- * double the log line #50 adds.
+ * double the log line. It is also what keeps the pair of them from tearing —
+ * one accessor call asks the provider twice, once for `enabled` and once for
+ * §28's `config`, and two reads could straddle an administrator's write and
+ * report a capability's on-ness with the other configuration's parameters.
  */
 export function scopedFeatureFlagRows(
   scope: FeatureFlagEvaluationScope,
   read: (
     context: TenantRequestContext,
     environment: FeatureFlagEnvironment,
-  ) => Promise<readonly FeatureFlagRecord[]>,
-): Promise<readonly FeatureFlagRecord[]> {
-  scope.read.rows ??= read(scope.context, scope.environment);
+  ) => Promise<FeatureFlagRows>,
+): Promise<FeatureFlagRows> {
+  let byEnvironment = requestMemo.get(scope.context);
 
-  return scope.read.rows;
+  if (byEnvironment === undefined) {
+    byEnvironment = new Map();
+    requestMemo.set(scope.context, byEnvironment);
+  }
+
+  const memoized = byEnvironment.get(scope.environment);
+
+  if (memoized !== undefined) {
+    scope.reads.memoHits += 1;
+
+    return memoized;
+  }
+
+  const rows = read(scope.context, scope.environment);
+
+  byEnvironment.set(scope.environment, rows);
+
+  return rows;
 }
