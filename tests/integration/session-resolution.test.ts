@@ -640,6 +640,34 @@ describe("a deactivated account (§16.5, §56.2)", () => {
     expect(reached).toHaveLength(1);
   });
 
+  it("is refused on the municipality it was deactivated in, active elsewhere or not", async () => {
+    // The denial half of the case below, and the one §16.5 is actually about:
+    // Clerk's claim still asserts the San Roque membership — the token has not
+    // refreshed — and the column says the membership is closed. The column
+    // wins (CODING_STANDARDS 1.8).
+    beginRequest(SAN_ROQUE_HOST);
+    await signIn({
+      userId: "user_2consultant",
+      orgId: SAN_ROQUE_ORG,
+      orgRole: "org:municipal_admin",
+      orgPermissions: ["org:resident:update"],
+      mirrored: [
+        { clerkOrgId: SAN_ROQUE_ORG, role: "org:municipal_admin", status: "INACTIVE" },
+        { clerkOrgId: EXAMPLE_CITY_ORG, role: "org:municipal_admin" },
+      ],
+    });
+
+    expect((await get()).status).toBe(403);
+    expect(reached).toEqual([]);
+
+    // And still served where the membership is live, on the same session.
+    beginRequest(EXAMPLE_CITY_HOST);
+    clerk.session.orgId = EXAMPLE_CITY_ORG;
+
+    expect((await get()).status).toBe(200);
+    expect(reached[0]).toMatchObject({ municipalityId: exampleCityId });
+  });
+
   it("keeps §20.1's other membership, which one closed-out row does not revoke", async () => {
     // Deactivation is a column on a *membership* (§56.2), so a consultant
     // removed from Example City is still San Roque's employee. Refusing them

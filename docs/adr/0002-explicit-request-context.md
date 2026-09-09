@@ -39,6 +39,26 @@ status check and the actor row read it. An actor Clerk asserts a membership for
 and the mirror has no row for is refused — `NOT_MIRRORED` — rather than served
 with an invented actor and a widened scope.
 
+That read is the codebase's one query over a tenant-owned table with no
+`municipality_id` predicate, and it is a deliberate exception to
+CODING_STANDARDS 1.2 rather than an oversight. It cannot carry the predicate:
+§16.5's status check runs before the hostname is resolved, which is what makes
+its answer the same on every hostname and useless for probing which
+municipalities exist (§15). What it is keyed by instead is stricter than a
+tenant — the `clerk_user_id` the *verified session* named — so the caller
+supplies nothing, and every row it can return is one of that actor's own
+memberships. `users_clerk_user_id_idx` exists for it. Any query answering "who
+are *this tenant's* users" is a different question and takes a request context
+like every other repository function.
+
+Status is therefore read twice from that one result, and it is one rule applied
+twice rather than two rules: `isActiveMembership` in
+`src/modules/auth/account-status.ts` is the only place `users.status` is turned
+into an answer. Actor-wide before the hostname, and against the membership that
+ends up serving the request — because `users.status` is a column on a
+membership, and §16.5's question is about the membership, which is not knowable
+until §20 has reconciled.
+
 Scope is possibly absent, and an absent scope resolves to no access rather than
 all access (CODING_STANDARDS 1.4, §56.1). A barangay role reaches nothing until
 a barangay is assigned to its mirror row, which is the correct reading of §22.1

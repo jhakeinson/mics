@@ -9,7 +9,7 @@ import { correlationId } from "@/lib/logging/server";
 import { currentTenant } from "@/modules/tenants/current-tenant";
 import { actorMemberships, type MirroredMembership } from "@/modules/users";
 
-import { readAccountStatus } from "./account-status";
+import { isActiveMembership, readAccountStatus } from "./account-status";
 
 /**
  * Session resolution: the one function that turns an incoming request into a
@@ -91,6 +91,13 @@ async function caller(): Promise<Pick<RequestContext, "ipAddress" | "userAgent">
  * hostname's tenant meet the session's active organization, and the hostname
  * wins: a member of the hostname's municipality is re-scoped to it, and
  * everybody else is refused identically (§20.1, CODING_STANDARDS 1.7).
+ *
+ * Status is asked twice for that reason, and it is one rule asked twice rather
+ * than two rules: `isActiveMembership` in `./account-status` is the only place
+ * `users.status` is read as an answer. Actor-wide before the hostname, so a
+ * fully deactivated account is refused everywhere alike; and against the
+ * membership that ends up serving the request, because that is the one §16.5
+ * means and it is not knowable earlier.
  */
 async function resolveSession(): Promise<SessionResolution> {
   const { userId, orgId, orgRole, orgPermissions } = await auth();
@@ -201,6 +208,17 @@ async function resolveSession(): Promise<SessionResolution> {
   // tenant refusal (§15, CODING_STANDARDS 7.2).
   if (mirrored === undefined) {
     return { kind: "REFUSED", reason: "NOT_MIRRORED" };
+  }
+
+  // The same rule as the check above, now that there is a tenant to apply it
+  // to. `users.status` is a column on a membership, so "is this actor active"
+  // only becomes the question §16.5 actually asks — *is the membership serving
+  // this request live* — once §20's reconciliation has named it. Reachable
+  // whenever MICS deactivates ahead of Clerk, which is precisely the revocation
+  // latency 1.8 exists to beat: the claim above still asserts the role, and the
+  // column says no.
+  if (!isActiveMembership(mirrored)) {
+    return { kind: "REFUSED", reason: "ACCOUNT_INACTIVE" };
   }
 
   return context({ municipalityId: tenant.municipalityId, membership, mirrored });
