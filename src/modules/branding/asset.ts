@@ -43,6 +43,24 @@ export const BRANDING_ASSET_MEDIA_TYPES = [
 
 export type BrandingAssetMediaType = (typeof BRANDING_ASSET_MEDIA_TYPES)[number];
 
+/**
+ * The other names the same formats travel under.
+ *
+ * A media type is a client's report of what it picked, and browsers do not
+ * agree: an `.ico` is `image/vnd.microsoft.icon` in some and `image/x-icon` in
+ * others, and `image/jpg` is common enough to be worth reading. Refusing a
+ * genuine favicon because of which spelling the operating system handed the
+ * browser would be this check working against the administrator, so the
+ * aliases are folded onto the canonical type before anything is compared.
+ */
+const MEDIA_TYPE_ALIASES: Readonly<Record<string, BrandingAssetMediaType>> = {
+  "image/vnd.microsoft.icon": "image/x-icon",
+  "image/ico": "image/x-icon",
+  "image/icon": "image/x-icon",
+  "image/jpg": "image/jpeg",
+  "image/x-png": "image/png",
+};
+
 /** What a person calls each format, for a message that has to be readable. */
 const MEDIA_TYPE_NAMES: Readonly<Record<BrandingAssetMediaType, string>> = {
   "image/png": "PNG",
@@ -135,15 +153,19 @@ function wrongFormat(
 }
 
 /**
- * The media type a `Content-Type` names, without its parameters.
+ * The one spelling of a declared media type everything else compares against.
  *
- * A browser reports `image/png` and a `curl` may report
- * `image/png; charset=binary`; both name the same format, and comparing the
- * whole header against an allow-list would refuse the second (§85's "expected
- * input", CODING_STANDARDS 2.1).
+ * Parameters are dropped — a browser reports `image/png` and a `curl` may
+ * report `image/png; charset=binary`, and both name the same format — and an
+ * alias is folded onto its canonical type. Returns the cleaned string rather
+ * than a `BrandingAssetMediaType`, because an unrecognised type is ordinary
+ * untrusted input and the caller's allow-list is what refuses it
+ * (CODING_STANDARDS 2.1).
  */
-function essence(declared: string): string {
-  return declared.split(";")[0]!.trim().toLowerCase();
+function canonicalMediaType(declared: string): string {
+  const bare = declared.split(";")[0]!.trim().toLowerCase();
+
+  return MEDIA_TYPE_ALIASES[bare] ?? bare;
 }
 
 /**
@@ -164,7 +186,7 @@ export function brandAssetRefusal(
 ): BrandingAssetRefusal | null {
   const spec = BRANDING_ASSET_SPECS[kind];
 
-  if (!(spec.mediaTypes as readonly string[]).includes(essence(file.type))) {
+  if (!(spec.mediaTypes as readonly string[]).includes(canonicalMediaType(file.type))) {
     return wrongFormat(spec, "MEDIA_TYPE_NOT_ALLOWED");
   }
 
@@ -199,9 +221,25 @@ export function brandAssetRequirement(kind: BrandingAssetKind): string {
   return `A ${spec.label} must be a ${listFormats(spec)} image of ${describeSize(spec.maximumBytes)} or smaller.`;
 }
 
-/** What a file picker should offer, so the wrong file is harder to choose. */
+/**
+ * What a file picker should offer, so the wrong file is harder to choose.
+ *
+ * Extensions as well as media types, and the aliases too: a picker filters on
+ * what the operating system says a file is, and an `.ico` that a system calls
+ * `image/vnd.microsoft.icon` would be greyed out by a media-type-only list —
+ * a file the route would have accepted, unpickable.
+ */
 export function brandAssetAccept(kind: BrandingAssetKind): string {
-  return BRANDING_ASSET_SPECS[kind].mediaTypes.join(",");
+  const mediaTypes = BRANDING_ASSET_SPECS[kind].mediaTypes;
+  const aliases = Object.entries(MEDIA_TYPE_ALIASES)
+    .filter(([, canonical]) => mediaTypes.includes(canonical))
+    .map(([alias]) => alias);
+
+  return [
+    ...mediaTypes.map((mediaType) => `.${brandingAssetExtension(mediaType)}`),
+    ...mediaTypes,
+    ...aliases,
+  ].join(",");
 }
 
 /**

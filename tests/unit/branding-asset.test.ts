@@ -87,6 +87,20 @@ describe("refusing a declared file", () => {
     expect(brandAssetRefusal("logo", { type: "IMAGE/PNG", size: 1024 })).toBeNull();
   });
 
+  /**
+   * Browsers do not agree on how to spell an icon or a JPEG, and refusing a
+   * genuine favicon over the spelling would be the check working against the
+   * administrator.
+   */
+  it.each([
+    ["favicon", "image/vnd.microsoft.icon"],
+    ["favicon", "image/ico"],
+    ["logo", "image/jpg"],
+    ["logo", "image/x-png"],
+  ] as const)("accepts a %s declared as %s", (kind, type) => {
+    expect(brandAssetRefusal(kind, { type, size: 1024 })).toBeNull();
+  });
+
   it.each(BRANDING_ASSET_KINDS)("refuses an oversized %s and names the limit", (kind) => {
     const spec = BRANDING_ASSET_SPECS[kind];
     const refusal = brandAssetRefusal(kind, {
@@ -191,7 +205,20 @@ describe("what an administrator is told before they choose a file", () => {
     expect(requirement).toMatch(/KB|MB/);
   });
 
-  it.each(BRANDING_ASSET_KINDS)("offers the file picker exactly what %s accepts", (kind) => {
-    expect(brandAssetAccept(kind).split(",")).toEqual([...BRANDING_ASSET_SPECS[kind].mediaTypes]);
+  it.each(BRANDING_ASSET_KINDS)("offers the file picker every type %s accepts", (kind) => {
+    const offered = brandAssetAccept(kind).split(",");
+
+    for (const mediaType of BRANDING_ASSET_SPECS[kind].mediaTypes) {
+      expect(offered).toContain(mediaType);
+      expect(offered).toContain(`.${brandingAssetExtension(mediaType)}`);
+    }
+  });
+
+  it("offers the picker the alias spellings too, so an .ico is not greyed out", () => {
+    expect(brandAssetAccept("favicon").split(",")).toContain("image/vnd.microsoft.icon");
+  });
+
+  it("offers no alias of a type the kind does not take", () => {
+    expect(brandAssetAccept("logo")).not.toContain("icon");
   });
 });

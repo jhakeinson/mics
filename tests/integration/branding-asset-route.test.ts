@@ -162,7 +162,7 @@ let sanRoqueId = "";
 let exampleCityId = "";
 
 type ApiBody = {
-  data?: { kind: string; url: string; updatedAt: string };
+  data?: { kind: string; url: string };
   error?: { code: string; message: string; correlationId: string };
 };
 
@@ -344,6 +344,29 @@ describe("publishing an asset", () => {
 
     expect(blob.calls[0]!.contentType).toBe("image/png");
     expect(blob.calls[0]!.pathname).toMatch(/\.png$/);
+  });
+
+  /**
+   * Browsers do not agree on how to spell an icon, and a genuine favicon must
+   * not be refused over which spelling the operating system handed over.
+   */
+  it("publishes an icon declared under its Microsoft media type", async () => {
+    signInAtSanRoque(BRANDING_EDITOR);
+
+    const bytes = new Uint8Array(new ArrayBuffer(64));
+
+    bytes.set([0x00, 0x00, 0x01, 0x00]);
+
+    const response = await upload({
+      kind: "favicon",
+      file: new File([bytes], "icon.ico", { type: "image/vnd.microsoft.icon" }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(blob.calls[0]!.contentType).toBe("image/x-icon");
+    expect(await brandingRow(sanRoqueId)).toMatchObject({
+      faviconUrl: (await bodyOf(response)).data!.url,
+    });
   });
 
   it("gives every save a fresh object, so a replaced seal is not served from cache", async () => {

@@ -83,10 +83,24 @@ const MULTIPART_OVERHEAD_BYTES = 4096;
  * oversized file from a disguised one without the response describing the
  * check (CODING_STANDARDS 7.1).
  */
-function refuse(kind: BrandingAssetKind | null, refusal: BrandingAssetRefusal): never {
+function refuse(refusal: BrandingAssetRefusal, kind?: BrandingAssetKind): never {
   throw new AppError("VALIDATION_FAILED", {
     detail: refusal.message,
     logFields: { refusalReason: refusal.reason, assetKind: kind },
+  });
+}
+
+/**
+ * A malformed request, refused in the same shape as a refused file.
+ *
+ * The reasons below are not `BrandingAssetRefusalReason`s — they are faults in
+ * the envelope rather than in the picture — but they are refused identically,
+ * so they are spelled identically rather than as four hand-rolled throws.
+ */
+function refuseRequest(reason: string, detail: string, logFields: Record<string, unknown> = {}): never {
+  throw new AppError("VALIDATION_FAILED", {
+    detail,
+    logFields: { refusalReason: reason, ...logFields },
   });
 }
 
@@ -96,10 +110,7 @@ function readKind(form: FormData): BrandingAssetKind {
   const kind = BRANDING_ASSET_KINDS.find((candidate) => candidate === value);
 
   if (kind === undefined) {
-    throw new AppError("VALIDATION_FAILED", {
-      detail: "The upload did not name a branding asset to replace",
-      logFields: { refusalReason: "ASSET_KIND_UNKNOWN" },
-    });
+    refuseRequest("ASSET_KIND_UNKNOWN", "The upload did not name a branding asset to replace");
   }
 
   return kind;
@@ -116,10 +127,7 @@ function readFile(form: FormData): File {
   const value = form.get(FILE_PART);
 
   if (!(value instanceof File)) {
-    throw new AppError("VALIDATION_FAILED", {
-      detail: "The upload carried no file part",
-      logFields: { refusalReason: "ASSET_FILE_MISSING" },
-    });
+    refuseRequest("ASSET_FILE_MISSING", "The upload carried no file part");
   }
 
   return value;
@@ -131,39 +139,40 @@ export const POST = apiRoute(async (context, request) => {
   const announced = Number(request.headers.get("content-length") ?? 0);
 
   if (announced > LARGEST_ASSET_BYTES + MULTIPART_OVERHEAD_BYTES) {
-    throw new AppError("VALIDATION_FAILED", {
-      detail: "The upload is larger than any branding asset may be",
-      logFields: { refusalReason: "ASSET_BODY_TOO_LARGE", announced },
-    });
+    refuseRequest(
+      "ASSET_BODY_TOO_LARGE",
+      "The upload is larger than any branding asset may be",
+      { announced },
+    );
   }
 
   const form = await readFormBody(request);
 
   if (form === undefined) {
-    throw new AppError("VALIDATION_FAILED", {
-      detail: "The upload was not readable as multipart form data",
-      logFields: { refusalReason: "ASSET_BODY_UNREADABLE" },
-    });
+    refuseRequest("ASSET_BODY_UNREADABLE", "The upload was not readable as multipart form data");
   }
 
   const kind = readKind(form);
   const file = readFile(form);
 
+  // The declared type and the announced size, which is as far as a browser
+  // can check and no further.
   const declared = brandAssetRefusal(kind, { type: file.type, size: file.size });
 
   if (declared !== null) {
-    refuse(kind, declared);
+    refuse(declared, kind);
   }
 
   const bytes = new Uint8Array(await file.arrayBuffer());
 
-  // Measured, not announced: `file.size` and the part's actual length are the
-  // same in every runtime we run on, and checking the bytes we hold is what
-  // makes that a fact rather than an assumption.
+  // Measured, not announced. `file.size` and the part's real length agree in
+  // every runtime we run on; re-running the same rule over the bytes actually
+  // held makes that a fact rather than an assumption, and the type is
+  // re-stated from the file because only the size can have moved.
   const measured = brandAssetRefusal(kind, { type: file.type, size: bytes.byteLength });
 
   if (measured !== null) {
-    refuse(kind, measured);
+    refuse(measured, kind);
   }
 
   // What the file *is*, which is the check a client cannot talk its way past
@@ -171,7 +180,7 @@ export const POST = apiRoute(async (context, request) => {
   const content = brandAssetContentRefusal(kind, bytes);
 
   if (content !== null) {
-    refuse(kind, content);
+    refuse(content, kind);
   }
 
   // Non-null by the refusal above; the sniffed type is what storage will serve
@@ -185,15 +194,12 @@ export const POST = apiRoute(async (context, request) => {
   // save writes a fresh object anyway, because a stable name would be served
   // from cache after a replacement (`asset-storage.ts`).
   const url = await storeBrandingAsset(tenant, kind, mediaType, bytes);
-  const branding = await publishBrandingAsset(tenant, transactionalDb(), kind, url);
+
+  await publishBrandingAsset(tenant, transactionalDb(), kind, url);
 
   // After the write, for the reason `PATCH` states: a rollback must leave the
   // cached reads describing the row that is actually there (ADR-0004).
   revalidateTenantCache(tenant);
 
-  return apiSuccess<BrandingAssetPayload>({
-    kind,
-    url,
-    updatedAt: branding.updatedAt.toISOString(),
-  });
+  return apiSuccess<BrandingAssetPayload>({ kind, url });
 });

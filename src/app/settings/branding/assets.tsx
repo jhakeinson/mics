@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { toast } from "sonner";
 
 import type { BrandingAssetPayload } from "@/app/api/branding/assets/payload";
 import {
@@ -46,16 +47,23 @@ import {
 
 export type BrandingAssetUrls = Readonly<Record<BrandingAssetKind, string | null>>;
 
-type FieldCopy = { readonly label: string; readonly hint: string };
+type FieldCopy = {
+  readonly label: string;
+  readonly hint: string;
+  /** What the toast says once it is live, in the same place as the label. */
+  readonly published: string;
+};
 
 const COPY: Readonly<Record<BrandingAssetKind, FieldCopy>> = {
   logo: {
     label: "Municipal seal",
     hint: "Shown in the header of every page, beside your municipality's name.",
+    published: "Seal published.",
   },
   favicon: {
     label: "Tab icon",
     hint: "The small icon a browser shows on the tab and in a bookmark.",
+    published: "Tab icon published.",
   },
 };
 
@@ -126,6 +134,7 @@ export function BrandingAssetUploads({
     }
 
     clear(kind);
+    toast.success(COPY[kind].published);
     onPublished(kind, result.data.url);
   };
 

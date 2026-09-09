@@ -11,5 +11,4 @@ import type { BrandingAssetKind } from "@/modules/branding/asset";
 export type BrandingAssetPayload = {
   kind: BrandingAssetKind;
   url: string;
-  updatedAt: string;
 };

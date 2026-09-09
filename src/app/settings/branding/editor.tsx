@@ -47,6 +47,11 @@ import {
  * because the server enforces independently of the UI (CODING_STANDARDS 1.6,
  * §63).
  */
+/** The two asset URLs as the stored row holds them, or nothing for either. */
+function storedAssets(branding: BrandingReadPayload): BrandingAssetUrls {
+  return { logo: branding?.logoUrl ?? null, favicon: branding?.faviconUrl ?? null };
+}
+
 export function BrandingEditor({
   initial,
   municipalityName,
@@ -60,10 +65,17 @@ export function BrandingEditor({
   // moment it is chosen (#41) — but the preview beside the form has to show
   // the seal that was just published, so their URLs live here rather than in
   // the upload component.
-  const [assets, setAssets] = useState<BrandingAssetUrls>(() => ({
-    logo: initial?.logoUrl ?? null,
-    favicon: initial?.faviconUrl ?? null,
-  }));
+  const [assets, setAssets] = useState<BrandingAssetUrls>(() => storedAssets(initial));
+  // Re-seeded when the server hands down a different row — the `router.refresh()`
+  // an upload triggers is what does that. Without it the optimistic URL set
+  // below would outlive whatever the row actually says, and a save that failed
+  // server-side would keep showing the asset it did not publish.
+  const [seeded, setSeeded] = useState(initial);
+
+  if (seeded !== initial) {
+    setSeeded(initial);
+    setAssets(storedAssets(initial));
+  }
   const [errors, setErrors] = useState<BrandingFormErrors>({});
   const [pending, startTransition] = useTransition();
   const router = useRouter();
@@ -128,7 +140,6 @@ export function BrandingEditor({
             assets={assets}
             onPublished={(kind: BrandingAssetKind, url: string) => {
               setAssets((current) => ({ ...current, [kind]: url }));
-              toast.success(kind === "logo" ? "Seal published." : "Tab icon published.");
               // Server-rendered chrome again (§64.1): without this the header
               // and the tab keep the asset that was just replaced.
               router.refresh();

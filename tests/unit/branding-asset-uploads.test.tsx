@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { BrandingAssetUploads } from "@/app/settings/branding/assets";
 import {
   BRANDING_ASSET_KINDS,
-  BRANDING_ASSET_SPECS,
+  brandAssetAccept,
   brandAssetRequirement,
 } from "@/modules/branding/asset";
 
@@ -45,7 +45,7 @@ describe("the upload fields", () => {
   });
 
   it.each(BRANDING_ASSET_KINDS)("limits the %s picker to the types it accepts", (kind) => {
-    expect(markup()).toContain(`accept="${BRANDING_ASSET_SPECS[kind].mediaTypes.join(",")}"`);
+    expect(markup()).toContain(`accept="${brandAssetAccept(kind)}"`);
   });
 
   /**
