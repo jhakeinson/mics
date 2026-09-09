@@ -1,8 +1,14 @@
-import { asc, sql } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import { afterAll, beforeEach, expect, it } from "vitest";
 
-import { systemSettings } from "@/db/schema";
-import { PLATFORM_SETTINGS, seed } from "@/db/seed";
+import {
+  municipalities,
+  municipalityBranding,
+  municipalityDomains,
+  systemSettings,
+} from "@/db/schema";
+import { DEMO_MUNICIPALITIES, PLATFORM_SETTINGS, seed } from "@/db/seed";
+import { uuidV7Timestamp } from "@/lib/utils/uuid";
 
 import { closeClient, testDb } from "../helpers/db";
 
@@ -14,8 +20,16 @@ function snapshot() {
   });
 }
 
+function tenantSnapshot() {
+  return db.query.municipalities.findMany({
+    orderBy: asc(municipalities.psgcCode),
+  });
+}
+
 beforeEach(async () => {
-  await db.execute(sql`truncate table ${systemSettings}`);
+  await db.execute(
+    sql`truncate table ${systemSettings}, ${municipalities} restart identity cascade`,
+  );
 });
 
 it("inserts the platform settings on an empty database", async () => {
@@ -36,14 +50,18 @@ it("inserts the platform settings on an empty database", async () => {
 it("leaves the same state when run twice", async () => {
   await seed(db);
   const first = await snapshot();
+  const firstTenants = await tenantSnapshot();
 
   const result = await seed(db);
 
-  expect(result.systemSettings).toEqual({
-    inserted: 0,
-    unchanged: PLATFORM_SETTINGS.length,
+  expect(result).toEqual({
+    systemSettings: { inserted: 0, unchanged: PLATFORM_SETTINGS.length },
+    municipalities: { inserted: 0, unchanged: DEMO_MUNICIPALITIES.length },
+    municipalityDomains: { inserted: 0, unchanged: DEMO_MUNICIPALITIES.length },
+    municipalityBranding: { inserted: 0, unchanged: DEMO_MUNICIPALITIES.length },
   });
   expect(await snapshot()).toEqual(first);
+  expect(await tenantSnapshot()).toEqual(firstTenants);
 });
 
 it("does not overwrite an administrator's edit", async () => {
@@ -70,6 +88,72 @@ it("seeds §40's classification thresholds", async () => {
 
   expect(values["resident.minor_max_age"]).toBe(17);
   expect(values["resident.senior_min_age"]).toBe(60);
+});
+
+it("creates the demo municipalities with UUID v7 ids", async () => {
+  const result = await seed(db);
+
+  expect(result.municipalities).toEqual({
+    inserted: DEMO_MUNICIPALITIES.length,
+    unchanged: 0,
+  });
+
+  const tenants = await tenantSnapshot();
+
+  expect(tenants.map((tenant) => tenant.name)).toEqual(
+    [...DEMO_MUNICIPALITIES]
+      .sort((a, b) => a.municipality.psgcCode.localeCompare(b.municipality.psgcCode))
+      .map((demo) => demo.municipality.name),
+  );
+  expect(tenants.every((tenant) => uuidV7Timestamp(tenant.id) !== null)).toBe(true);
+});
+
+it("gives each demo municipality its own platform subdomain", async () => {
+  await seed(db);
+
+  const domains = await db.query.municipalityDomains.findMany({
+    orderBy: asc(municipalityDomains.hostname),
+  });
+
+  expect(domains.map((domain) => domain.hostname)).toEqual(
+    DEMO_MUNICIPALITIES.map((demo) => demo.domain.hostname).sort(),
+  );
+  // Distinct tenants, so a resolution test can prove isolation (§79, §80).
+  expect(new Set(domains.map((domain) => domain.municipalityId)).size).toBe(
+    DEMO_MUNICIPALITIES.length,
+  );
+  expect(domains.every((domain) => domain.domainType === "PLATFORM_SUBDOMAIN")).toBe(true);
+  // A PROVISIONING municipality resolves to no tenant (ADR-0005), and the demo
+  // data exists to be resolved.
+  const tenants = await tenantSnapshot();
+  expect(tenants.every((tenant) => tenant.status === "ACTIVE")).toBe(true);
+});
+
+it("gives each demo municipality a branding row for Phase 3", async () => {
+  await seed(db);
+
+  const branding = await db.query.municipalityBranding.findMany({
+    orderBy: asc(municipalityBranding.municipalityId),
+  });
+
+  expect(branding).toHaveLength(DEMO_MUNICIPALITIES.length);
+  expect(branding.every((row) => row.appName !== null)).toBe(true);
+});
+
+it("does not overwrite an administrator's rename of a demo municipality", async () => {
+  await seed(db);
+  await db
+    .update(municipalities)
+    .set({ name: "Municipality of San Roque (renamed)" })
+    .where(eq(municipalities.psgcCode, DEMO_MUNICIPALITIES[0]!.municipality.psgcCode));
+
+  await seed(db);
+
+  const renamed = await db.query.municipalities.findFirst({
+    where: eq(municipalities.psgcCode, DEMO_MUNICIPALITIES[0]!.municipality.psgcCode),
+  });
+
+  expect(renamed?.name).toBe("Municipality of San Roque (renamed)");
 });
 
 afterAll(async () => {

@@ -1,5 +1,16 @@
+import { eq } from "drizzle-orm";
+
 import type { SchemaDatabase } from "./client";
-import { type NewSystemSetting, systemSettings } from "./schema";
+import {
+  type NewMunicipality,
+  type NewMunicipalityBranding,
+  type NewMunicipalityDomain,
+  type NewSystemSetting,
+  municipalities,
+  municipalityBranding,
+  municipalityDomains,
+  systemSettings,
+} from "./schema";
 
 /**
  * Platform defaults for `system_settings`. Only PRD §40's classification
@@ -24,6 +35,82 @@ export const PLATFORM_SETTINGS: readonly NewSystemSetting[] = [
   },
 ];
 
+/**
+ * A demo tenant: the municipality, the hostname it answers on, and its
+ * branding. `psgcCode` is the natural key the seed re-recognizes the row by, so
+ * every demo municipality must carry one.
+ */
+type DemoMunicipality = {
+  municipality: NewMunicipality & { psgcCode: string };
+  domain: Omit<NewMunicipalityDomain, "municipalityId">;
+  branding: Omit<NewMunicipalityBranding, "municipalityId">;
+};
+
+/**
+ * Two demo tenants, so local work can prove isolation rather than assume it:
+ * a single tenant cannot show that a query filtered by the wrong municipality
+ * returns nothing (§79, §80).
+ *
+ * Both hostnames are `.localhost` subdomains of the development root domain, so
+ * `resolveHostname` classifies them as PLATFORM_SUBDOMAIN (§8.2) and the
+ * browser resolves them without an /etc/hosts entry.
+ *
+ * They are seeded `ACTIVE` with no `clerkOrgId`: the seed does not reach out to
+ * Clerk, and ADR-0005's `PROVISIONING` state resolves to no tenant, which would
+ * make the demo data unreachable. A ticket that needs a real organization
+ * attaches one to these rows.
+ */
+export const DEMO_MUNICIPALITIES: readonly DemoMunicipality[] = [
+  {
+    municipality: {
+      name: "Municipality of San Roque",
+      province: "Northern Samar",
+      region: "Region VIII (Eastern Visayas)",
+      psgcCode: "0484822000",
+      status: "ACTIVE",
+    },
+    domain: {
+      hostname: "sanroque.localhost",
+      domainType: "PLATFORM_SUBDOMAIN",
+      isPrimary: true,
+      isVerified: true,
+      isActive: true,
+    },
+    branding: {
+      appName: "San Roque Municipal Information System",
+      primaryColor: "#1d4ed8",
+      secondaryColor: "#0f172a",
+      accentColor: "#0e7490",
+      headerText: "Municipality of San Roque",
+      footerText: "Local Government Unit of San Roque",
+    },
+  },
+  {
+    municipality: {
+      name: "City of Example",
+      province: "Batangas",
+      region: "Region IV-A (CALABARZON)",
+      psgcCode: "0410510000",
+      status: "ACTIVE",
+    },
+    domain: {
+      hostname: "examplecity.localhost",
+      domainType: "PLATFORM_SUBDOMAIN",
+      isPrimary: true,
+      isVerified: true,
+      isActive: true,
+    },
+    branding: {
+      appName: "Example City Information System",
+      primaryColor: "#166533",
+      secondaryColor: "#052e16",
+      accentColor: "#b4530a",
+      headerText: "City of Example",
+      footerText: "City Government of Example",
+    },
+  },
+];
+
 export type SeedCounts = {
   inserted: number;
   unchanged: number;
@@ -31,14 +118,25 @@ export type SeedCounts = {
 
 export type SeedResult = {
   systemSettings: SeedCounts;
+  municipalities: SeedCounts;
+  municipalityDomains: SeedCounts;
+  municipalityBranding: SeedCounts;
 };
+
+function count(inserted: boolean, counts: SeedCounts): void {
+  if (inserted) {
+    counts.inserted += 1;
+  } else {
+    counts.unchanged += 1;
+  }
+}
 
 /**
  * Idempotent: a key already present is left exactly as it is rather than reset
  * to its default. Settings are administrator-editable, so re-running the seed
  * on a live database must not silently revert a deliberate change.
  */
-export async function seed(db: SchemaDatabase): Promise<SeedResult> {
+async function seedSystemSettings(db: SchemaDatabase): Promise<SeedCounts> {
   const inserted = await db
     .insert(systemSettings)
     .values([...PLATFORM_SETTINGS])
@@ -46,9 +144,77 @@ export async function seed(db: SchemaDatabase): Promise<SeedResult> {
     .returning({ key: systemSettings.key });
 
   return {
-    systemSettings: {
-      inserted: inserted.length,
-      unchanged: PLATFORM_SETTINGS.length - inserted.length,
-    },
+    inserted: inserted.length,
+    unchanged: PLATFORM_SETTINGS.length - inserted.length,
+  };
+}
+
+/**
+ * Idempotent the same way, and for the same reason: an administrator may have
+ * renamed a demo municipality or changed its palette, and re-running the seed
+ * must not undo that. Each row is recognized by its natural key —
+ * `psgc_code`, `hostname`, `municipality_id` — never by a generated id, which
+ * would differ on every run (ADR-0003).
+ *
+ * The ids are minted by Drizzle's `$defaultFn`, so the demo rows carry UUID v7
+ * primary keys like every other row.
+ */
+async function seedDemoMunicipalities(
+  db: SchemaDatabase,
+): Promise<Pick<SeedResult, "municipalities" | "municipalityDomains" | "municipalityBranding">> {
+  const result = {
+    municipalities: { inserted: 0, unchanged: 0 },
+    municipalityDomains: { inserted: 0, unchanged: 0 },
+    municipalityBranding: { inserted: 0, unchanged: 0 },
+  };
+
+  for (const demo of DEMO_MUNICIPALITIES) {
+    const [insertedMunicipality] = await db
+      .insert(municipalities)
+      .values(demo.municipality)
+      .onConflictDoNothing({ target: municipalities.psgcCode })
+      .returning({ id: municipalities.id });
+
+    count(insertedMunicipality !== undefined, result.municipalities);
+
+    const municipalityId =
+      insertedMunicipality?.id ??
+      (
+        await db.query.municipalities.findFirst({
+          columns: { id: true },
+          where: eq(municipalities.psgcCode, demo.municipality.psgcCode),
+        })
+      )?.id;
+
+    if (!municipalityId) {
+      throw new Error(
+        `Could not resolve the seeded municipality ${demo.municipality.psgcCode}`,
+      );
+    }
+
+    const insertedDomain = await db
+      .insert(municipalityDomains)
+      .values({ ...demo.domain, municipalityId })
+      .onConflictDoNothing({ target: municipalityDomains.hostname })
+      .returning({ id: municipalityDomains.id });
+
+    count(insertedDomain.length > 0, result.municipalityDomains);
+
+    const insertedBranding = await db
+      .insert(municipalityBranding)
+      .values({ ...demo.branding, municipalityId })
+      .onConflictDoNothing({ target: municipalityBranding.municipalityId })
+      .returning({ id: municipalityBranding.id });
+
+    count(insertedBranding.length > 0, result.municipalityBranding);
+  }
+
+  return result;
+}
+
+export async function seed(db: SchemaDatabase): Promise<SeedResult> {
+  return {
+    systemSettings: await seedSystemSettings(db),
+    ...(await seedDemoMunicipalities(db)),
   };
 }
