@@ -20,7 +20,7 @@ export type AppErrorOptions = {
    * parses the same zod contract the route does, so the only refusals it cannot
    * produce for itself are the ones that took a database to discover, and
    * reporting those as a bare 409 leaves a form with a message it cannot attach
-   * to anything (ADR-0014).
+   * to anything (ADR-0015).
    *
    * Still safe to show a person, and still nothing about another tenant: a key
    * is a field name the caller sent, and the message is copy written here

@@ -16,7 +16,7 @@ export type ApiErrorBody = {
     correlationId: string;
     /**
      * Which inputs need correcting, and what to say about each (PRD §85,
-     * ADR-0014).
+     * ADR-0015).
      *
      * Absent from most failures, and that is the normal case: a form parses the
      * same zod contract the route parses, so it already knows what it could have

@@ -320,7 +320,7 @@ afterAll(async () => {
  * #57: the demo data has to carry the same barangay name in more than one
  * municipality, because §60's constraint is only demonstrable against a fixture
  * that would fail under a table-wide unique index. A seed that gave each tenant
- * distinct names would pass identically either way (ADR-0014).
+ * distinct names would pass identically either way (ADR-0015).
  */
 it("gives every demo municipality the same barangay names (§55, §60)", async () => {
   const result = await seed(db);

@@ -494,7 +494,7 @@ describe("a name unique only within a municipality (§60)", () => {
     // The code is scoped to the municipality deliberately: a refusal that said
     // "another barangay already uses this" would confirm a row exists in
     // another tenant, which §15 forbids as plainly as it forbids reading one
-    // (CODING_STANDARDS 7.2, ADR-0014).
+    // (CODING_STANDARDS 7.2, ADR-0015).
     const first = await createdBarangay();
 
     asExampleCityAdmin();

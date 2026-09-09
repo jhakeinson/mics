@@ -66,7 +66,7 @@ function contract(
   code: ServerErrorCode,
   correlationId: string,
   /**
-   * Only ever the thrower's own copy, and only from an `AppError` (ADR-0014): a
+   * Only ever the thrower's own copy, and only from an `AppError` (ADR-0015): a
    * zod message is authored against a schema rather than against a form and may
    * quote the value that failed it, which is resident data (PRD §73) — and the
    * browser parses the same schema anyway, so a `ZodError`'s paths go to the log

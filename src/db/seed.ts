@@ -94,7 +94,7 @@ type DemoMunicipality = {
  * constraint demonstrable rather than asserted: the same name coexists across
  * municipalities, and only a second one *inside* a municipality is refused. A
  * fixture that gave each tenant distinct names would pass identically under a
- * table-wide unique index, which is the bug §60 exists to prevent (ADR-0014).
+ * table-wide unique index, which is the bug §60 exists to prevent (ADR-0015).
  *
  * One of them is seeded `INACTIVE`, because a merged or renamed unit that still
  * holds its history is a state the platform has to serve and not a gap in the
