@@ -80,10 +80,23 @@ jobs:
       DATABASE_URL_UNPOOLED: postgresql://mics:mics@localhost:5432/mics_test
       TEST_DATABASE_URL: postgresql://mics:mics@localhost:5432/mics_test
 
-      # The rest of `.env.test.example` minus its Clerk keys. Without these the
-      # run silently diverges from a local one: flag rows are keyed by
-      # environment (PRD §28) and a live cache TTL makes flag tests flaky
-      # (PRD §34).
+      # Placeholders, not secrets, and the same ones e2e.yml uses: the
+      # publishable key decodes to an unresolvable host, so a test that reached
+      # for Clerk would fail to connect rather than reach a real instance. They
+      # are here because `serverEnv()` validates the whole environment at once
+      # (src/lib/env.ts), and Phase 2's route-handler tests reach it through
+      # `requestLogger()` — while Clerk itself stays faked at the SDK boundary
+      # (§16.1), which is what keeps this job free of secrets and a fork's pull
+      # request gated the same way.
+      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: pk_live_Y2xlcmsubWljcy5pbnZhbGlkJA==
+      CLERK_SECRET_KEY: sk_live_not-a-real-key
+      NEXT_PUBLIC_CLERK_SIGN_IN_URL: /sign-in
+      NEXT_PUBLIC_CLERK_SIGN_UP_URL: /sign-up
+      NEXT_PUBLIC_CLERK_SIGN_IN_FALLBACK_REDIRECT_URL: /dashboard
+
+      # The rest of `.env.test.example`. Without these the run silently
+      # diverges from a local one: flag rows are keyed by environment
+      # (PRD §28) and a live cache TTL makes flag tests flaky (PRD §34).
       FEATURE_FLAG_ENVIRONMENT: test
       FEATURE_FLAG_CACHE_TTL_MS: "0"
       FEATURE_FLAG_FAILSAFE_DEFAULT: "false"

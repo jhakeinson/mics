@@ -38,6 +38,13 @@ export const ERROR_STATUS: Record<ServerErrorCode, number> = {
   FORBIDDEN: 403,
   // A hostname that belongs to no tenant is a bad request, not a 404: the
   // route exists, the caller reached us on a name we do not serve (PRD §13).
+  //
+  // Session resolution deliberately does not report it (#26): at the route
+  // handler an unknown hostname has to be indistinguishable from a
+  // municipality the caller does not belong to, so both are `NOT_FOUND`
+  // (CODING_STANDARDS 7.2, PRD §15). This code is for a surface where no
+  // session is involved and there is nothing to disclose — a configuration
+  // check, a domain-verification probe (§12).
   TENANT_NOT_RESOLVED: 400,
   NOT_FOUND: 404,
   VALIDATION_FAILED: 422,

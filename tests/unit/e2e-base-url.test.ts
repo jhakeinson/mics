@@ -1,11 +1,23 @@
 import { describe, expect, it } from "vitest";
 
-import { platformHostname, tenantBaseUrl } from "../e2e/fixtures/base-url";
+import {
+  platformHostname,
+  tenantBaseUrl,
+  withPlatformPort,
+} from "../e2e/fixtures/base-url";
 
 describe("tenantBaseUrl", () => {
   it("serves loopback hostnames over http", () => {
     expect(tenantBaseUrl("localhost:3000")).toBe("http://localhost:3000");
     expect(tenantBaseUrl("127.0.0.1:3000")).toBe("http://127.0.0.1:3000");
+  });
+
+  it("serves a .localhost tenant subdomain over http (PRD §10)", () => {
+    // RFC 6761 reserves `.localhost` as loopback, and it is how a local run
+    // browses two municipalities. Sending it to https would meet a dev server
+    // that speaks none.
+    expect(tenantBaseUrl("sanroque.localhost:3000")).toBe("http://sanroque.localhost:3000");
+    expect(tenantBaseUrl("nowhere.localhost")).toBe("http://nowhere.localhost");
   });
 
   it("serves a tenant domain over https", () => {
@@ -59,5 +71,28 @@ describe("platformHostname", () => {
   it("falls back to the development server when unset", () => {
     expect(platformHostname({})).toBe("localhost:3000");
     expect(platformHostname({ PLATFORM_HOSTNAMES: "" })).toBe("localhost:3000");
+  });
+});
+
+describe("withPlatformPort", () => {
+  it("puts a seeded hostname on the port the run listens on", () => {
+    // The seed stores `sanroque.localhost`; the browser has to be told :3000.
+    expect(
+      withPlatformPort("sanroque.localhost", { PLATFORM_HOSTNAMES: "localhost:3000" }),
+    ).toBe("sanroque.localhost:3000");
+  });
+
+  it("leaves the hostname alone when the platform names no port", () => {
+    expect(
+      withPlatformPort("sanroque.mics.example.com", {
+        PLATFORM_HOSTNAMES: "mics.example.com",
+      }),
+    ).toBe("sanroque.mics.example.com");
+  });
+
+  it("falls back to the same default port as the base URL", () => {
+    // Unset PLATFORM_HOSTNAMES defaults to localhost:3000 in `serverEnv()`,
+    // so the tenant origin has to land on the same port.
+    expect(withPlatformPort("sanroque.localhost", {})).toBe("sanroque.localhost:3000");
   });
 });

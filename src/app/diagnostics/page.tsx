@@ -10,10 +10,12 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { serverApiFetch } from "@/lib/api/server-fetch";
+import { currentScopeKey, serverApiFetch } from "@/lib/api/server-fetch";
 import { AppError } from "@/lib/errors/app-error";
 
-import { ApiErrorAlert, DiagnosticsFacts, type Diagnostics } from "./contract-view";
+import { ApiErrorAlert } from "@/components/failure/api-error-alert";
+
+import { DiagnosticsFacts, type Diagnostics } from "./contract-view";
 import { DiagnosticsProbe } from "./probe";
 
 export const metadata: Metadata = {
@@ -44,7 +46,15 @@ export default async function DiagnosticsPage({ searchParams }: PageProps<"/diag
     });
   }
 
-  const result = await serverApiFetch<Diagnostics>("/api/diagnostics");
+  const [result, scopeKey] = await Promise.all([
+    // Uncached, unlike a business read: the payload carries this request's
+    // correlation id and the moment it was checked, and a cached copy would
+    // show the page a previous request's id (§86). The demonstration surface
+    // is worth an uncached hop; a resident list is not.
+    serverApiFetch<Diagnostics>("/api/diagnostics", { cache: "no-store" }),
+    // The browser cannot derive one, so the render hands it down (ADR-0004).
+    currentScopeKey(),
+  ]);
 
   return (
     <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-8 px-6 py-16">
@@ -72,7 +82,7 @@ export default async function DiagnosticsPage({ searchParams }: PageProps<"/diag
         </CardContent>
       </Card>
 
-      <DiagnosticsProbe />
+      <DiagnosticsProbe scopeKey={scopeKey} />
 
       <Card>
         <CardHeader>

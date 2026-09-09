@@ -1,0 +1,115 @@
+import { readdirSync } from "node:fs";
+import { join, relative } from "node:path";
+
+import { describe, expect, it, vi } from "vitest";
+
+import { ERROR_MESSAGES } from "@/lib/errors/codes";
+
+/**
+ * The invariant that lets `src/proxy.ts` leave `/api` ungated: no route
+ * handler under `src/app/api` can run without a resolved `RequestContext`.
+ *
+ * It is asserted over the directory rather than over a list, so a route added
+ * in a later phase is covered the day it lands. A route that legitimately
+ * answers without a session — the Clerk webhook, which verifies a Svix
+ * signature instead (§16.3) — will fail this test, and that is the intended
+ * tripwire: it has to be written with its own deliberately named wrapper and
+ * added to `UNAUTHENTICATED_ROUTES` below, in a reviewable diff.
+ */
+
+const API_ROOT = join(process.cwd(), "src/app/api");
+
+/** Routes allowed to answer without a session. Empty, and adding to it is a decision. */
+const UNAUTHENTICATED_ROUTES: readonly string[] = [];
+
+const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] as const;
+
+function routeFiles(directory: string): string[] {
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(directory, entry.name);
+
+    if (entry.isDirectory()) {
+      return routeFiles(path);
+    }
+
+    return entry.name === "route.ts" || entry.name === "route.tsx" ? [path] : [];
+  });
+}
+
+/**
+ * The database client, replaced because it reads `DATABASE_URL` at import time
+ * and the unit project deliberately loads no environment. A tenant-owned route
+ * imports it for the query it never reaches here.
+ */
+vi.mock("@/db/client", () => ({ db: {} }));
+
+vi.mock("next/headers", () => ({
+  headers: () => Promise.resolve(new Headers()),
+}));
+
+// The unit project loads no environment on purpose; this stands in for the one
+// variable the logging path behind a refusal reads.
+vi.mock("@/lib/env", () => ({
+  serverEnv: () => ({ LOG_LEVEL: "silent" }),
+}));
+
+/**
+ * The database client, mocked: it opens its connection from `DATABASE_URL` at
+ * import time, and the unit project deliberately has no environment. Nothing
+ * reaches it — the refusal below happens before any handler runs — so an empty
+ * stand-in is enough to let a route module be imported at all.
+ */
+vi.mock("@/db/client", () => ({
+  db: {},
+  transactionalDb: () => ({}),
+}));
+
+/**
+ * The seam, mocked: a request with no session at all. Replacing the module
+ * wholesale rather than spreading the original, because the original reaches
+ * Clerk and the database client, and neither exists in the unit project. How
+ * the refusal is *reported* stays real — that lives in `@/lib/auth/refusal`,
+ * which is pure — and it is half of what this test checks.
+ */
+vi.mock("@/modules/auth", () => ({
+  resolveRequestContext: () =>
+    Promise.resolve({ kind: "REFUSED", reason: "UNAUTHENTICATED" } as const),
+}));
+
+const files = routeFiles(API_ROOT).filter(
+  (file) => !UNAUTHENTICATED_ROUTES.includes(relative(process.cwd(), file)),
+);
+
+describe("every API route handler", () => {
+  it("finds the routes to check, so an empty glob cannot pass this file", () => {
+    expect(files.length).toBeGreaterThan(0);
+  });
+
+  it.each(files.map((file) => relative(process.cwd(), file)))(
+    "%s refuses a request with no resolved context",
+    async (file) => {
+      vi.spyOn(console, "log").mockImplementation(() => {});
+
+      const route = (await import(join(process.cwd(), file))) as Record<string, unknown>;
+      const handlers = HTTP_METHODS.filter(
+        (method) => typeof route[method] === "function",
+      );
+
+      expect(handlers.length).toBeGreaterThan(0);
+
+      for (const method of handlers) {
+        const handler = route[method] as (request: Request) => Promise<Response>;
+        const response = await handler(
+          new Request("http://sanroque.localhost:3000/api/probe", { method }),
+        );
+
+        expect(response.status).toBe(401);
+        expect(await response.json()).toMatchObject({
+          error: { code: "UNAUTHENTICATED", message: ERROR_MESSAGES.UNAUTHENTICATED },
+        });
+      }
+
+      vi.restoreAllMocks();
+    },
+  );
+});

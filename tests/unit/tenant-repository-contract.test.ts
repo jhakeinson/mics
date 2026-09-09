@@ -1,0 +1,158 @@
+import { readFileSync, readdirSync } from "node:fs";
+import { join, relative } from "node:path";
+
+import { describe, expect, expectTypeOf, it } from "vitest";
+
+import { actorScoped, tenantOwned } from "@/db/tenant-scope";
+import type { RequestContext } from "@/lib/auth/request-context";
+import {
+  isTenantRequestContext,
+  type ScopedRequestContext,
+  type TenantRequestContext,
+} from "@/lib/auth/tenant-request-context";
+import { findAuditLog, listAuditLogs } from "@/modules/audit";
+
+/**
+ * The two structural halves of ticket #28, checked where they are structural:
+ * a repository function cannot be called without a tenant context, and no
+ * caller of one writes a tenant predicate of its own.
+ *
+ * Neither needs a database — the first is a compile-time fact and the second a
+ * property of the source — so both are unit tests (CODING_STANDARDS 8.1). What
+ * the predicate actually *does* to real rows is the integration suite's job,
+ * and `tests/integration/tenant-isolation.test.ts` proves it against the two
+ * seeded municipalities.
+ */
+
+describe("a tenant-scoped repository function", () => {
+  it("takes a tenant context first, and cannot be called without one (ADR-0002)", () => {
+    expectTypeOf(listAuditLogs).parameter(0).toEqualTypeOf<ScopedRequestContext>();
+    expectTypeOf(findAuditLog).parameter(0).toEqualTypeOf<ScopedRequestContext>();
+
+    // @ts-expect-error — a repository call with no context is the compile
+    // error ADR-0002 exists to produce.
+    const withoutContext = () => listAuditLogs();
+
+    expect(withoutContext).toBeTypeOf("function");
+  });
+
+  it("will not take a context whose tenant may be absent (CODING_STANDARDS 1.4)", () => {
+    // The platform's own hostname: a resolved context with no tenant (§20.2).
+    const platformContext = { municipalityId: null } as RequestContext;
+
+    // @ts-expect-error — `municipalityId` is `string | null` on a
+    // `RequestContext`, and `eq(column, null)` filters by nothing. The null
+    // is dealt with once, by `requireTenant` at the route boundary.
+    const withPlatformContext = () => findAuditLog(platformContext, {} as never, "id");
+
+    expect(withPlatformContext).toBeTypeOf("function");
+    expect(isTenantRequestContext(platformContext)).toBe(false);
+  });
+
+  it("narrows a resolved context, without restating its fields", () => {
+    // Both are `RequestContext` with something known, not second shapes that
+    // could drift from it.
+    expectTypeOf<TenantRequestContext>().toExtend<RequestContext>();
+    expectTypeOf<ScopedRequestContext>().toExtend<TenantRequestContext>();
+    expectTypeOf<TenantRequestContext["municipalityId"]>().toEqualTypeOf<string>();
+    // The absent scope, which denies (CODING_STANDARDS 1.4), is gone from the
+    // type a query builder sees.
+    expectTypeOf<ScopedRequestContext["scope"]>().not.toExtend<null>();
+  });
+});
+
+describe("the tenant predicate", () => {
+  it("cannot be built without a tenant context either", () => {
+    expectTypeOf(tenantOwned).parameter(0).toEqualTypeOf<TenantRequestContext>();
+
+    // @ts-expect-error — and a table with no `municipality_id` is not one this
+    // predicate applies to.
+    const withoutColumn = () => tenantOwned({} as TenantRequestContext, { id: {} });
+
+    expect(withoutColumn).toBeTypeOf("function");
+  });
+
+  it("will not narrow by barangay without a scope that names one", () => {
+    expectTypeOf(actorScoped).parameter(0).toEqualTypeOf<ScopedRequestContext>();
+
+    // @ts-expect-error — a context whose scope may be absent cannot build a
+    // scoped predicate: there is no predicate that means "no rows but also all
+    // of them" (CODING_STANDARDS 1.4).
+    const withMaybeScope = () => actorScoped({} as TenantRequestContext, {} as never);
+
+    expect(withMaybeScope).toBeTypeOf("function");
+  });
+});
+
+/**
+ * Who is allowed to build a query at all.
+ *
+ * A tenant predicate can only be written where drizzle's operators are in
+ * scope, so the invariant worth asserting is not "no route writes one" but
+ * "the list of files that could is a list you have to add to in a reviewable
+ * diff" (CODING_STANDARDS 1.2, §61). Everything outside the list calls a
+ * repository, which owns the predicate and cannot omit it.
+ *
+ * Scanned over `src` rather than over `src/app/api`, so a server component, a
+ * module or a later phase's helper is covered the day it lands.
+ */
+const SRC_ROOT = join(process.cwd(), "src");
+
+/** Each entry is a decision, and each says why it is not a tenant predicate. */
+const QUERY_BUILDERS: Record<string, string> = {
+  "src/db/tenant-scope.ts": "the tenant predicate itself",
+  "src/modules/audit/repository.ts": "a repository, which applies it",
+  "src/db/schema/municipality-domains.ts": "a column default, not a query",
+  "src/db/seed.ts": "bootstraps the tenants, so it predates having one",
+  "src/modules/audit/writer.ts":
+    "an insert: it writes the tenant the context names rather than filtering by it",
+  "src/modules/tenants/resolution.ts":
+    "the hostname lookup that produces the tenant; it cannot filter by one",
+  "src/modules/domains/repository.ts":
+    "a repository: it writes and reads the hostname-to-tenant map itself, which is what a tenant predicate is later derived from (#31)",
+  "src/modules/municipalities/repository.ts":
+    "the tenant register itself: `municipalities` has no `municipality_id` to filter by, and its platform scope is enforced by the `PlatformContext` every function takes (#29)",
+};
+
+const QUERY_BUILDING_IMPORTS = ["drizzle-orm", "@/db/schema", "@/db/tenant-scope"];
+
+function sourceFiles(directory: string): string[] {
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(directory, entry.name);
+
+    if (entry.isDirectory()) {
+      return sourceFiles(path);
+    }
+
+    return entry.name.endsWith(".ts") || entry.name.endsWith(".tsx") ? [path] : [];
+  });
+}
+
+const unlistedFiles = sourceFiles(SRC_ROOT)
+  .map((file) => relative(process.cwd(), file))
+  .filter((file) => !(file in QUERY_BUILDERS));
+
+describe("no caller of a repository writes its own tenant predicate", () => {
+  it("finds the files to check, so an empty glob cannot pass this file", () => {
+    expect(unlistedFiles.length).toBeGreaterThan(0);
+  });
+
+  it("keeps the list of files that may build one honest", () => {
+    // A listed file that stopped building queries should leave the list.
+    for (const file of Object.keys(QUERY_BUILDERS)) {
+      const source = readFileSync(join(process.cwd(), file), "utf8");
+
+      expect(
+        QUERY_BUILDING_IMPORTS.some((specifier) => source.includes(`from "${specifier}"`)),
+      ).toBe(true);
+    }
+  });
+
+  it.each(unlistedFiles)("%s builds no query of its own", (file) => {
+    const source = readFileSync(join(process.cwd(), file), "utf8");
+
+    for (const specifier of QUERY_BUILDING_IMPORTS) {
+      expect(source).not.toContain(`from "${specifier}"`);
+    }
+  });
+});

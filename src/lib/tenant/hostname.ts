@@ -7,10 +7,16 @@
  * server-side database lookup against `municipality_domains`.
  */
 
-/** Matches PRD §12 `domain_type`, plus the tenant-less platform domain. */
+/**
+ * Matches PRD §12 `domain_type`, plus the tenant-less platform domain.
+ *
+ * The two tenant-bearing cases carry the normalized hostname they were read
+ * from, because that is the key `municipality_domains` is looked up by and
+ * normalizing it a second time to get it back invites the two forms to drift.
+ */
 export type HostnameResolution =
   | { kind: "PLATFORM" }
-  | { kind: "PLATFORM_SUBDOMAIN"; slug: string }
+  | { kind: "PLATFORM_SUBDOMAIN"; slug: string; hostname: string }
   | { kind: "CUSTOM_DOMAIN"; hostname: string };
 
 export type HostnameConfig = {
@@ -23,8 +29,11 @@ export type HostnameConfig = {
 /**
  * Subdomains that must never resolve to a tenant, even if a municipality
  * somehow claims the slug.
+ *
+ * Exported as the list rather than the set so a test can enumerate it: a slug
+ * added here without a case holding it to the rule is untested.
  */
-const RESERVED_SLUGS = new Set([
+export const RESERVED_SLUGS = [
   "www",
   "api",
   "app",
@@ -37,10 +46,22 @@ const RESERVED_SLUGS = new Set([
   "auth",
   "clerk",
   "vercel",
-]);
+] as const;
+
+const RESERVED_SLUG_SET: ReadonlySet<string> = new Set(RESERVED_SLUGS);
 
 const HOSTNAME_PATTERN = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
 const SLUG_PATTERN = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
+const PORT_PATTERN = /^\d+$/;
+
+/**
+ * The root domain a deployment that names none falls back to, so a local
+ * `<slug>.localhost` still classifies as a platform subdomain (PRD §10).
+ * Shared by `serverEnv()` and `src/proxy.ts`, which read the variable through
+ * different paths (CODING_STANDARDS 3.1) and must not disagree about its
+ * default.
+ */
+export const DEFAULT_ROOT_DOMAIN = "localhost";
 
 /**
  * Lowercases, strips the port and any trailing root dot, and rejects anything
@@ -62,7 +83,18 @@ export function normalizeHostname(raw: string | null | undefined): string | null
     hostname = closing === -1 ? hostname : hostname.slice(1, closing);
   } else {
     const colon = hostname.indexOf(":");
-    hostname = colon === -1 ? hostname : hostname.slice(0, colon);
+
+    if (colon !== -1) {
+      // The part after the colon has to actually be a port. Splitting on the
+      // colon alone read "http://sanroque.localhost" as the host "http",
+      // turning a Host header that carries a scheme into a plausible-looking
+      // hostname instead of the malformed input it is.
+      if (!PORT_PATTERN.test(hostname.slice(colon + 1))) {
+        return null;
+      }
+
+      hostname = hostname.slice(0, colon);
+    }
   }
 
   // Drop the trailing dot of a fully qualified name so "a.test." === "a.test".
@@ -105,11 +137,11 @@ export function resolveHostname(
     const slug = hostname.slice(0, -(rootDomain.length + 1));
 
     // Only a single label is a tenant slug: "a.b.root" is not "a.b".
-    if (!SLUG_PATTERN.test(slug) || RESERVED_SLUGS.has(slug)) {
+    if (!SLUG_PATTERN.test(slug) || RESERVED_SLUG_SET.has(slug)) {
       return { kind: "PLATFORM" };
     }
 
-    return { kind: "PLATFORM_SUBDOMAIN", slug };
+    return { kind: "PLATFORM_SUBDOMAIN", slug, hostname };
   }
 
   return { kind: "CUSTOM_DOMAIN", hostname };
