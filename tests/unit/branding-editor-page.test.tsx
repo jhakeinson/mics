@@ -5,7 +5,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { BrandingReadPayload } from "@/app/api/branding/payload";
 import type { ApiResult } from "@/lib/api/result";
 import type { SessionResolution } from "@/modules/auth";
+import type { MaybeScope } from "@/lib/auth/scope";
 import type { TenantResolution } from "@/modules/tenants/resolution";
+
+type TenantScope = MaybeScope;
 
 /**
  * Ticket #40 (PRD §17, §21.3, §63; stories 1, 4, 5, 6): who reaches the
@@ -69,7 +72,10 @@ const STORED = {
   updatedAt: "2026-01-01T00:00:00.000Z",
 };
 
-function signedInWith(permissions: readonly string[]): void {
+function signedInWith(
+  permissions: readonly string[],
+  scope: TenantScope = { kind: "MUNICIPALITY" },
+): void {
   session.resolve.mockResolvedValue({
     kind: "RESOLVED",
     context: {
@@ -79,7 +85,7 @@ function signedInWith(permissions: readonly string[]): void {
       actorId: null,
       actorRole: "org:municipal_admin",
       permissions,
-      scope: { kind: "MUNICIPALITY" },
+      scope,
       correlationId: "3f2504e0-4f89-41d3-9a0c-0305e82c3339",
       ipAddress: null,
       userAgent: null,
@@ -153,6 +159,25 @@ describe("an actor who may not publish branding", () => {
     await markup();
 
     expect(api.read).not.toHaveBeenCalled();
+  });
+
+  it("is refused when their scope reaches no municipality-wide row", async () => {
+    // Both halves of authorization, as `src/app/api/branding/authorize.ts`
+    // pairs them (§22.1, CODING_STANDARDS 1.3): a barangay-scoped actor
+    // holding the permission still reaches no row branding lives on, and an
+    // editor whose every save the route refuses is a worse answer than none.
+    signedInWith(["org:branding:read", "org:branding:update"], {
+      kind: "BARANGAY",
+      barangayId: "0192f0e1-4c2a-7f3b-8a11-000000000011",
+    });
+
+    expect(await markup()).not.toContain("<form");
+  });
+
+  it("is refused when they hold no scope at all (CODING_STANDARDS 1.4)", async () => {
+    signedInWith(["org:branding:read", "org:branding:update"], null);
+
+    expect(await markup()).not.toContain("<form");
   });
 
   it("is told exactly what a request naming no tenant is told (§15)", async () => {

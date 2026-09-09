@@ -28,7 +28,7 @@ import {
  */
 
 /** The free-text fields, in the order §19 lists them and the editor shows them. */
-export const BRANDING_TEXT_FIELDS = ["appName", "headerText", "footerText"] as const;
+const BRANDING_TEXT_FIELDS = ["appName", "headerText", "footerText"] as const;
 
 /**
  * Every input the editor has, colours last — the order §19 lists them in, and
@@ -55,14 +55,14 @@ export type BrandingFormValues = Readonly<Record<BrandingFormField, string>>;
 
 export type BrandingFormErrors = Partial<Record<BrandingFormField, string>>;
 
-export const EMPTY_BRANDING_VALUES: BrandingFormValues = {
-  appName: "",
-  headerText: "",
-  footerText: "",
-  primaryColor: "",
-  secondaryColor: "",
-  accentColor: "",
-};
+/**
+ * Derived from the field list rather than written out, so the two cannot
+ * disagree about which inputs exist — a hand-written sixth entry missing here
+ * would be an input the editor never resets and never clears.
+ */
+export const EMPTY_BRANDING_VALUES: BrandingFormValues = Object.fromEntries(
+  BRANDING_FORM_FIELDS.map((field) => [field, ""]),
+) as BrandingFormValues;
 
 /**
  * The stored row as the inputs show it, or empty inputs for a municipality

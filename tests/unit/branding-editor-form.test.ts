@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  BRANDING_FORM_FIELDS,
   brandingFormValues,
   brandingSubmission,
   EMPTY_BRANDING_VALUES,
@@ -60,10 +59,6 @@ describe("the values the inputs start with", () => {
       accentColor: "",
       appName: SEEDED.appName,
     });
-  });
-
-  it("covers every field the editor shows and nothing else", () => {
-    expect(Object.keys(EMPTY_BRANDING_VALUES).sort()).toEqual([...BRANDING_FORM_FIELDS].sort());
   });
 });
 

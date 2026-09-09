@@ -23,6 +23,15 @@ import {
  * up here rather than being silently uneditable — which is the failure mode a
  * hand-written list of six inputs has.
  *
+ * A colour is a text input and not `<input type="color">`. The native picker
+ * has no empty state: it accepts only `#rrggbb`, reports one whether or not it
+ * has been touched, and a browser sanitizes anything else to black — so an
+ * emptied colour, which the contract accepts and reads as "use the platform's"
+ * (§64.1), could not be spelled through it, and the swatch would show black
+ * for "no colour chosen". The preview beside the form is what an administrator
+ * judges a colour by (story 6), which is the job a swatch would have done
+ * badly.
+ *
  * Built with shadcn's `field`, not `form`: the registry's `form` entry is an
  * empty deprecation stub and Phase 1 committed `field` in its place
  * (CODING_STANDARDS 6.1).
@@ -32,8 +41,6 @@ type FieldCopy = {
   readonly label: string;
   readonly placeholder: string;
   readonly description?: string;
-  /** A colour, which gets a swatch beside its text input. */
-  readonly colour?: true;
 };
 
 /**
@@ -46,7 +53,8 @@ const COPY: Readonly<Record<BrandingFormField, FieldCopy>> = {
   appName: {
     label: "Application name",
     placeholder: "San Roque Municipal Information System",
-    description: "What staff see instead of the platform's name. Your municipality's name is used if you leave this empty.",
+    description:
+      "What staff see instead of the platform's name. Your municipality's name is used if you leave this empty.",
   },
   headerText: {
     label: "Header text",
@@ -61,18 +69,15 @@ const COPY: Readonly<Record<BrandingFormField, FieldCopy>> = {
   primaryColor: {
     label: "Primary colour",
     placeholder: "#RRGGBB",
-    description: "Buttons, links and the focus ring.",
-    colour: true,
+    description: "Buttons, links and the focus ring. Six hex digits, or empty for the platform's.",
   },
   secondaryColor: {
     label: "Secondary colour",
     placeholder: "#RRGGBB",
-    colour: true,
   },
   accentColor: {
     label: "Accent colour",
     placeholder: "#RRGGBB",
-    colour: true,
   },
 };
 
@@ -97,36 +102,15 @@ export function BrandingFieldInputs({
         return (
           <Field key={field} data-invalid={invalid}>
             <FieldLabel htmlFor={id}>{copy.label}</FieldLabel>
-            <div className="flex items-center gap-2">
-              <Input
-                id={id}
-                name={field}
-                value={values[field]}
-                placeholder={copy.placeholder}
-                aria-invalid={invalid}
-                disabled={disabled}
-                onChange={(event) => onChange(field, event.target.value)}
-              />
-              {copy.colour === undefined ? null : (
-                /*
-                 * The swatch is a second control on the same value, not the
-                 * only one: `type="color"` has no empty state — a browser
-                 * shows it as black and reports one whether or not the
-                 * administrator has touched it — so clearing a colour, which
-                 * the contract accepts and reads as "use the platform's",
-                 * would be impossible through it alone. The text input is
-                 * therefore the field, and this is a picker for it.
-                 */
-                <input
-                  type="color"
-                  value={values[field]}
-                  disabled={disabled}
-                  aria-label={`Pick the ${copy.label.toLowerCase()}`}
-                  className="size-9 shrink-0 cursor-pointer rounded-md border border-input bg-background"
-                  onChange={(event) => onChange(field, event.target.value)}
-                />
-              )}
-            </div>
+            <Input
+              id={id}
+              name={field}
+              value={values[field]}
+              placeholder={copy.placeholder}
+              aria-invalid={invalid}
+              disabled={disabled}
+              onChange={(event) => onChange(field, event.target.value)}
+            />
             {copy.description === undefined ? null : (
               <FieldDescription>{copy.description}</FieldDescription>
             )}

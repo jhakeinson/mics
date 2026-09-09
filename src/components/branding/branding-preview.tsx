@@ -38,6 +38,7 @@ export function BrandingPreview({
   branding: BrandChromeSource & BrandPalette;
 }) {
   const chrome = tenantChrome(municipalityName, branding);
+  const palette = tenantThemeStyle(branding);
 
   return (
     <div
@@ -46,7 +47,7 @@ export function BrandingPreview({
       // unpainted wrapper would show the preview's chrome over the platform
       // theme's page colour.
       className="overflow-hidden rounded-lg border border-border bg-background text-foreground"
-      style={tenantThemeStyle(branding)}
+      style={palette}
     >
       <BrandHeader chrome={chrome} />
       <div className="flex flex-col gap-4 px-6 py-6">
@@ -71,6 +72,20 @@ export function BrandingPreview({
           A recessed surface, for the panels a dashboard is made of.
         </div>
       </div>
+      {palette === undefined ? (
+        /*
+         * Why the sample above is not in the municipality's colours. The
+         * emitter declares the token contract in full or not at all (§64.1),
+         * so a palette missing a colour — or holding one that cannot carry
+         * readable text — renders as the platform theme; without saying so the
+         * preview would look like the editor was ignoring what was typed
+         * (stories 6, 7).
+         */
+        <p className="border-t border-border px-6 py-3 text-sm text-muted-foreground">
+          Showing the platform&rsquo;s own colours. Yours appear here once all three are set
+          to a shade that can carry readable text.
+        </p>
+      ) : null}
       <BrandFooter chrome={chrome} />
     </div>
   );

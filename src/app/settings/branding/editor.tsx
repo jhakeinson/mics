@@ -133,7 +133,17 @@ export function BrandingEditor({
         <p className="text-sm text-muted-foreground">
           A preview of what you have typed. Nothing here is saved until you save.
         </p>
-        <BrandingPreview municipalityName={municipalityName} branding={values} />
+        <BrandingPreview
+          municipalityName={municipalityName}
+          branding={{
+            ...values,
+            // The seal is not one of these inputs — an asset is uploaded and
+            // its URL is what the upload returns (#41) — but it is part of the
+            // chrome that will be published, so the preview shows the one the
+            // tenant already has rather than a header with no seal in it.
+            logoUrl: initial?.logoUrl,
+          }}
+        />
       </section>
     </div>
   );

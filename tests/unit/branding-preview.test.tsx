@@ -33,14 +33,16 @@ const TYPED = {
   accentColor: "#b45309",
 };
 
-function markup(values: typeof TYPED): string {
+type Previewed = typeof TYPED & { logoUrl?: string | null };
+
+function markup(values: Previewed): string {
   return renderToStaticMarkup(
     <BrandingPreview municipalityName={SAN_ROQUE} branding={values} />,
   );
 }
 
 /** The declarations the layout would publish for the same three colours. */
-function published(values: typeof TYPED): Record<string, string> {
+function published(values: Previewed): Record<string, string> {
   const emitted = brandingTokenDeclarations(values);
 
   if (!emitted.ok) {
@@ -98,10 +100,26 @@ describe("the preview", () => {
   it("keeps its palette inside itself, so nothing is changed until save", () => {
     const rendered = markup(TYPED);
 
-    // A `<style>` element or an `:root` rule would reach the whole document;
-    // the declarations belong on the preview's own wrapper.
+    // On the preview's own outermost element and nowhere else: a `<style>`
+    // element or an `:root` rule would repaint the page the editor is on, which
+    // is the opposite of a preview.
+    expect(rendered).toMatch(/^<div [^>]*style="[^"]*--primary:/);
     expect(rendered).not.toContain("<style");
     expect(rendered).not.toContain(":root");
-    expect(rendered.indexOf("--primary:")).toBeLessThan(rendered.indexOf("San Roque"));
+  });
+
+  it("shows the seal the tenant already has, which is not one of the inputs", () => {
+    // The chrome that will be published includes the stored logo (#41 owns the
+    // upload), so a preview without it would differ from the published header.
+    expect(markup({ ...TYPED, logoUrl: "/brand/san-roque-logo.svg" })).toContain(
+      'src="/brand/san-roque-logo.svg"',
+    );
+  });
+
+  it("says why it is showing the platform's colours instead of the municipality's", () => {
+    // Silently painting the platform theme would read as the editor ignoring
+    // what was typed (stories 6, 7).
+    expect(markup({ ...TYPED, accentColor: "" })).toContain("Showing the platform");
+    expect(markup(TYPED)).not.toContain("Showing the platform");
   });
 });

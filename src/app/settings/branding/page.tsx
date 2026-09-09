@@ -4,6 +4,7 @@ import type { BrandingReadPayload } from "@/app/api/branding/payload";
 import { ApiErrorAlert } from "@/components/failure/api-error-alert";
 import { FailureState } from "@/components/failure/failure-state";
 import { serverApiFetch } from "@/lib/api/server-fetch";
+import { hasPermission } from "@/lib/authorization/permissions";
 import { resolveRequestContext } from "@/modules/auth";
 import { currentTenant } from "@/modules/tenants/current-tenant";
 
@@ -35,7 +36,14 @@ export const metadata: Metadata = {
  * `PATCH` handler still refuses them independently (CODING_STANDARDS 1.6) —
  * hiding the form is not what stops them.
  *
- * All three refusals collapse into one `null` on purpose. A resolution that
+ * Both halves of authorization, in the same pairing `src/app/api/branding/
+ * authorize.ts` applies: the permission answers *may they do this at all*, and
+ * the scope answers *to which rows* (§22.1, CODING_STANDARDS 1.3). A
+ * barangay-scoped actor reaches no municipality-wide row and so reaches no
+ * editor — otherwise they would be handed a form whose every save the route
+ * refuses. An absent scope denies rather than widens (1.4).
+ *
+ * All the refusals collapse into one `null` on purpose. A resolution that
  * refused, and a hostname that names no municipality, are a signed-in visitor
  * on the platform's own hostname or on a hostname belonging to nobody, and
  * neither may learn anything about a municipality from which page they were
@@ -53,7 +61,13 @@ async function brandingEditorAccess(): Promise<{ municipalityName: string } | nu
     return null;
   }
 
-  return resolution.context.permissions.includes("org:branding:update")
+  const { context } = resolution;
+
+  if (!hasPermission(context, "org:branding:update")) {
+    return null;
+  }
+
+  return context.scope?.kind === "MUNICIPALITY"
     ? { municipalityName: tenant.tenant.name }
     : null;
 }
