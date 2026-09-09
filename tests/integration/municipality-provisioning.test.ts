@@ -119,7 +119,7 @@ vi.mock("@clerk/nextjs/server", () => ({
 }));
 
 const { db, closeClient, transactionalDb } = await import("@/db/client");
-const { seed } = await import("@/db/seed");
+const { DEMO_MUNICIPALITIES, seed } = await import("@/db/seed");
 const { PLATFORM_ROLE_METADATA_KEY, SUPER_ADMIN_ROLE } = await import("@/modules/auth");
 const { municipalityOrganizationSlug, MUNICIPALITY_ID_METADATA_KEY } = await import(
   "@/modules/municipalities"
@@ -634,8 +634,8 @@ describe("the register the retry is performed from", () => {
       .orderBy(desc(municipalities.createdAt), desc(municipalities.id))
       .limit(1);
 
-    // The two seeded demo tenants plus the one just created.
-    expect(data.municipalities).toHaveLength(3);
+    // Every seeded demo tenant plus the one just created.
+    expect(data.municipalities).toHaveLength(DEMO_MUNICIPALITIES.length + 1);
     expect(data.municipalities[0]!.psgcCode).toBe(newest!.psgcCode);
   });
 });

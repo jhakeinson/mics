@@ -6,6 +6,7 @@ import {
   type NewMunicipalityDomain,
   auditLogs,
   municipalities,
+  municipalityBranding,
   municipalityDomains,
 } from "@/db/schema";
 import type { HostnameConfig } from "@/lib/tenant/hostname";
@@ -90,6 +91,10 @@ describe("a hostname that names a tenant", () => {
         // active organization against it (§20, CODING_STANDARDS 1.7).
         clerkOrgId: null,
         hostname: "sanroque.mics.example.com",
+        // Carried since #37: the palette reaches the root layout with the
+        // tenant rather than through a second lookup (§64.1). Null here
+        // because this municipality has no branding row.
+        branding: null,
       },
     });
   });
@@ -139,6 +144,7 @@ describe("a hostname that names a tenant", () => {
         name: "Municipality of San Roque",
         clerkOrgId: null,
         hostname: "mis.sanroque.gov.ph",
+        branding: null,
       },
     });
   });
@@ -149,6 +155,101 @@ describe("a hostname that names a tenant", () => {
     await expect(
       resolveTenant(db, "SanRoque.Mics.Example.Com:8443", config),
     ).resolves.toMatchObject({ kind: "TENANT" });
+  });
+});
+
+describe("the branding that travels with the tenant (#37, §64.1)", () => {
+  const PALETTE = {
+    primaryColor: "#1d4ed8",
+    secondaryColor: "#0f172a",
+    accentColor: "#0e7490",
+  } as const;
+
+  it("carries the tenant's palette", async () => {
+    const id = await insertTenant({}, subdomain("sanroque.mics.example.com"));
+    await db.insert(municipalityBranding).values({ ...PALETTE, municipalityId: id });
+
+    const resolution = await resolveTenant(db, "sanroque.mics.example.com", config);
+
+    expect(resolution.kind === "TENANT" && resolution.tenant.branding).toEqual(PALETTE);
+  });
+
+  // Story 12: the absent row is the state a municipality starts in, and the
+  // difference between "no branding" and "branding with no colours" is not one
+  // the layout acts on — both are the platform theme. It is reported honestly
+  // all the same, so the branding editor can tell an administrator whether
+  // there is anything to edit.
+  it("reports no branding at all when the row is absent", async () => {
+    await insertTenant({}, subdomain("sanroque.mics.example.com"));
+
+    const resolution = await resolveTenant(db, "sanroque.mics.example.com", config);
+
+    expect(resolution.kind === "TENANT" && resolution.tenant.branding).toBeNull();
+  });
+
+  it("reports an empty palette when the row exists but holds no colours", async () => {
+    const id = await insertTenant({}, subdomain("sanroque.mics.example.com"));
+    await db
+      .insert(municipalityBranding)
+      .values({ municipalityId: id, appName: "San Roque MIS" });
+
+    const resolution = await resolveTenant(db, "sanroque.mics.example.com", config);
+
+    expect(resolution.kind === "TENANT" && resolution.tenant.branding).toEqual({
+      primaryColor: null,
+      secondaryColor: null,
+      accentColor: null,
+    });
+  });
+
+  // The acceptance criterion, asserted rather than reviewed: branding arrives
+  // in the lookup that resolves the tenant, so a branded page costs no extra
+  // round trip and needs no client-side fetch (§64.1).
+  it("costs no query beyond the one that resolves the tenant", async () => {
+    const id = await insertTenant({}, subdomain("sanroque.mics.example.com"));
+    await db.insert(municipalityBranding).values({ ...PALETTE, municipalityId: id });
+
+    let queries = 0;
+    const counted = new Proxy(db, {
+      get(target, property, receiver) {
+        if (property === "select" || property === "query" || property === "execute") {
+          queries += 1;
+        }
+
+        return Reflect.get(target, property, receiver);
+      },
+    }) as typeof db;
+
+    const resolution = await resolveTenant(counted, "sanroque.mics.example.com", config);
+
+    expect(resolution.kind).toBe("TENANT");
+    expect(queries).toBe(1);
+  });
+
+  it("does not hand one municipality's palette to another's hostname", async () => {
+    const sanRoque = await insertTenant({}, subdomain("sanroque.localhost"));
+    const exampleCity = await insertTenant(
+      { name: "City of Example", psgcCode: "0410510000" },
+      subdomain("examplecity.localhost"),
+    );
+
+    await db
+      .insert(municipalityBranding)
+      .values({ ...PALETTE, municipalityId: sanRoque });
+    await db.insert(municipalityBranding).values({
+      primaryColor: "#166533",
+      secondaryColor: "#052e16",
+      accentColor: "#b4530a",
+      municipalityId: exampleCity,
+    });
+
+    const first = await resolveTenant(db, "sanroque.localhost:3000", localConfig);
+    const second = await resolveTenant(db, "examplecity.localhost:3000", localConfig);
+
+    expect(first.kind === "TENANT" && first.tenant.branding?.primaryColor).toBe("#1d4ed8");
+    expect(second.kind === "TENANT" && second.tenant.branding?.primaryColor).toBe(
+      "#166533",
+    );
   });
 });
 

@@ -7,7 +7,12 @@ import {
   municipalityDomains,
   systemSettings,
 } from "@/db/schema";
-import { DEMO_MUNICIPALITIES, PLATFORM_SETTINGS, seed } from "@/db/seed";
+import {
+  BRANDED_DEMO_MUNICIPALITIES,
+  DEMO_MUNICIPALITIES,
+  PLATFORM_SETTINGS,
+  seed,
+} from "@/db/seed";
 import { uuidV7Timestamp } from "@/lib/utils/uuid";
 
 import { closeClient, testDb } from "../helpers/db";
@@ -58,7 +63,10 @@ it("leaves the same state when run twice", async () => {
     systemSettings: { inserted: 0, unchanged: PLATFORM_SETTINGS.length },
     municipalities: { inserted: 0, unchanged: DEMO_MUNICIPALITIES.length },
     municipalityDomains: { inserted: 0, unchanged: DEMO_MUNICIPALITIES.length },
-    municipalityBranding: { inserted: 0, unchanged: DEMO_MUNICIPALITIES.length },
+    municipalityBranding: {
+      inserted: 0,
+      unchanged: BRANDED_DEMO_MUNICIPALITIES.length,
+    },
   });
   expect(await snapshot()).toEqual(first);
   expect(await tenantSnapshot()).toEqual(firstTenants);
@@ -129,15 +137,38 @@ it("gives each demo municipality its own platform subdomain", async () => {
   expect(tenants.every((tenant) => tenant.status === "ACTIVE")).toBe(true);
 });
 
-it("gives each demo municipality a branding row for Phase 3", async () => {
+it("gives each branded demo municipality a branding row for Phase 3", async () => {
   await seed(db);
 
   const branding = await db.query.municipalityBranding.findMany({
     orderBy: asc(municipalityBranding.municipalityId),
   });
 
-  expect(branding).toHaveLength(DEMO_MUNICIPALITIES.length);
+  expect(branding).toHaveLength(BRANDED_DEMO_MUNICIPALITIES.length);
   expect(branding.every((row) => row.appName !== null)).toBe(true);
+});
+
+// Story 12: the demo data has to include the state a municipality starts in,
+// because "renders the platform theme rather than unstyled markup" is only
+// demonstrable against a tenant that has no palette (§64.1). Asserted here so
+// the fixture the browser suite depends on cannot quietly acquire one.
+it("leaves the unbranded demo municipality without a branding row", async () => {
+  await seed(db);
+
+  const unbranded = DEMO_MUNICIPALITIES.filter((demo) => demo.branding === undefined);
+
+  expect(unbranded).toHaveLength(1);
+
+  const [tenant] = await db
+    .select({ id: municipalities.id })
+    .from(municipalities)
+    .where(eq(municipalities.psgcCode, unbranded[0]!.municipality.psgcCode));
+
+  const branding = await db.query.municipalityBranding.findMany({
+    where: eq(municipalityBranding.municipalityId, tenant!.id),
+  });
+
+  expect(branding).toHaveLength(0);
 });
 
 it("does not overwrite an administrator's rename of a demo municipality", async () => {
@@ -174,10 +205,9 @@ it("adds no second hostname after an administrator renames one", async () => {
     orderBy: asc(municipalityDomains.hostname),
   });
 
-  expect(domains.map((domain) => domain.hostname)).toEqual([
-    DEMO_MUNICIPALITIES[1]!.domain.hostname,
-    "sanroque.gov.ph",
-  ]);
+  expect(domains.map((domain) => domain.hostname)).toEqual(
+    [...DEMO_MUNICIPALITIES.slice(1).map((demo) => demo.domain.hostname), "sanroque.gov.ph"].sort(),
+  );
 });
 
 afterAll(async () => {

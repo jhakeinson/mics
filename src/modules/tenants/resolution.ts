@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 
 import type { SchemaDatabase } from "@/db/client";
-import { municipalities, municipalityDomains } from "@/db/schema";
+import { municipalities, municipalityBranding, municipalityDomains } from "@/db/schema";
 import { type HostnameConfig, resolveHostname } from "@/lib/tenant/hostname";
 
 /**
@@ -14,6 +14,28 @@ import { type HostnameConfig, resolveHostname } from "@/lib/tenant/hostname";
  * request-scoped accessor that wires it to the current request lives in
  * `./current-tenant`.
  */
+
+/**
+ * The tenant's stored palette, as nullable as the columns it comes from
+ * (§17, §19).
+ *
+ * The palette alone so far: it is what the root layout needs to emit tokens
+ * during server rendering (§64.1), and it is deliberately the *stored* hex
+ * rather than anything derived — conversion and validation happen in
+ * `@/modules/branding` at emission, in one place (story 14). The rest of the
+ * branding row — the application name, the logo, the favicon — joins this type
+ * in the tickets that render them.
+ *
+ * Structurally `BrandPalette` from `@/modules/branding/token-declarations`,
+ * and not an import of it: the resolver describes a row, the branding module
+ * describes what it accepts, and the two agreeing is what makes the palette
+ * usable rather than a coupling either one needs.
+ */
+export type TenantBranding = {
+  primaryColor: string | null;
+  secondaryColor: string | null;
+  accentColor: string | null;
+};
 
 /** The tenant a request is served as. */
 export type Tenant = {
@@ -30,6 +52,18 @@ export type Tenant = {
   clerkOrgId: string | null;
   /** The normalized hostname it resolved from, and the key it was found by. */
   hostname: string;
+  /**
+   * The palette to render as, read in the same lookup so a branded page costs
+   * no second round trip and needs no client-side fetch (§64.1).
+   *
+   * `null` means no branding row at all, which is where a municipality starts
+   * (story 12) and is not a failure: the platform theme covers it. A row whose
+   * colours are all null is reported as itself rather than flattened to
+   * `null`, because "not configured yet" and "nothing to configure" are
+   * different answers to the branding editor even though the layout treats
+   * them the same.
+   */
+  branding: TenantBranding | null;
 };
 
 /** Why a request has no tenant, when it has none. */
@@ -75,9 +109,21 @@ async function findTenantByHostname(
       name: municipalities.name,
       clerkOrgId: municipalities.clerkOrgId,
       hostname: municipalityDomains.hostname,
+      // Selected so an existing row with no colours is distinguishable from no
+      // row at all: a left join reports both as three nulls.
+      brandingId: municipalityBranding.id,
+      primaryColor: municipalityBranding.primaryColor,
+      secondaryColor: municipalityBranding.secondaryColor,
+      accentColor: municipalityBranding.accentColor,
     })
     .from(municipalityDomains)
     .innerJoin(municipalities, eq(municipalities.id, municipalityDomains.municipalityId))
+    // Left, not inner: a municipality with no branding row still resolves and
+    // still serves — it renders the platform theme (§64.1, story 12).
+    .leftJoin(
+      municipalityBranding,
+      eq(municipalityBranding.municipalityId, municipalities.id),
+    )
     .where(
       and(
         eq(municipalityDomains.hostname, hostname),
@@ -88,7 +134,16 @@ async function findTenantByHostname(
     )
     .limit(1);
 
-  return row;
+  if (!row) {
+    return undefined;
+  }
+
+  const { brandingId, primaryColor, secondaryColor, accentColor, ...tenant } = row;
+
+  return {
+    ...tenant,
+    branding: brandingId ? { primaryColor, secondaryColor, accentColor } : null,
+  };
 }
 
 /**
