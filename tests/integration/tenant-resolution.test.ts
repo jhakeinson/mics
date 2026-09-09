@@ -87,7 +87,6 @@ describe("a hostname that names a tenant", () => {
         municipalityId: id,
         name: "Municipality of San Roque",
         hostname: "sanroque.mics.example.com",
-        domainType: "PLATFORM_SUBDOMAIN",
       },
     });
   });
@@ -136,7 +135,6 @@ describe("a hostname that names a tenant", () => {
         municipalityId: id,
         name: "Municipality of San Roque",
         hostname: "mis.sanroque.gov.ph",
-        domainType: "CUSTOM_DOMAIN",
       },
     });
   });

@@ -67,6 +67,7 @@ describe("resolveHostname", () => {
     expect(resolveHostname("sanroque.mics.example.com", config)).toEqual({
       kind: "PLATFORM_SUBDOMAIN",
       slug: "sanroque",
+      hostname: "sanroque.mics.example.com",
     });
   });
 
@@ -76,7 +77,13 @@ describe("resolveHostname", () => {
         platformHostnames: ["localhost:3000"],
         rootDomain: "localhost",
       }),
-    ).toEqual({ kind: "PLATFORM_SUBDOMAIN", slug: "examplecity" });
+    ).toEqual({
+      // The normalized hostname travels with the slug, because it is the key
+      // `municipality_domains` is looked up by.
+      kind: "PLATFORM_SUBDOMAIN",
+      slug: "examplecity",
+      hostname: "examplecity.localhost",
+    });
   });
 
   it("treats an unrelated hostname as a custom domain", () => {
@@ -123,6 +130,7 @@ describe("resolveHostname", () => {
     expect(resolveHostname("apitong.mics.example.com", config)).toEqual({
       kind: "PLATFORM_SUBDOMAIN",
       slug: "apitong",
+      hostname: "apitong.mics.example.com",
     });
   });
 

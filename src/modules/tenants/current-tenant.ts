@@ -30,16 +30,14 @@ function hostnameConfig(): HostnameConfig {
 }
 
 /**
- * One resolution, logged if it fails. `currentTenant` is the wrapped export
- * every caller uses; this is exported for the integration suite, which drives
- * it without a React request scope.
+ * One resolution, logged if it fails.
  *
  * A miss is logged rather than surfaced: the visitor gets a page that names no
  * municipality (CODING_STANDARDS 7.2), so the hostname that failed and the
  * correlation id to read the rest of the request under only exist in the log
  * (PRD §86, CODING_STANDARDS 7.1, 7.3).
  */
-export async function resolveCurrentTenant(): Promise<TenantResolution> {
+async function resolveCurrentTenant(): Promise<TenantResolution> {
   const resolution = await resolveTenant(
     db,
     inboundHostname(await headers()),

@@ -13,15 +13,13 @@ import { expect, test } from "./fixtures/tenant";
  * cannot drift from the rows it browses. The port is the run's own — the seed
  * stores hostnames portless, as `normalizeHostname` returns them.
  */
-const [SAN_ROQUE, EXAMPLE_CITY] = DEMO_MUNICIPALITIES;
-
-const SEEDED = [SAN_ROQUE, EXAMPLE_CITY].map((demo) => ({
+const SEEDED = DEMO_MUNICIPALITIES.map((demo) => ({
   hostname: withPlatformPort(demo.domain.hostname, process.env),
   name: demo.municipality.name,
 }));
 
 /** Every seeded municipality's name, so a page can be held to naming none. */
-const ALL_NAMES = DEMO_MUNICIPALITIES.map((demo) => demo.municipality.name);
+const ALL_NAMES = SEEDED.map((tenant) => tenant.name);
 
 /** A `.localhost` subdomain no domain row claims. */
 const UNKNOWN_HOSTNAME = withPlatformPort("nowhere.localhost", process.env);

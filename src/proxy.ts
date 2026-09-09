@@ -7,7 +7,11 @@ import {
   TENANT_HEADER_NAMES,
   inboundHostname,
 } from "@/lib/tenant/headers";
-import { parsePlatformHostnames, resolveHostname } from "@/lib/tenant/hostname";
+import {
+  DEFAULT_ROOT_DOMAIN,
+  parsePlatformHostnames,
+  resolveHostname,
+} from "@/lib/tenant/hostname";
 
 /**
  * Routes reachable without a session. Everything else requires one.
@@ -48,7 +52,7 @@ export const isPublicRoute = createRouteMatcher([...PUBLIC_ROUTE_PATTERNS]);
  */
 const hostnameConfig = {
   platformHostnames: parsePlatformHostnames(process.env.PLATFORM_HOSTNAMES),
-  rootDomain: process.env.NEXT_PUBLIC_ROOT_DOMAIN ?? "localhost",
+  rootDomain: process.env.NEXT_PUBLIC_ROOT_DOMAIN ?? DEFAULT_ROOT_DOMAIN,
 };
 
 /**

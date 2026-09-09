@@ -7,10 +7,16 @@
  * server-side database lookup against `municipality_domains`.
  */
 
-/** Matches PRD §12 `domain_type`, plus the tenant-less platform domain. */
+/**
+ * Matches PRD §12 `domain_type`, plus the tenant-less platform domain.
+ *
+ * The two tenant-bearing cases carry the normalized hostname they were read
+ * from, because that is the key `municipality_domains` is looked up by and
+ * normalizing it a second time to get it back invites the two forms to drift.
+ */
 export type HostnameResolution =
   | { kind: "PLATFORM" }
-  | { kind: "PLATFORM_SUBDOMAIN"; slug: string }
+  | { kind: "PLATFORM_SUBDOMAIN"; slug: string; hostname: string }
   | { kind: "CUSTOM_DOMAIN"; hostname: string };
 
 export type HostnameConfig = {
@@ -47,6 +53,15 @@ const RESERVED_SLUG_SET: ReadonlySet<string> = new Set(RESERVED_SLUGS);
 const HOSTNAME_PATTERN = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
 const SLUG_PATTERN = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
 const PORT_PATTERN = /^\d+$/;
+
+/**
+ * The root domain a deployment that names none falls back to, so a local
+ * `<slug>.localhost` still classifies as a platform subdomain (PRD §10).
+ * Shared by `serverEnv()` and `src/proxy.ts`, which read the variable through
+ * different paths (CODING_STANDARDS 3.1) and must not disagree about its
+ * default.
+ */
+export const DEFAULT_ROOT_DOMAIN = "localhost";
 
 /**
  * Lowercases, strips the port and any trailing root dot, and rejects anything
@@ -126,7 +141,7 @@ export function resolveHostname(
       return { kind: "PLATFORM" };
     }
 
-    return { kind: "PLATFORM_SUBDOMAIN", slug };
+    return { kind: "PLATFORM_SUBDOMAIN", slug, hostname };
   }
 
   return { kind: "CUSTOM_DOMAIN", hostname };

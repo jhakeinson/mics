@@ -1,12 +1,8 @@
 import { and, eq, ne } from "drizzle-orm";
 
 import type { SchemaDatabase } from "@/db/client";
-import { type DomainType, municipalities, municipalityDomains } from "@/db/schema";
-import {
-  type HostnameConfig,
-  normalizeHostname,
-  resolveHostname,
-} from "@/lib/tenant/hostname";
+import { municipalities, municipalityDomains } from "@/db/schema";
+import { type HostnameConfig, resolveHostname } from "@/lib/tenant/hostname";
 
 /**
  * Turning a hostname into a tenant (PRD §13).
@@ -23,9 +19,8 @@ import {
 export type Tenant = {
   municipalityId: string;
   name: string;
-  /** The normalized hostname it resolved from, for logs and canonical URLs. */
+  /** The normalized hostname it resolved from, and the key it was found by. */
   hostname: string;
-  domainType: DomainType;
 };
 
 /** Why a request has no tenant, when it has none. */
@@ -67,7 +62,6 @@ async function findTenantByHostname(
       municipalityId: municipalities.id,
       name: municipalities.name,
       hostname: municipalityDomains.hostname,
-      domainType: municipalityDomains.domainType,
     })
     .from(municipalityDomains)
     .innerJoin(municipalities, eq(municipalities.id, municipalityDomains.municipalityId))
@@ -101,27 +95,20 @@ export async function resolveTenant(
   host: string | null | undefined,
   config: HostnameConfig,
 ): Promise<TenantResolution> {
-  const hostname = normalizeHostname(host);
-
-  if (!hostname) {
-    return { kind: "NO_TENANT", reason: "MALFORMED_HOSTNAME", hostname: null };
-  }
-
-  // Classified first, so a reserved subdomain never reaches the database even
-  // if a municipality has somehow claimed the row (`RESERVED_SLUGS`).
-  const classified = resolveHostname(hostname, config);
+  // Classified first, so a malformed host and a reserved subdomain never
+  // reach the database at all (`RESERVED_SLUGS`), and the hostname the lookup
+  // is keyed by is the one the classifier normalized.
+  const classified = resolveHostname(host, config);
 
   if (!classified) {
-    // Unreachable in practice — `hostname` is already normalized, so the
-    // classifier cannot reject it. Failing closed rather than falling through
-    // to the platform page keeps a future disagreement between the two a miss.
-    return { kind: "NO_TENANT", reason: "MALFORMED_HOSTNAME", hostname };
+    return { kind: "NO_TENANT", reason: "MALFORMED_HOSTNAME", hostname: null };
   }
 
   if (classified.kind === "PLATFORM") {
     return { kind: "PLATFORM" };
   }
 
+  const { hostname } = classified;
   const tenant = await findTenantByHostname(db, hostname);
 
   return tenant
