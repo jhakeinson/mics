@@ -1,4 +1,4 @@
-import { and, eq, type SQL } from "drizzle-orm";
+import { and, eq, isNull, or, type SQL } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
 
 import type { ScopedRequestContext, TenantRequestContext } from "@/lib/auth/tenant-request-context";
@@ -41,6 +41,39 @@ export function tenantOwned(
 
   // `and()` returns undefined only when every argument is; the first one here
   // never is. The assertion narrows the type, it does not assume anything.
+  return predicate!;
+}
+
+/**
+ * The tenant predicate widened to include the platform-wide rows a tenant
+ * inherits — the one shape of query that legitimately returns a row carrying
+ * no `municipality_id` (PRD §29).
+ *
+ * `feature_flags` stores the global default for a key as a row belonging to no
+ * municipality, and a tenant's applicable configuration is that row together
+ * with the tenant's own override. A query that filtered by the tenant alone
+ * would miss the default it inherits, and one written with a bare `or` at a
+ * call site would be a tenant predicate outside this file, which is what
+ * CODING_STANDARDS 1.2 and §61 are about. So it lives here, next to the
+ * predicate it widens, and the widening is visible in the name.
+ *
+ * This is not a way to read another tenant's rows: the only rows it adds are
+ * those with no tenant at all. It is only correct on a table where a null
+ * `municipality_id` is a deliberate platform-wide row; on a table where it
+ * would mean "unassigned", it would leak.
+ */
+export function tenantOwnedOrGlobal(
+  context: TenantRequestContext,
+  table: TenantOwnedTable,
+  ...conditions: (SQL | undefined)[]
+): SQL {
+  const predicate = and(
+    or(isNull(table.municipalityId), eq(table.municipalityId, context.municipalityId)),
+    ...conditions,
+  );
+
+  // As in `tenantOwned`: `and()` is only undefined when every argument is, and
+  // the first never is.
   return predicate!;
 }
 

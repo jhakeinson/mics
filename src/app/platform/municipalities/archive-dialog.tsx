@@ -4,6 +4,7 @@ import { useState, useTransition } from "react";
 import { toast } from "sonner";
 
 import type { MunicipalityPayload } from "@/app/api/municipalities/payload";
+import { reportApiFailure } from "@/components/failure/report-api-failure";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -15,8 +16,6 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog";
 import { apiFetch } from "@/lib/api/fetch";
-
-import { reportApiFailure } from "./outcome";
 
 /**
  * Withdrawing a municipality (PRD §57, `municipality.archive` in §21.4).

@@ -2,9 +2,9 @@ import type { SchemaDatabase } from "@/db/client";
 import type { PlatformContext } from "@/lib/api/platform-route";
 import { AppError } from "@/lib/errors/app-error";
 import { requestLogger } from "@/lib/logging/server";
-import { buildAuditDiff, writeAuditLog } from "@/modules/audit";
+import { buildAuditDiff, platformAuditContext, writeAuditLog } from "@/modules/audit";
 
-import { MUNICIPALITY_ENTITY_TYPE, platformAuditContext } from "./audit";
+import { MUNICIPALITY_ENTITY_TYPE } from "./audit";
 import type { CreateMunicipalityInput } from "./contract";
 import { ensureMunicipalityOrganization } from "./organizations";
 import {

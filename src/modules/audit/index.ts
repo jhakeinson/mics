@@ -4,6 +4,7 @@
  * reader below does not change that.
  */
 export type { AuditRequestContext } from "./context";
+export { platformAuditContext } from "./platform-context";
 export { buildAuditDiff, type AuditDiff, type AuditRecord } from "./diff";
 export { writeAuditLog, type AuditEvent } from "./writer";
 export {

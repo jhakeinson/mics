@@ -2,6 +2,7 @@ import { asc, eq, sql } from "drizzle-orm";
 import { afterAll, beforeEach, expect, it } from "vitest";
 
 import {
+  featureFlags,
   municipalities,
   municipalityBranding,
   municipalityDomains,
@@ -10,9 +11,12 @@ import {
 import {
   BRANDED_DEMO_MUNICIPALITIES,
   DEMO_MUNICIPALITIES,
+  PLATFORM_FEATURE_FLAGS,
   PLATFORM_SETTINGS,
   seed,
 } from "@/db/seed";
+import { FEATURE_FLAG_ENVIRONMENTS } from "@/lib/feature-flags/environment";
+import { FEATURE_FLAG_KEYS } from "@/lib/feature-flags/registry";
 import { uuidV7Timestamp } from "@/lib/utils/uuid";
 
 import { closeClient, testDb } from "../helpers/db";
@@ -31,9 +35,15 @@ function tenantSnapshot() {
   });
 }
 
+function flagSnapshot() {
+  return db.query.featureFlags.findMany({
+    orderBy: [asc(featureFlags.key), asc(featureFlags.environment)],
+  });
+}
+
 beforeEach(async () => {
   await db.execute(
-    sql`truncate table ${systemSettings}, ${municipalities} cascade`,
+    sql`truncate table ${systemSettings}, ${municipalities}, ${featureFlags} cascade`,
   );
 });
 
@@ -56,11 +66,13 @@ it("leaves the same state when run twice", async () => {
   await seed(db);
   const first = await snapshot();
   const firstTenants = await tenantSnapshot();
+  const firstFlags = await flagSnapshot();
 
   const result = await seed(db);
 
   expect(result).toEqual({
     systemSettings: { inserted: 0, unchanged: PLATFORM_SETTINGS.length },
+    featureFlags: { inserted: 0, unchanged: PLATFORM_FEATURE_FLAGS.length },
     municipalities: { inserted: 0, unchanged: DEMO_MUNICIPALITIES.length },
     municipalityDomains: { inserted: 0, unchanged: DEMO_MUNICIPALITIES.length },
     municipalityBranding: {
@@ -70,6 +82,7 @@ it("leaves the same state when run twice", async () => {
   });
   expect(await snapshot()).toEqual(first);
   expect(await tenantSnapshot()).toEqual(firstTenants);
+  expect(await flagSnapshot()).toEqual(firstFlags);
 });
 
 it("does not overwrite an administrator's edit", async () => {
@@ -233,6 +246,55 @@ it("adds no second hostname after an administrator renames one", async () => {
       "sanroque.gov.ph",
     ].sort(),
   );
+});
+
+// #48: the five §88 flags have to exist as rows before anything can evaluate
+// them, and they have to exist off — a seed that switched a capability on
+// would be the accident CODING_STANDARDS 5.2 is about.
+it("seeds a global default row for every §88 flag, in every environment", async () => {
+  const result = await seed(db);
+
+  expect(result.featureFlags).toEqual({
+    inserted: PLATFORM_FEATURE_FLAGS.length,
+    unchanged: 0,
+  });
+
+  const rows = await flagSnapshot();
+
+  expect(rows).toHaveLength(FEATURE_FLAG_KEYS.length * FEATURE_FLAG_ENVIRONMENTS.length);
+  expect([...new Set(rows.map((row) => row.key))].sort()).toEqual(
+    [...FEATURE_FLAG_KEYS].sort(),
+  );
+  expect([...new Set(rows.map((row) => row.environment))].sort()).toEqual(
+    [...FEATURE_FLAG_ENVIRONMENTS].sort(),
+  );
+});
+
+it("seeds every flag globally off, belonging to no municipality (§29)", async () => {
+  await seed(db);
+
+  const rows = await flagSnapshot();
+
+  expect(rows.every((row) => row.enabled === false)).toBe(true);
+  expect(rows.every((row) => row.municipalityId === null)).toBe(true);
+  expect(rows.every((row) => row.config === null)).toBe(true);
+});
+
+it("does not switch a flag an administrator enabled back off (§36)", async () => {
+  await seed(db);
+  await db
+    .update(featureFlags)
+    .set({ enabled: true })
+    .where(eq(featureFlags.key, "household_registry"));
+
+  await seed(db);
+
+  const rows = await db.query.featureFlags.findMany({
+    where: eq(featureFlags.key, "household_registry"),
+  });
+
+  expect(rows).toHaveLength(FEATURE_FLAG_ENVIRONMENTS.length);
+  expect(rows.every((row) => row.enabled)).toBe(true);
 });
 
 afterAll(async () => {

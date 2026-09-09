@@ -20,6 +20,27 @@ export const BARANGAY_SCOPED_ROLES = [
 ] as const;
 
 /**
+ * Every role §21.2 declares, as one closed list.
+ *
+ * It exists for §27's role targeting, which is the one place a role arrives as
+ * *input* rather than as something Clerk asserted: §36's administration lets a
+ * super administrator name the roles a flag is on for, and that name has to be
+ * checked against something at the boundary (CODING_STANDARDS 2.4). Rejecting
+ * a role nobody holds is the kinder answer — `resolveScope` already reads an
+ * unrecognised role as no access, so targeting one would be configuration that
+ * silently denies everybody and looks like a bug in the flag.
+ *
+ * Derived from the two scope lists rather than restated, so a role added to
+ * §21.2 becomes targetable without anyone remembering this line.
+ */
+export const ORGANIZATION_ROLES = [
+  ...MUNICIPALITY_WIDE_ROLES,
+  ...BARANGAY_SCOPED_ROLES,
+] as const;
+
+export type OrganizationRole = (typeof ORGANIZATION_ROLES)[number];
+
+/**
  * The rows an actor may reach inside the tenant the hostname resolved.
  *
  * `MUNICIPALITY` is tenant-wide, not platform-wide: the `municipality_id`

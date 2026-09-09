@@ -1,11 +1,16 @@
 import { and, eq } from "drizzle-orm";
 
+import { FEATURE_FLAG_ENVIRONMENTS } from "@/lib/feature-flags/environment";
+import { FEATURE_FLAGS, FEATURE_FLAG_KEYS } from "@/lib/feature-flags/registry";
+
 import type { SchemaDatabase } from "./client";
 import {
+  type NewFeatureFlag,
   type NewMunicipality,
   type NewMunicipalityBranding,
   type NewMunicipalityDomain,
   type NewSystemSetting,
+  featureFlags,
   municipalities,
   municipalityBranding,
   municipalityDomains,
@@ -34,6 +39,33 @@ export const PLATFORM_SETTINGS: readonly NewSystemSetting[] = [
     description: "Youngest age classified as a senior citizen (PRD §40).",
   },
 ];
+
+/**
+ * The platform-wide default row for every declared flag, in every environment
+ * (PRD §29, §88).
+ *
+ * A row with no `municipalityId` is the global one: it belongs to no
+ * municipality and is the default a tenant with no override inherits.
+ * `enabled` comes from the registry, where every flag's safe default is
+ * `false` (CODING_STANDARDS 5.2), so the seed cannot switch a capability on by
+ * accident — and the five flags §88 asks for exist as rows to be switched on
+ * deliberately.
+ *
+ * One row per environment rather than per the environment this seed happens to
+ * run in. The row is what §35's evaluation reads, and reading it must not
+ * depend on which `FEATURE_FLAG_ENVIRONMENT` the process that seeded the
+ * database was configured with — a database seeded by a `development` shell
+ * and then browsed by a `preview` deployment would otherwise have no default
+ * at all for the environment doing the reading.
+ */
+export const PLATFORM_FEATURE_FLAGS: readonly NewFeatureFlag[] =
+  FEATURE_FLAG_ENVIRONMENTS.flatMap((environment) =>
+    FEATURE_FLAG_KEYS.map((key) => ({
+      key,
+      environment,
+      enabled: FEATURE_FLAGS[key].defaultEnabled,
+    })),
+  );
 
 /**
  * A demo tenant: the municipality, the hostname it answers on, and its
@@ -180,6 +212,7 @@ export type SeedCounts = {
 
 export type SeedResult = {
   systemSettings: SeedCounts;
+  featureFlags: SeedCounts;
   municipalities: SeedCounts;
   municipalityDomains: SeedCounts;
   municipalityBranding: SeedCounts;
@@ -217,6 +250,33 @@ async function seedSystemSettings(db: SchemaDatabase): Promise<SeedCounts> {
   return {
     inserted: inserted.length,
     unchanged: PLATFORM_SETTINGS.length - inserted.length,
+  };
+}
+
+/**
+ * Idempotent for the reason the settings above are, and one that matters more:
+ * a global default that had been switched on deliberately (§36) must not be
+ * reset to off by a re-run. The conflict target is §28's unique constraint,
+ * which is `NULLS NOT DISTINCT` — without that, a null `municipality_id`
+ * would not conflict with itself and every re-run would insert a second
+ * global row for every flag.
+ *
+ * A key that has left the registry keeps its row: the column stores text, and
+ * removing configuration is a migration with an audit trail, not a side effect
+ * of seeding (§37).
+ */
+async function seedFeatureFlags(db: SchemaDatabase): Promise<SeedCounts> {
+  const inserted = await db
+    .insert(featureFlags)
+    .values([...PLATFORM_FEATURE_FLAGS])
+    .onConflictDoNothing({
+      target: [featureFlags.municipalityId, featureFlags.environment, featureFlags.key],
+    })
+    .returning({ key: featureFlags.key });
+
+  return {
+    inserted: inserted.length,
+    unchanged: PLATFORM_FEATURE_FLAGS.length - inserted.length,
   };
 }
 
@@ -297,6 +357,7 @@ async function seedDemoMunicipality(
 
 export async function seed(db: SchemaDatabase): Promise<SeedResult> {
   const systemSettings = await seedSystemSettings(db);
+  const flags = await seedFeatureFlags(db);
   const demo: DemoMunicipalityCounts[] = [];
 
   for (const municipality of DEMO_MUNICIPALITIES) {
@@ -305,6 +366,7 @@ export async function seed(db: SchemaDatabase): Promise<SeedResult> {
 
   return {
     systemSettings,
+    featureFlags: flags,
     municipalities: tally(demo.map((counts) => counts.municipality)),
     municipalityDomains: tally(demo.map((counts) => counts.domain)),
     municipalityBranding: tally(

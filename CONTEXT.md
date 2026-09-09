@@ -52,3 +52,66 @@ to any one tenant (PRD §21.4). Verified against Clerk user metadata on every
 call, and never satisfied by an organization permission however privileged.
 _Avoid_: Global scope, admin scope (a municipal admin is an admin too),
 super scope
+
+**Role Targeting**:
+The optional third layer of §29's resolution — the list of roles a flag is on
+for inside a municipality that has it on. Stored under the reserved `roles` key
+of the flag's `config`, and it only ever narrows: it can turn a municipality's
+`true` into `false`, never the reverse (ADR-0009). Not an authorization check
+(§33).
+_Avoid_: Role permission, flag permission, role gate
+
+**Evaluation Layer**:
+Which of §29's layers answered an evaluation — the registry default, the global
+row, the municipality override, or role targeting. Reported alongside the value
+so a surprising answer names its cause, and what §36's rollout status is built
+from.
+_Avoid_: Flag source, flag origin, precedence level
+
+**Staleness Window**:
+The delay between an administrator changing a flag and every instance
+evaluating it the new way — at most one `FEATURE_FLAG_CACHE_TTL_MS`. Accepted
+rather than eliminated, because a flag grants no permission (§33), so a
+capability appearing or disappearing a TTL late is cosmetic (ADR-0010).
+_Avoid_: Cache lag, propagation delay, invalidation window
+
+**Capability Gate**:
+The check that asks whether a capability exists for this request before
+anything acts on it — one evaluation, two answers: a route handler refuses with
+`FEATURE_DISABLED`, a surface omits itself (ADR-0013). It sits *after* the
+permission check in a handler and grants nothing: a capability that is on is
+still refused to an actor who may not invoke it (§33).
+_Avoid_: Feature check as authorization, flag guard, feature permission
+
+**Absent Capability**:
+What a municipality without a capability is shown: no surface and a 404, never
+a disabled control or an explanation. A user is never offered something that
+would fail, and the refusal reads exactly as a page that does not exist, so the
+platform's rollout cannot be mapped by trying URLs (§33, §63).
+_Avoid_: Disabled feature, hidden feature, greyed out
+
+**Rollout Status**:
+The answer to "which municipalities have this flag on", for one flag, across
+every environment at once (§36). Computed through the same layering an
+evaluation resolves through, so it cannot claim a municipality is on while that
+municipality's staff are told it is off — with one deliberate difference: it
+*reports* role targeting rather than applying it, because there is no actor
+whose role the last layer could be applied for.
+_Avoid_: Flag matrix, enablement report, flag state (that is one row's)
+
+**Delegable Flag**:
+A flag whose definition lets a municipal administrator write it for their own
+municipality (§36). A property of the flag in `@/lib/feature-flags/registry`,
+read at every call, never a role check at a route — so opening a capability to
+tenants is a registry change and nothing else. The flags that are not delegable
+are *platform controlled*: absent from the delegated read for every role, and
+refused there exactly as an undeclared key is (ADR-0012).
+_Avoid_: Tenant flag, municipal flag, self-service flag, exposed flag
+
+**Adoption**:
+A municipality turning a delegable capability on or off for itself (§36) — one
+row of §28's table at the municipality layer, written by the tenant's own
+administrator rather than by the platform, and audited as any other flag change
+is (§37). Distinct from a *rollout*, which is the platform's decision about
+which tenants a capability reaches.
+_Avoid_: Opt-in, subscription, tenant rollout, enablement

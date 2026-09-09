@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { FEATURE_FLAG_ENVIRONMENTS } from "@/lib/feature-flags/environment";
 import { LOG_LEVELS } from "@/lib/logging/logger";
 import { DEFAULT_ROOT_DOMAIN } from "@/lib/tenant/hostname";
 
@@ -49,9 +50,9 @@ const serverSchema = z.object({
     .optional()
     .transform((value) => value || undefined),
 
-  FEATURE_FLAG_ENVIRONMENT: z
-    .enum(["development", "test", "preview", "production"])
-    .default("development"),
+  // The same list the `feature_flags.environment` column allows, so a
+  // deployment cannot declare an environment no row can be written for (§28).
+  FEATURE_FLAG_ENVIRONMENT: z.enum(FEATURE_FLAG_ENVIRONMENTS).default("development"),
   FEATURE_FLAG_CACHE_TTL_MS: z.coerce.number().int().min(0).default(30_000),
   // PRD §35: unknown or unresolvable flags must not accidentally activate.
   FEATURE_FLAG_FAILSAFE_DEFAULT: z

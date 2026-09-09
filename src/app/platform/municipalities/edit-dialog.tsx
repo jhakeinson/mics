@@ -4,6 +4,7 @@ import { useState, useTransition } from "react";
 import { toast } from "sonner";
 
 import type { MunicipalityPayload } from "@/app/api/municipalities/payload";
+import { reportApiFailure } from "@/components/failure/report-api-failure";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -26,7 +27,6 @@ import {
   MunicipalityFieldInputs,
   type MunicipalityFormValues,
 } from "./municipality-fields";
-import { reportApiFailure } from "./outcome";
 
 /**
  * Correcting a municipality's details without touching the database (PRD §57).
