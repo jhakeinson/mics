@@ -25,6 +25,8 @@ const CLERK_SERVER_IMPORTERS = [
   "src/modules/auth/session.ts",
   // The account-status seam, whose source Phase 5 repoints at `users.status`.
   "src/modules/auth/account-status.ts",
+  // The §21.1 platform grant, re-read on every platform-scoped call (#27).
+  "src/modules/auth/super-admin.ts",
   // `clerkMiddleware` itself, plus the route matcher it consults.
   "src/proxy.ts",
 ];

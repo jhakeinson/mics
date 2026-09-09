@@ -45,3 +45,10 @@ The comparison form of a resident's name — unaccented, punctuation-free,
 lowercased, tokens sorted. The single form both search and duplicate detection
 compare against.
 _Avoid_: Slug, canonical name, search key
+
+**Platform Scope**:
+The reach of `super_admin`: operations that belong to the platform rather than
+to any one tenant (PRD §21.4). Verified against Clerk user metadata on every
+call, and never satisfied by an organization permission however privileged.
+_Avoid_: Global scope, admin scope (a municipal admin is an admin too),
+super scope
