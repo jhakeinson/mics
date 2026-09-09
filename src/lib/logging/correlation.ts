@@ -2,7 +2,7 @@
  * The correlation id that ties every log line of one request together
  * (PRD §86, CODING_STANDARDS 7.3), and that §46's audit rows reference.
  *
- * This module is edge-safe on purpose: the middleware imports it, so it may
+ * This module is edge-safe on purpose: the proxy imports it, so it may
  * not reach for `next/headers` or `serverEnv()`. The request-time accessor
  * lives in `./server.ts`.
  */

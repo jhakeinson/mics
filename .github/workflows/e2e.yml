@@ -5,7 +5,7 @@
 # release, without slowing anyone's feedback down.
 #
 # Like the pull-request gate, it reads no secret. The two pages it exercises
-# are public (see PUBLIC_ROUTE_PATTERNS in src/middleware.ts) and query no
+# are public (see PUBLIC_ROUTE_PATTERNS in src/proxy.ts) and query no
 # database, so the environment below only has to satisfy the shapes the
 # application boots with — a placeholder Clerk publishable key is enough to
 # render `ClerkProvider`, and no credential is exchanged with Clerk.

@@ -6,12 +6,11 @@ import { createLogger, type LogLevel } from "@/lib/logging/logger";
 
 /**
  * The level to log at. `serverEnv()` is the authority (CODING_STANDARDS 3.1),
- * but this handler also runs in the edge runtime — a failure in the proxy
- * reaches it there — and the server schema's variables are not inlined into
- * that bundle, so reading it would throw inside the error path. The edge takes
- * the default for the same reason `src/proxy.ts` reads its two variables
- * directly. Only `warn` and `error` are ever emitted here, so the default
- * suppresses nothing.
+ * but this handler can also run in the edge runtime, where the server schema's
+ * variables are not inlined into the bundle, so reading it would throw inside
+ * the error path. The edge takes the default for the same reason `src/proxy.ts`
+ * reads its two variables directly. Only `warn` and `error` are ever emitted
+ * here, so the default suppresses nothing.
  */
 function logLevel(): LogLevel {
   return process.env.NEXT_RUNTIME === "edge" ? "info" : serverEnv().LOG_LEVEL;
