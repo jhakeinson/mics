@@ -34,6 +34,19 @@ const REPOSITORY_CALLERS = [
   // The provider's source: the one line in the application that joins
   // OpenFeature to the database, and where §34's cache sits.
   "src/modules/feature-flags/source.ts",
+  // §36's administration (#51). Added deliberately, and it does not weaken
+  // what this file protects: CODING_STANDARDS 5.1 is about *reading* a flag —
+  // "is this capability available here" goes through the OpenFeature client so
+  // the storage can move to LaunchDarkly (§24) — and changing the
+  // configuration is the operation no evaluation abstraction can stand in for.
+  // A hosted provider would replace this file too, but it would replace it
+  // with that provider's admin API rather than with an evaluation.
+  //
+  // Two things keep it from being a way in. Every function it exports takes a
+  // `PlatformContext`, so only a caller past §21.4 can reach one; and it
+  // returns rollout status rather than an answer, which is a different
+  // question from the one a call site asks.
+  "src/modules/feature-flags/administration.ts",
 ];
 
 /**
@@ -50,7 +63,9 @@ const TABLE_USERS = [
   // The seed writes §29's platform-wide default for every declared key, which
   // predates there being anything to evaluate.
   "src/db/seed.ts",
-  // The repository, which owns the query and its tenant predicate (#48).
+  // The repository, which owns the query and its tenant predicate (#48), and
+  // §36's writes to the same table (#51). Both sides live in the one file so
+  // this list does not grow a second entry every time the table is touched.
   "src/modules/feature-flags/repository.ts",
 ];
 

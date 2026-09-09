@@ -54,6 +54,25 @@ export type FeatureFlagRowCache = {
   read(key: string, load: () => Promise<FeatureFlagRows>): Promise<FeatureFlagRows>;
   stats(): FeatureFlagCacheStats;
   /**
+   * Drops every entry, keeping the counters.
+   *
+   * What §36's administration calls after a write commits, so the instance
+   * that made the change reads it back on the next evaluation rather than a
+   * TTL later (ADR-0010's staleness window stands for every *other* instance).
+   *
+   * Every entry and not the one the write touched: a global default is
+   * inherited by every tenant with no override (§29), so the entries a single
+   * write can invalidate are "all of them" often enough that computing which
+   * would be a second copy of §29's layering, kept in step by hope. Writes are
+   * an administrator's occasional act and a dropped entry costs one query, so
+   * the cheap correct answer wins.
+   *
+   * The counters survive because they are the process's since it started
+   * (§35): resetting them here would make an administrator's write look like a
+   * restart to whoever is watching the hit rate.
+   */
+  invalidate(): void;
+  /**
    * Drops every entry and every counter, so the cache is as it was at
    * startup. For a test, whose next assertion is about its own reads.
    */
@@ -182,6 +201,10 @@ export function createFeatureFlagRowCache({
     },
 
     stats,
+
+    invalidate(): void {
+      entries.clear();
+    },
 
     clear(): void {
       entries.clear();

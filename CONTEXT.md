@@ -74,3 +74,12 @@ evaluating it the new way — at most one `FEATURE_FLAG_CACHE_TTL_MS`. Accepted
 rather than eliminated, because a flag grants no permission (§33), so a
 capability appearing or disappearing a TTL late is cosmetic (ADR-0010).
 _Avoid_: Cache lag, propagation delay, invalidation window
+
+**Rollout Status**:
+The answer to "which municipalities have this flag on", for one flag, across
+every environment at once (§36). Computed through the same layering an
+evaluation resolves through, so it cannot claim a municipality is on while that
+municipality's staff are told it is off — with one deliberate difference: it
+*reports* role targeting rather than applying it, because there is no actor
+whose role the last layer could be applied for.
+_Avoid_: Flag matrix, enablement report, flag state (that is one row's)
