@@ -92,6 +92,14 @@ browser by design.
 3.4 **PREFER** a named export over a default for configuration objects, so the
 grep for a setting finds its definition.
 
+3.5 **MUST** add a new required variable to the integration job's `env:` in
+`.github/workflows/ci.yml` as well as to the two templates. `serverEnv()`
+validates the whole environment at once, so a variable one suite never reads
+still breaks every suite that reaches it — and a populated `.env.test` hides
+that locally while CI fails. Use a placeholder, never a secret: the job reads
+none, which is what gates a fork's pull request identically.
+`tests/unit/ci-workflow.test.ts` checks the job against the schema.
+
 ---
 
 ## 4. Database
@@ -106,7 +114,9 @@ missing nice-to-have.
 
 4.3 **MUST** select the driver explicitly when transactions matter. The
 `neon-http` default cannot open one; `src/db/client.ts` takes a `driver`
-option and tests force `node-postgres` over a direct endpoint.
+option and tests force `node-postgres` over a direct endpoint. At request time
+the mutation-plus-audit transaction 4.2 requires goes through
+`transactionalDb()`, which exists for exactly that reason.
 
 4.4 **MUST** run DDL and multi-statement transactions over the unpooled
 connection. `DATABASE_URL` is pooled for request-time queries;
@@ -160,6 +170,14 @@ portal shows the wrong municipality's branding.
 in the URL (§50.1). Column visibility may live in client state; the row set may
 not.
 
+6.6 **MUST NOT** import a server module's barrel from a `"use client"` file.
+`@/modules/<name>` re-exports its repository, so the import pulls the database
+client and the `pg` driver into the browser bundle and `pnpm build` fails on a
+module-not-found for `fs`. Import the narrow file that holds what the component
+needs — a `contract.ts` of schemas and types — or take it as a prop.
+`tests/unit/client-server-boundary.test.ts` pins this, because the build is not
+in the pull-request gate.
+
 ---
 
 ## 7. Errors and logging
@@ -192,6 +210,15 @@ database.
 
 8.4 **PREFER** asserting behaviour over implementation. A test that breaks on a
 rename without a behaviour change is a maintenance cost.
+
+8.5 **MUST** update a pinned assertion deliberately rather than widening it.
+Some tests exist to fail: the exact set of files allowed to import Clerk's
+server SDK, the routes allowed to answer without a session, the proxy's
+ungated route patterns, the integration job's environment. Each pins a
+decision that is invisible in a diff otherwise, so a failure is the tripwire
+working. Change the pinned value in the same commit as the change it records,
+and say why; relaxing the assertion to make it pass discards the only warning
+the next phase gets.
 
 ---
 
