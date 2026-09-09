@@ -1,5 +1,10 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 
+import { FEATURE_FLAG_ENVIRONMENTS } from "@/lib/feature-flags/environment";
+import {
+  featureFlagEnvironmentLabel,
+  featureFlagLabel,
+} from "@/lib/feature-flags/labels";
 import {
   FEATURE_FLAGS,
   FEATURE_FLAG_KEYS,
@@ -131,5 +136,35 @@ describe("recognising a key that arrived as a string", () => {
     // prototype property is not a flag.
     expect(isFeatureFlagKey("toString")).toBe(false);
     expect(isFeatureFlagKey("constructor")).toBe(false);
+  });
+});
+
+/**
+ * Ticket #53: what an administration screen calls a flag.
+ *
+ * Derived from the key rather than kept as a table beside the registry, so a
+ * new key in §88 arrives on both screens with a readable name instead of one
+ * of them showing a snake-cased identifier. What is pinned here is that every
+ * declared key gets one, not the wording of any particular label.
+ */
+describe("a flag's label", () => {
+  it("exists for every declared key", () => {
+    for (const key of FEATURE_FLAG_KEYS) {
+      const label = featureFlagLabel(key);
+
+      expect(label).not.toContain("_");
+      expect(label.charAt(0)).toBe(label.charAt(0).toUpperCase());
+    }
+  });
+
+  it("is the key's own words, so the PRD's vocabulary survives (9.3)", () => {
+    expect(featureFlagLabel("household_registry")).toBe("Household registry");
+    expect(featureFlagLabel("bulk_import")).toBe("Bulk import");
+  });
+
+  it("leaves an environment spellable as the variable that sets it (§30)", () => {
+    for (const environment of FEATURE_FLAG_ENVIRONMENTS) {
+      expect(featureFlagEnvironmentLabel(environment).toLowerCase()).toBe(environment);
+    }
   });
 });
