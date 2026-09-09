@@ -141,6 +141,10 @@ describe("a stored asset URL", () => {
     ["javascript:alert(1)", "a script URL"],
     ["data:image/svg+xml,<svg onload=alert(1)>", "a data URL"],
     ["//evil.example.com/seal.png", "a protocol-relative URL"],
+    // A browser normalizes the backslash away and fetches the host: one slash
+    // in the text, another origin on the wire.
+    ["/\\evil.example.com/seal.png", "a backslashed authority"],
+    ["/\\\\evil.example.com/seal.png", "a doubly backslashed authority"],
     ["http://blob.example.com/seal.png", "an insecure absolute URL"],
     ["brand/seal.svg", "a relative path with no root"],
     ["", "an empty string"],

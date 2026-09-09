@@ -37,7 +37,7 @@ const geistMono = Geist_Mono({
  * does need the tenant is unaffected — it awaits the same memoized resolution
  * and gets the same rejection.
  */
-async function resolution(): Promise<TenantResolution | null> {
+async function resolvedTenant(): Promise<TenantResolution | null> {
   try {
     return await currentTenant();
   } catch (error) {
@@ -99,19 +99,27 @@ function chromeFor(resolved: TenantResolution | null): BrandChrome {
  * tenant's favicon could never replace the platform's. The platform's icon is
  * served from `public/` instead, at the same path it had, and reached through
  * the fallback in `chrome.ts`.
+ *
+ * A template rather than a bare string, because a page that titles itself
+ * replaces the root's title outright. Without one, "Diagnostics · MICS" would
+ * name the vendor's product on a municipality's own hostname — which is story
+ * 1's complaint, in the one place a staff member reads it most often.
  */
 export async function generateMetadata(): Promise<Metadata> {
-  const chrome = chromeFor(await resolution());
+  const chrome = chromeFor(await resolvedTenant());
 
   return {
-    title: chrome.applicationName,
+    title: {
+      default: chrome.applicationName,
+      template: `%s · ${chrome.applicationName}`,
+    },
     description: "Municipal Information & Consolidation System",
     icons: { icon: chrome.faviconUrl },
   };
 }
 
 export default async function RootLayout({ children }: LayoutProps<"/">) {
-  const resolved = await resolution();
+  const resolved = await resolvedTenant();
   const chrome = chromeFor(resolved);
 
   return (

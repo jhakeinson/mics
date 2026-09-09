@@ -37,6 +37,13 @@ export const PLATFORM_APPLICATION_NAME = "Municipal Information & Consolidation 
  */
 export const PLATFORM_FAVICON_URL = "/favicon.ico";
 
+/**
+ * The origin a root-relative asset path is resolved against, to find out
+ * whether it stays on it. `.invalid` is reserved by RFC 2606 and can never
+ * resolve, so nothing here can accidentally name a real host.
+ */
+const SAME_ORIGIN_PROBE = "https://asset.invalid";
+
 /** The branding fields that decide the chrome, as nullable as the row. */
 export type BrandChromeSource = {
   readonly appName?: string | null;
@@ -93,6 +100,11 @@ function text(value: string | null | undefined): string | null {
  * plain `http:` would put a government portal's own seal on an unauthenticated
  * connection.
  *
+ * The path is therefore resolved rather than pattern-matched, and the result
+ * has to still be on this origin. Prefix tests are not enough: a browser
+ * normalizes a backslash to a slash in an `http(s)` URL, so `/\host/seal.png`
+ * starts with one slash, reads as a path, and fetches `host`.
+ *
  * Returns `null` rather than throwing, like every other parse of untrusted
  * input here (CODING_STANDARDS 2.1): a bad value means "this tenant has no
  * logo", not "this tenant has no portal".
@@ -104,12 +116,12 @@ export function brandAssetUrl(value: string | null | undefined): string | null {
     return null;
   }
 
-  if (candidate.startsWith("//")) {
-    return null;
-  }
-
   if (candidate.startsWith("/")) {
-    return candidate;
+    // A base that can never be a real origin, so "resolves to somewhere else"
+    // is decidable without knowing which host is serving this request.
+    const resolved = new URL(candidate, SAME_ORIGIN_PROBE);
+
+    return resolved.origin === SAME_ORIGIN_PROBE ? candidate : null;
   }
 
   return URL.canParse(candidate) && new URL(candidate).protocol === "https:"

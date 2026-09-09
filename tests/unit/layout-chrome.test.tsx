@@ -103,7 +103,12 @@ describe("the document the layout generates", () => {
     resolvesAs(BRANDED);
 
     expect(await metadata()).toMatchObject({
-      title: "San Roque Municipal Information System",
+      title: {
+        default: "San Roque Municipal Information System",
+        // A page that titles itself is appended to, not substituted for: the
+        // vendor's product name must not be what a tenant's tab reads (#38).
+        template: "%s · San Roque Municipal Information System",
+      },
       icons: { icon: "/brand/san-roque-favicon.svg" },
     });
   });
@@ -111,7 +116,7 @@ describe("the document the layout generates", () => {
   it("is titled with the municipality's name when it has set none", async () => {
     resolvesAs(UNBRANDED);
 
-    expect(await metadata()).toMatchObject({ title: SAN_ROQUE });
+    expect(await metadata()).toMatchObject({ title: { default: SAN_ROQUE } });
   });
 
   it("carries the platform's favicon when the tenant has none of its own", async () => {
@@ -124,7 +129,7 @@ describe("the document the layout generates", () => {
     resolvesAs({ kind: "PLATFORM" });
 
     expect(await metadata()).toMatchObject({
-      title: PLATFORM_APPLICATION_NAME,
+      title: { default: PLATFORM_APPLICATION_NAME },
       icons: { icon: PLATFORM_FAVICON_URL },
     });
   });
@@ -136,7 +141,7 @@ describe("the document the layout generates", () => {
       throw new Error("no route to the database");
     });
 
-    expect(await metadata()).toMatchObject({ title: PLATFORM_APPLICATION_NAME });
+    expect(await metadata()).toMatchObject({ title: { default: PLATFORM_APPLICATION_NAME } });
   });
 });
 

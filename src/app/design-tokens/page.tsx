@@ -5,7 +5,8 @@ import { DESIGN_TOKEN_NAMES } from "@/modules/branding/tokens";
 import { Showcase } from "./showcase";
 
 export const metadata: Metadata = {
-  title: "Design tokens · MICS",
+  // Named alone: the root layout appends whose system this is (#38).
+  title: "Design tokens",
   description: "The platform theme and the base component set it colours.",
 };
 
