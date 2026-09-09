@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import type { SchemaDatabase } from "@/db/client";
 import { auditLogs, municipalities, systemSettings } from "@/db/schema";
-import type { ScopedTenantContext } from "@/lib/auth/tenant-context";
+import type { ScopedRequestContext } from "@/lib/auth/tenant-request-context";
 import { CORRELATION_HEADER } from "@/lib/logging/correlation";
 import { TENANT_HEADERS } from "@/lib/tenant/headers";
 import { uuidV7 } from "@/lib/utils/uuid";
@@ -205,8 +205,8 @@ const bodyOf = async (response: Response) => (await response.json()) as ApiBody;
 /** A context of the kind the routes build, for driving the repository directly. */
 function contextFor(
   municipalityId: string,
-  scope: ScopedTenantContext["scope"],
-): ScopedTenantContext {
+  scope: ScopedRequestContext["scope"],
+): ScopedRequestContext {
   return {
     municipalityId,
     clerkUserId: "user_2local",
@@ -402,9 +402,13 @@ describe("a municipality id the client supplies (§14, §80, CODING_STANDARDS 1.
     beginRequest(SAN_ROQUE_HOST);
     signInAsSanRoqueReader();
 
-    // The method is POST only because a GET may carry no body; what is under
-    // test is that the handler reads the tenant from the resolved context and
-    // never from the payload, however the payload arrives.
+    // The method is POST only because a GET may carry no body — Next would
+    // refuse this request before the handler in production, since the route
+    // exports no POST. Driving the handler directly is the only way to put a
+    // body in front of it at all, and that is the point: the tenant comes from
+    // the resolved context, so there is no code path that could read one from
+    // a payload. `tests/unit/tenant-repository-contract.test.ts` holds the
+    // other half — no handler builds a predicate of its own to read it with.
     const withBody = await listAt("", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -412,10 +416,13 @@ describe("a municipality id the client supplies (§14, §80, CODING_STANDARDS 1.
     });
 
     expect(await answer(withBody)).toEqual(clean);
+    // The body really did name the other municipality.
+    expect(exampleCityId).not.toBe(sanRoqueId);
   });
 
   it("changes nothing as an x-mics-* header, which the proxy deleted anyway", async () => {
     const clean = await cleanAnswer();
+    const cleanHeaders = [...request.headers].sort();
 
     const headers = beginRequest(SAN_ROQUE_HOST, {
       [TENANT_HEADERS.hostname]: "examplecity.localhost",
@@ -424,10 +431,11 @@ describe("a municipality id the client supplies (§14, §80, CODING_STANDARDS 1.
     });
     signInAsSanRoqueReader();
 
-    // The inbound copies did not survive the proxy (CODING_STANDARDS 2.2).
-    expect(headers.get(TENANT_HEADERS.hostname)).not.toBe("examplecity.localhost");
-    expect(headers.get(TENANT_HEADERS.slug)).not.toBe("examplecity");
-    expect(headers.get(TENANT_HEADERS.domainKind)).not.toBe("CUSTOM_DOMAIN");
+    // Not merely "not the spoofed value": the headers the handler sees are the
+    // ones the same request without the injection produced, header for header.
+    // An inbound copy that partly survived would show up here
+    // (CODING_STANDARDS 2.2, §80).
+    expect([...headers].sort()).toEqual(cleanHeaders);
 
     expect(await answer(await listAt())).toEqual(clean);
   });
@@ -454,6 +462,13 @@ describe("the tenant predicate, applied inside the repository (§61, CODING_STAN
     );
   });
 
+  /**
+   * §78's "Barangay 1 user → Barangay 1 resident ✓ / Barangay 2 ✗", proven
+   * here rather than at the route seam because no production path yields a
+   * `BARANGAY` scope yet: the assignment lives in the `users` mirror, which is
+   * Phase 5 (§22.1, §56.1). What Phase 2 can reach at the seam is the
+   * unassigned role, and that case is in the matrix below.
+   */
   it("narrows further by barangay when the actor's scope names one (§22, §61)", async () => {
     const inBarangayOne = await listAuditLogs(
       contextFor(sanRoqueId, { kind: "BARANGAY", barangayId: BARANGAY_ONE }),
@@ -544,6 +559,27 @@ describe("§78's authorization matrix, at the route seam", () => {
     expect(response.status).toBe(200);
     expect(body).toContain(rows.sanRoqueMunicipality);
     expect(body).not.toContain(rows.exampleCity);
+  });
+
+  it("refuses a forged or stale organization claim", async () => {
+    beginRequest(SAN_ROQUE_HOST);
+    // A claim naming an organization Clerk lists no membership of — a token
+    // minted before the membership was revoked, or one simply asserting an
+    // organization the actor never belonged to. The claim is not the
+    // authority: the hostname's municipality is, and membership of it is
+    // re-read (§20.1, CODING_STANDARDS 1.7).
+    signIn({
+      userId: "user_2local",
+      orgId: "org_2forged",
+      orgRole: "org:municipal_admin",
+      orgPermissions: AUDIT_READER,
+    });
+    clerk.memberships = [];
+
+    const response = await listAt();
+
+    expect(response.status).toBe(404);
+    expect(await response.text()).not.toContain(rows.sanRoqueMunicipality);
   });
 
   it("refuses a session with no active organization on a tenant hostname (§20)", async () => {

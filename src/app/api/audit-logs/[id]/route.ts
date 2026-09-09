@@ -1,13 +1,12 @@
 import { z } from "zod";
 
 import { db } from "@/db/client";
-import { requireScopedContext, requireTenantContext } from "@/lib/auth/tenant-context";
-import { requirePermission } from "@/lib/authorization/permissions";
 import { apiSuccess } from "@/lib/api/response";
 import { apiRoute } from "@/lib/api/route";
 import { AppError } from "@/lib/errors/app-error";
 import { findAuditLog } from "@/modules/audit";
 
+import { requireAuditReader } from "../authorize";
 import { auditEntryPayload } from "../payload";
 
 /**
@@ -28,15 +27,7 @@ const idSchema = z.uuid();
 
 export const GET = apiRoute(
   async (context, _request, routeContext: RouteContext<"/api/audit-logs/[id]">) => {
-    const tenant = requireTenantContext(context);
-
-    // Both halves, in §62's order and CODING_STANDARDS 1.3's pairing: the
-    // permission answers *may this actor read audit events at all*, the scope
-    // answers *which ones*, and the repository applies the second as a
-    // predicate rather than filtering rows after the fact.
-    requirePermission(tenant, "org:audit:read");
-
-    const scoped = requireScopedContext(tenant);
+    const scoped = requireAuditReader(context);
 
     const id = idSchema.parse((await routeContext.params).id);
     const entry = await findAuditLog(scoped, db, id);

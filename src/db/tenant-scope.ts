@@ -1,7 +1,7 @@
 import { and, eq, type SQL } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
 
-import type { ScopedTenantContext, TenantContext } from "@/lib/auth/tenant-context";
+import type { ScopedRequestContext, TenantRequestContext } from "@/lib/auth/tenant-request-context";
 
 /**
  * The tenant predicate, written once (PRD §61, CODING_STANDARDS 1.2).
@@ -33,7 +33,7 @@ export type BarangayScopedTable = TenantOwnedTable & { barangayId: PgColumn };
  * the caller.
  */
 export function tenantOwned(
-  context: TenantContext,
+  context: TenantRequestContext,
   table: TenantOwnedTable,
   ...conditions: (SQL | undefined)[]
 ): SQL {
@@ -51,7 +51,7 @@ export function tenantOwned(
  * A `MUNICIPALITY` scope is tenant-wide and adds nothing beyond the tenant
  * predicate, which is still there. A `BARANGAY` scope adds the barangay
  * predicate. There is no third branch: the absent scope was decided at the
- * route boundary by `requireScopedContext`, so this cannot be reached with a
+ * route boundary by `requireScope`, so this cannot be reached with a
  * scope that means "no rows" and silently return all of them
  * (CODING_STANDARDS 1.4).
  *
@@ -60,7 +60,7 @@ export function tenantOwned(
  * reading `scopeAllowsBarangay` takes of a nullable comparison.
  */
 export function actorScoped(
-  context: ScopedTenantContext,
+  context: ScopedRequestContext,
   table: BarangayScopedTable,
   ...conditions: (SQL | undefined)[]
 ): SQL {

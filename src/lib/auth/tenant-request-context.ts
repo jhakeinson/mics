@@ -4,6 +4,15 @@ import type { RequestContext } from "./request-context";
 import type { Scope } from "./scope";
 
 /**
+ * The two narrowings of a `RequestContext` a query builder can actually use.
+ *
+ * Both keep "Request Context" in the name rather than becoming a *tenant
+ * context*, which CONTEXT.md rules out for omitting the actor: these are the
+ * same resolved context ADR-0002 describes, with one of its two nullable
+ * fields known.
+ */
+
+/**
  * A `RequestContext` that names a tenant, and the type every tenant-owned
  * repository function takes (ADR-0002, CODING_STANDARDS 1.2).
  *
@@ -15,7 +24,7 @@ import type { Scope } from "./scope";
  * reaching the database, and the null is dealt with once, at the route
  * boundary, instead of in every query.
  */
-export type TenantContext = RequestContext & { readonly municipalityId: string };
+export type TenantRequestContext = RequestContext & { readonly municipalityId: string };
 
 /**
  * Positively, rather than by excluding `null`: the value is only a tenant when
@@ -23,20 +32,22 @@ export type TenantContext = RequestContext & { readonly municipalityId: string }
  * check — a test fixture, a future caller — must not pass this by carrying
  * `undefined` (CODING_STANDARDS 1.4, 2.1).
  */
-export function isTenantContext(context: RequestContext): context is TenantContext {
+export function isTenantRequestContext(
+  context: RequestContext,
+): context is TenantRequestContext {
   return typeof context.municipalityId === "string";
 }
 
 /**
- * The tenant context a tenant-owned route needs, or the refusal for a request
- * that has no tenant to serve.
+ * The context a tenant-owned route needs, or the refusal for a request that
+ * has no tenant to serve.
  *
  * `NOT_FOUND` rather than a distinct code: a signed-in visitor on the platform
  * hostname asking for a tenant's records must be told what someone asking for
  * a record that does not exist is told (§15, CODING_STANDARDS 7.2).
  */
-export function requireTenantContext(context: RequestContext): TenantContext {
-  if (!isTenantContext(context)) {
+export function requireTenant(context: RequestContext): TenantRequestContext {
+  if (!isTenantRequestContext(context)) {
     throw new AppError("NOT_FOUND", {
       detail: "A tenant-owned route was reached on a hostname with no tenant",
       logFields: { refusalReason: "NO_TENANT_CONTEXT" },
@@ -47,19 +58,19 @@ export function requireTenantContext(context: RequestContext): TenantContext {
 }
 
 /**
- * A tenant context whose actor has a scope — the type a barangay-scoped
- * repository function takes (§22.1, CODING_STANDARDS 1.3).
+ * A tenant request context whose actor has a scope — the type a
+ * barangay-scoped repository function takes (§22.1, CODING_STANDARDS 1.3).
  *
  * `RequestContext.scope` is a `MaybeScope`, and the absent case denies rather
  * than widens (CODING_STANDARDS 1.4). Narrowing it to `Scope` here is the same
- * trick as `TenantContext`: the query builder never has to decide what "no
- * scope" filters by, because a context carrying none cannot reach it.
+ * trick as `TenantRequestContext`: the query builder never has to decide what
+ * "no scope" filters by, because a context carrying none cannot reach it.
  */
-export type ScopedTenantContext = TenantContext & { readonly scope: Scope };
+export type ScopedRequestContext = TenantRequestContext & { readonly scope: Scope };
 
 /**
- * The scoped context a barangay-scoped read needs, or the refusal for an actor
- * who has no scope to read with.
+ * The context a barangay-scoped read needs, or the refusal for an actor who
+ * has no scope to read with.
  *
  * `FORBIDDEN`, not `NOT_FOUND`: the actor is a member of this municipality and
  * already knows it exists, so refusing them discloses nothing about another
@@ -68,7 +79,7 @@ export type ScopedTenantContext = TenantContext & { readonly scope: Scope };
  * (§56.1) — no access, which is the correct reading of an unassigned role
  * rather than a gap.
  */
-export function requireScopedContext(context: TenantContext): ScopedTenantContext {
+export function requireScope(context: TenantRequestContext): ScopedRequestContext {
   if (context.scope === null) {
     throw new AppError("FORBIDDEN", {
       detail: "The actor holds no data scope, which reaches no rows",

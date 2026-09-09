@@ -53,18 +53,11 @@ export const ORGANIZATION_PERMISSIONS = [
 export type OrganizationPermission = (typeof ORGANIZATION_PERMISSIONS)[number];
 
 /**
- * Whether the actor holds a permission in the organization this request was
- * reconciled to (§20.1) — never in the one their token called active, because
- * the context already carries the reconciled organization's permissions.
- */
-export function hasPermission(
-  context: RequestContext,
-  permission: OrganizationPermission,
-): boolean {
-  return context.permissions.includes(permission);
-}
-
-/**
+ * The check itself: does the actor hold this permission in the organization
+ * the request was reconciled to (§20.1)? Never in the one their token called
+ * active — the context already carries the reconciled organization's
+ * permissions, which is where §20's reconciliation put them.
+ *
  * `FORBIDDEN`, not `NOT_FOUND`: the actor is a member of this municipality and
  * already knows it exists, so saying they may not do this discloses nothing
  * about another tenant (CODING_STANDARDS 7.2). Which permission was missing
@@ -74,7 +67,7 @@ export function requirePermission(
   context: RequestContext,
   permission: OrganizationPermission,
 ): void {
-  if (!hasPermission(context, permission)) {
+  if (!context.permissions.includes(permission)) {
     throw new AppError("FORBIDDEN", {
       detail: `The actor does not hold ${permission}`,
       logFields: { missingPermission: permission },

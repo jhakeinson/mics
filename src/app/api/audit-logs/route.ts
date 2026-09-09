@@ -1,12 +1,11 @@
 import { z } from "zod";
 
 import { db } from "@/db/client";
-import { requireScopedContext, requireTenantContext } from "@/lib/auth/tenant-context";
-import { requirePermission } from "@/lib/authorization/permissions";
 import { apiSuccess } from "@/lib/api/response";
 import { apiRoute } from "@/lib/api/route";
 import { DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, listAuditLogs } from "@/modules/audit";
 
+import { requireAuditReader } from "./authorize";
 import { auditEntryPayload } from "./payload";
 
 /**
@@ -26,15 +25,7 @@ const pageSchema = z.object({
 });
 
 export const GET = apiRoute(async (context, request) => {
-  const tenant = requireTenantContext(context);
-
-  // Both halves, in §62's order and CODING_STANDARDS 1.3's pairing: the
-  // permission answers *may this actor read audit events at all*, the scope
-  // answers *which ones*, and the repository applies the second as a predicate
-  // rather than filtering rows after the fact.
-  requirePermission(tenant, "org:audit:read");
-
-  const scoped = requireScopedContext(tenant);
+  const scoped = requireAuditReader(context);
 
   // Unknown parameters are dropped rather than rejected — zod strips what the
   // schema does not name. A `municipalityId` a caller appends is one of them.
