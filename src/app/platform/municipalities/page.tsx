@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import type { MunicipalityListPayload } from "@/app/api/municipalities/payload";
 import { ApiErrorAlert } from "@/components/failure/api-error-alert";
 import { serverApiFetch } from "@/lib/api/server-fetch";
+import { serverEnv } from "@/lib/env";
 
 import { MunicipalityRegister } from "./register";
 
@@ -36,7 +37,13 @@ export default async function MunicipalitiesPage() {
       </header>
 
       {result.ok ? (
-        <MunicipalityRegister initial={result.data.municipalities} />
+        <MunicipalityRegister
+          initial={result.data}
+          // Read on the server and handed down, rather than read in the
+          // browser: configuration goes through `serverEnv()`, which is what
+          // makes a misconfigured deployment fail at boot (CODING_STANDARDS 3.1).
+          rootDomain={serverEnv().NEXT_PUBLIC_ROOT_DOMAIN}
+        />
       ) : (
         <ApiErrorAlert error={result.error} />
       )}

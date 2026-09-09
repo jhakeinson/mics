@@ -1,0 +1,169 @@
+import { and, asc, desc, eq } from "drizzle-orm";
+
+import type { SchemaDatabase } from "@/db/client";
+import { type DomainType, municipalityDomains } from "@/db/schema";
+import { isUniqueViolation, uniqueViolationConstraint } from "@/db/unique-violation";
+import type { PlatformContext } from "@/lib/api/platform-route";
+import { AppError } from "@/lib/errors/app-error";
+
+/**
+ * `municipality_domains`, from the platform side (PRD §12, §57).
+ *
+ * Every function takes a `PlatformContext` first, for the reason
+ * `src/modules/municipalities/repository.ts` does: assigning a hostname is a
+ * §21.4 operation, and a caller that has not passed `platformRoute`'s check
+ * cannot construct the argument (ADR-0002, #29). The table *is*
+ * tenant-owned — it carries `municipality_id` — so the reads below still
+ * filter by it where they are about one municipality; what they cannot do is
+ * derive that tenant from a hostname, because the row being written is what
+ * the hostname will later resolve *through* (CODING_STANDARDS 1.1, 1.2).
+ *
+ * The tenant-scoped counterpart, for the municipal administrator who manages
+ * their own domains, is Phase 11's.
+ */
+
+/** A domain as the platform administrator sees it (PRD §12). */
+export type DomainRecord = {
+  id: string;
+  municipalityId: string;
+  hostname: string;
+  domainType: DomainType;
+  isPrimary: boolean;
+  isVerified: boolean;
+  isActive: boolean;
+  verifiedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+const RECORD_COLUMNS = {
+  id: municipalityDomains.id,
+  municipalityId: municipalityDomains.municipalityId,
+  hostname: municipalityDomains.hostname,
+  domainType: municipalityDomains.domainType,
+  isPrimary: municipalityDomains.isPrimary,
+  isVerified: municipalityDomains.isVerified,
+  isActive: municipalityDomains.isActive,
+  verifiedAt: municipalityDomains.verifiedAt,
+  createdAt: municipalityDomains.createdAt,
+  updatedAt: municipalityDomains.updatedAt,
+};
+
+/**
+ * Every municipality's domains, primary first, for the register that lists the
+ * tenants beside the URLs they answer on (§57).
+ *
+ * Unpaginated for the same reason `listMunicipalities` is: the row set is the
+ * platform's own hostnames, which §82 bounds with the municipalities they
+ * belong to, and the register renders them together.
+ */
+export async function listPlatformDomains(
+  context: PlatformContext,
+  db: SchemaDatabase,
+): Promise<DomainRecord[]> {
+  return db
+    .select(RECORD_COLUMNS)
+    .from(municipalityDomains)
+    .orderBy(desc(municipalityDomains.isPrimary), asc(municipalityDomains.hostname));
+}
+
+/**
+ * Whether the municipality already has the one hostname §12 calls its primary.
+ *
+ * Read inside the assignment's transaction, because the answer decides what
+ * the row about to be inserted says: the partial unique index means "primary"
+ * is a claim only one row per municipality may make, and reading it outside
+ * the transaction would let two concurrent assignments both believe they are
+ * the first.
+ */
+export async function hasPrimaryDomain(
+  context: PlatformContext,
+  db: SchemaDatabase,
+  municipalityId: string,
+): Promise<boolean> {
+  const [row] = await db
+    .select({ id: municipalityDomains.id })
+    .from(municipalityDomains)
+    .where(
+      and(
+        eq(municipalityDomains.municipalityId, municipalityId),
+        eq(municipalityDomains.isPrimary, true),
+      ),
+    )
+    .limit(1);
+
+  return row !== undefined;
+}
+
+/**
+ * Assigns one hostname to one municipality.
+ *
+ * `hostname` must already be normalized — `resolvePlatformSubdomain` is what
+ * normalizes it — and this is the write `UNIQUE(hostname)` (§12) guards: a
+ * hostname another municipality holds is a conflict, because the hostname is
+ * the only thing tenant resolution has to go on and two claimants would make
+ * the tenant ambiguous.
+ *
+ * The conflict says nothing about who holds it, and nothing here looks: the
+ * caller gets `CONFLICT` and its plain-language message whether the holder is
+ * another municipality or this one, so the refusal cannot be used to ask which
+ * municipality owns a hostname (CODING_STANDARDS 7.2, §15, §79).
+ */
+export async function insertMunicipalityDomain(
+  context: PlatformContext,
+  db: SchemaDatabase,
+  domain: {
+    municipalityId: string;
+    hostname: string;
+    domainType: DomainType;
+    isPrimary: boolean;
+    /**
+     * §12's flag, and in this phase a statement about the domain type rather
+     * than about DNS: nothing here verifies anything (Phase 11 owns custom
+     * domain verification), and a platform subdomain has nothing to prove
+     * because the platform already answers for its own root domain (§8.2,
+     * §11).
+     */
+    isVerified: boolean;
+  },
+): Promise<DomainRecord> {
+  try {
+    const [row] = await db
+      .insert(municipalityDomains)
+      .values({
+        ...domain,
+        isActive: true,
+        // Null even for a verified row, deliberately: `verified_at` records
+        // the moment a verification happened, and in this phase none did. A
+        // platform subdomain is usable because the platform answers for its
+        // own root domain, not because anything checked it — Phase 11 writes
+        // the flag and this timestamp together when it proves a custom
+        // domain's DNS (§8.3).
+        verifiedAt: null,
+      })
+      .returning(RECORD_COLUMNS);
+
+    // A returning insert of one row returns one row; the assertion narrows the
+    // array type rather than assuming anything about the database.
+    return row!;
+  } catch (cause) {
+    if (isUniqueViolation(cause)) {
+      throw new AppError("CONFLICT", {
+        detail: "A unique constraint refused the domain",
+        logFields: {
+          municipalityId: domain.municipalityId,
+          hostname: domain.hostname,
+          // Which of the table's two unique indexes objected is the
+          // operator's to know and not the caller's, so it is named here and
+          // not in the detail: `hostname`, or the partial index that allows
+          // one primary per municipality, which two concurrent *first*
+          // assignments to one municipality can both trip.
+          constraint: uniqueViolationConstraint(cause),
+        },
+        cause,
+      });
+    }
+
+    throw cause;
+  }
+}
