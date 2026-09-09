@@ -1,4 +1,4 @@
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 import type { SchemaDatabase } from "@/db/client";
 import { municipalities, municipalityDomains } from "@/db/schema";
@@ -53,14 +53,17 @@ export type TenantResolution =
  * The one lookup tenant resolution performs.
  *
  * A row only names a tenant when it is active and verified and its
- * municipality is past `PROVISIONING`: a half-created municipality has no
- * Clerk organization yet and nothing behind it to serve (ADR-0005). An
- * unverified custom domain is a hostname somebody claimed, not one they proved
- * (PRD §8.3).
+ * municipality is `ACTIVE`. A `PROVISIONING` municipality has no Clerk
+ * organization yet and nothing behind it to serve (ADR-0005), and an
+ * `ARCHIVED` one has been withdrawn (§57, ticket #30) — its rows are all still
+ * there, because archiving deletes nothing (CODING_STANDARDS 4.5, §47), and
+ * they are reached through §21.4's platform surface rather than by serving the
+ * hostname as a live tenant. An unverified custom domain is a hostname
+ * somebody claimed, not one they proved (PRD §8.3).
  *
- * `ARCHIVED` still resolves, deliberately: an archived tenant's data is
- * retained (CODING_STANDARDS 4.5) and §21.4's platform administrator has to be
- * able to reach it. Refusing it is a separate decision from this one.
+ * Both exclusions are the same answer to a caller, `UNKNOWN_HOSTNAME`: which
+ * state a municipality is in is not something an unauthenticated visitor on
+ * its hostname is told (CODING_STANDARDS 7.2, §15).
  */
 async function findTenantByHostname(
   db: SchemaDatabase,
@@ -80,7 +83,7 @@ async function findTenantByHostname(
         eq(municipalityDomains.hostname, hostname),
         eq(municipalityDomains.isActive, true),
         eq(municipalityDomains.isVerified, true),
-        ne(municipalities.status, "PROVISIONING"),
+        eq(municipalities.status, "ACTIVE"),
       ),
     )
     .limit(1);

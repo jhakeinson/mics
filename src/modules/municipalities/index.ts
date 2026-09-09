@@ -8,10 +8,18 @@
  */
 export {
   createMunicipalityInput,
-  CREATE_MUNICIPALITY_FIELDS,
-  type CreateMunicipalityField,
+  updateMunicipalityInput,
+  MUNICIPALITY_FIELDS,
+  type MunicipalityField,
   type CreateMunicipalityInput,
+  type UpdateMunicipalityInput,
 } from "./contract";
+export {
+  archiveMunicipality,
+  updateMunicipality,
+  MUNICIPALITY_ARCHIVED,
+  MUNICIPALITY_UPDATED,
+} from "./administration";
 export {
   municipalityOrganizationSlug,
   MUNICIPALITY_ID_METADATA_KEY,

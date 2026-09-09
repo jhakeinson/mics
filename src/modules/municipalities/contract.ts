@@ -35,12 +35,37 @@ export const createMunicipalityInput = z.object({
 
 export type CreateMunicipalityInput = z.infer<typeof createMunicipalityInput>;
 
-/** The form's fields, in the order §57 lists them and the form shows them. */
-export const CREATE_MUNICIPALITY_FIELDS = [
+/**
+ * Correcting a municipality's details (§57, `municipality.update` in §21.4), as
+ * a patch rather than a replacement.
+ *
+ * Partial because §46 records a diff and not a snapshot: a caller that sends
+ * only what it changed says so at the boundary, and a key it did not send is
+ * *not supplied* rather than a change to nothing — the reading `buildAuditDiff`
+ * and Drizzle's `update()` already share, so the same object goes to both.
+ *
+ * An empty patch is refused rather than answered with an unchanged row: it
+ * would write an audit row naming no field, which is a mutation that did not
+ * happen (§46).
+ */
+export const updateMunicipalityInput = createMunicipalityInput
+  .partial()
+  .refine((patch) => Object.keys(patch).length > 0, {
+    message: "Change at least one detail.",
+  });
+
+export type UpdateMunicipalityInput = z.infer<typeof updateMunicipalityInput>;
+
+/**
+ * A municipality's own details, in the order §57 lists them and both forms show
+ * them. Shared by the create and the edit, so a field added to §57 appears on
+ * both rather than on whichever one was remembered.
+ */
+export const MUNICIPALITY_FIELDS = [
   "name",
   "province",
   "region",
   "psgcCode",
 ] as const satisfies readonly (keyof CreateMunicipalityInput)[];
 
-export type CreateMunicipalityField = (typeof CREATE_MUNICIPALITY_FIELDS)[number];
+export type MunicipalityField = (typeof MUNICIPALITY_FIELDS)[number];
