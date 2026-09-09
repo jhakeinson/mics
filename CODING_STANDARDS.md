@@ -62,7 +62,7 @@ A malformed `Host` header is an expected condition, not an exception — see
 `normalizeHostname` in `src/lib/tenant/hostname.ts`, which returns `null`.
 
 2.2 **MUST** delete inbound copies of any header the application sets for
-itself before setting it. `src/middleware.ts` clears `TENANT_HEADER_NAMES`
+itself before setting it. `src/proxy.ts` clears `TENANT_HEADER_NAMES`
 first, so a client cannot inject a tenant (§80).
 
 2.3 **MUST** validate a value before it reaches a stylesheet, a query, or a
@@ -78,8 +78,8 @@ inward, over re-checking the same shape at each layer.
 
 3.1 **MUST** read configuration through `serverEnv()` in `src/lib/env.ts`, not
 `process.env` directly, so a misconfigured deployment fails at boot rather than
-at the first request. Middleware is the exception: it runs at the edge and reads
-the two hostname variables directly.
+at the first request. The proxy is the exception: `src/proxy.ts` reads the two
+hostname variables directly.
 
 3.2 **MUST NOT** commit a credential. `.env` and `.env.test` are gitignored;
 `.env.example` and `.env.test.example` are the tracked templates and carry

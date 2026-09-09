@@ -26,7 +26,7 @@ export const PUBLIC_ROUTE_PATTERNS = [
 ] as const;
 
 /**
- * Whether a request may proceed without a session — the matcher the middleware
+ * Whether a request may proceed without a session — the matcher the proxy
  * itself consults, exported so a test exercises that one rather than a copy of
  * it built from the same patterns.
  *
@@ -35,6 +35,13 @@ export const PUBLIC_ROUTE_PATTERNS = [
  */
 export const isPublicRoute = createRouteMatcher([...PUBLIC_ROUTE_PATTERNS]);
 
+/**
+ * Read from `process.env` rather than `serverEnv()`, which is CODING_STANDARDS
+ * 3.1's one exception. The proxy runtime is Node and cannot be configured
+ * (Next 16 dropped edge support for this convention), so the bundling reason
+ * for the exception is weaker than it was under `middleware`; changing it is a
+ * behavioural question for the proxy rewrite, not for this rename.
+ */
 const hostnameConfig = {
   platformHostnames: parsePlatformHostnames(process.env.PLATFORM_HOSTNAMES),
   rootDomain: process.env.NEXT_PUBLIC_ROOT_DOMAIN ?? "localhost",
@@ -76,7 +83,7 @@ export function trustedRequestHeaders(request: NextRequest): Headers {
   return headers;
 }
 
-export default clerkMiddleware(async (auth, request) => {
+const proxy = clerkMiddleware(async (auth, request) => {
   // Before the guard: `protect()` redirects an unauthenticated request, and a
   // rejected request is the one an operator is most likely to be asked about.
   const headers = trustedRequestHeaders(request);
@@ -90,6 +97,8 @@ export default clerkMiddleware(async (auth, request) => {
   // and the full Clerk session are available.
   return NextResponse.next({ request: { headers } });
 });
+
+export default proxy;
 
 export const config = {
   matcher: [

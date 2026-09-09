@@ -2,7 +2,7 @@ import { NextRequest } from "next/server";
 import { describe, expect, it } from "vitest";
 
 import { CORRELATION_HEADER } from "@/lib/logging/correlation";
-import { isPublicRoute, PUBLIC_ROUTE_PATTERNS, trustedRequestHeaders } from "@/middleware";
+import { isPublicRoute, PUBLIC_ROUTE_PATTERNS, trustedRequestHeaders } from "@/proxy";
 import { TENANT_HEADERS } from "@/lib/tenant/headers";
 
 const request = (headers: Record<string, string>) =>
@@ -58,7 +58,7 @@ describe("the public route list", () => {
   it("is exactly this list", () => {
     // Pinned as a list, not sampled: a later phase publishing a route has to
     // change this test to do it, which is the point (CODING_STANDARDS 1.6 —
-    // the middleware is where "no session needed" is decided).
+    // the proxy is where "no session needed" is decided).
     expect([...PUBLIC_ROUTE_PATTERNS]).toEqual([
       "/",
       "/design-tokens",
