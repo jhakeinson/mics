@@ -67,3 +67,10 @@ row, the municipality override, or role targeting. Reported alongside the value
 so a surprising answer names its cause, and what §36's rollout status is built
 from.
 _Avoid_: Flag source, flag origin, precedence level
+
+**Staleness Window**:
+The delay between an administrator changing a flag and every instance
+evaluating it the new way — at most one `FEATURE_FLAG_CACHE_TTL_MS`. Accepted
+rather than eliminated, because a flag grants no permission (§33), so a
+capability appearing or disappearing a TTL late is cosmetic (ADR-0010).
+_Avoid_: Cache lag, propagation delay, invalidation window

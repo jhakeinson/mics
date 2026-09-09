@@ -271,7 +271,7 @@ describe("§35's failsafe", () => {
   });
 });
 
-describe("one read per evaluation (§34 is #50; this is correctness)", () => {
+describe("one read per evaluation (§34)", () => {
   it("answers a flag's boolean and its config from one read of the rows", async () => {
     const reads = vi.fn(sourceOf(row({ municipalityId: SAN_ROQUE, enabled: true })));
 

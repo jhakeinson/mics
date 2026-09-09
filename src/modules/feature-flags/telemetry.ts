@@ -1,0 +1,104 @@
+import type { TenantRequestContext } from "@/lib/auth/tenant-request-context";
+import { serverEnv } from "@/lib/env";
+import type { FeatureFlagEnvironment } from "@/lib/feature-flags/environment";
+import { createLogger, type LogFields, type Logger } from "@/lib/logging/logger";
+
+import type { FeatureFlagEvaluationScope } from "./evaluation-scope";
+
+/**
+ * What evaluation reports about itself (PRD §35, §86, CODING_STANDARDS 7.3):
+ * what a request's flags cost, and — the line that matters at three in the
+ * morning — that the store is unreachable and capability is degrading rather
+ * than the application failing.
+ *
+ * The correlation id comes off the resolved `TenantRequestContext` rather than
+ * from `requestLogger()`. Both are the id the middleware minted, but the
+ * context already carries it, and reading it here would mean reaching for
+ * `next/headers` from inside a provider that also runs from a script and from
+ * a test — a logger that throws where there is no request would make
+ * observability the thing that breaks evaluation.
+ */
+
+function loggerFor(context: TenantRequestContext): Logger {
+  return createLogger({
+    level: serverEnv().LOG_LEVEL,
+    correlationId: context.correlationId,
+  });
+}
+
+/**
+ * The technical detail §85 and CODING_STANDARDS 7.1 keep server-side. The
+ * field names are `src/lib/errors/map.ts`'s, so an unreachable store reads the
+ * same in a log search whether it surfaced here or as a request failure.
+ */
+function failureFields(cause: unknown): LogFields {
+  if (cause instanceof Error) {
+    return { errorName: cause.name, errorMessage: cause.message, stack: cause.stack };
+  }
+
+  return { thrownType: typeof cause, thrownValue: String(cause) };
+}
+
+/**
+ * The store could not be read, so every flag in this request answers with its
+ * safe default (§35).
+ *
+ * `error`, not `warn`: nothing is refused and no user sees a failure, which is
+ * exactly why it needs to be loud. An outage that only showed up as
+ * capabilities quietly switching themselves off is the failure mode this line
+ * exists to prevent.
+ *
+ * Called once per read, and the per-request memo means one request performs
+ * one read — so a page evaluating every declared key logs this once and not
+ * once per key.
+ */
+export function logFeatureFlagStoreUnavailable(
+  context: TenantRequestContext,
+  environment: FeatureFlagEnvironment,
+  cause: unknown,
+): void {
+  loggerFor(context).error(
+    "Feature flag store unreachable; evaluation degrades to the safe default",
+    {
+      environment,
+      municipalityId: context.municipalityId,
+      ...failureFields(cause),
+    },
+  );
+}
+
+/**
+ * What this request's flags cost: which layer answered, and the process's hit
+ * and miss counters as of the read (§35's observability, under the request's
+ * correlation id per CODING_STANDARDS 7.3).
+ *
+ * `debug`, because it is a cost report for every request that consults a flag
+ * and not an event: an operator asks for it while looking at load, and §86's
+ * levels are what that dial is for. The counters are cumulative on purpose —
+ * a hit rate is the thing worth watching, and it cannot be computed from
+ * one request's single read.
+ *
+ * Nothing here may throw. It runs as evaluation unwinds, including when
+ * evaluation is unwinding because the store is down, and a logger that failed
+ * then would replace a degraded answer with a broken request.
+ */
+export function reportFeatureFlagEvaluationCost(scope: FeatureFlagEvaluationScope): void {
+  const { memoHits, cacheHits, cacheMisses, cache } = scope.reads;
+
+  if (memoHits === 0 && cacheHits === 0 && cacheMisses === 0) {
+    return;
+  }
+
+  try {
+    loggerFor(scope.context).debug("Feature flag evaluation cost", {
+      environment: scope.environment,
+      municipalityId: scope.context.municipalityId,
+      reads: { memoHits, cacheHits, cacheMisses },
+      ...(cache === undefined
+        ? {}
+        : { cache: { outcome: cache.outcome, ttlMs: cache.ttlMs, ...cache.stats } }),
+    });
+  } catch {
+    // Observability is not worth a request.
+  }
+}

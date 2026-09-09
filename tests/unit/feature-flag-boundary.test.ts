@@ -32,7 +32,7 @@ const SOURCE_ROOT = join(process.cwd(), "src");
  */
 const REPOSITORY_CALLERS = [
   // The provider's source: the one line in the application that joins
-  // OpenFeature to the database, and where #50's cache will sit.
+  // OpenFeature to the database, and where §34's cache sits.
   "src/modules/feature-flags/source.ts",
 ];
 
