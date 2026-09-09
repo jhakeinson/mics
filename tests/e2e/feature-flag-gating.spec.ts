@@ -1,5 +1,7 @@
 import type { Browser, BrowserContext } from "@playwright/test";
 
+import { AUDIT_HISTORY_FLAG } from "../../src/modules/reports/capability";
+
 import { expect, test } from "./fixtures/tenant";
 import { platformHostname, tenantBaseUrl, withPlatformPort } from "./fixtures/base-url";
 import {
@@ -48,8 +50,14 @@ import {
  * by the CLI (see `./fixtures/clerk-session.ts`).
  */
 
-/** The capability, in the vocabulary §88 and `@/modules/reports` use. */
-const CAPABILITY = "advanced_reports";
+/**
+ * The capability, imported rather than spelled again: the constant exists so
+ * the key has one declaration, and a copy here would drift silently the day
+ * §88 renames it. Imported from `./capability` and not the module barrel,
+ * which would pull the database client into the harness (CODING_STANDARDS 6.6
+ * is about the browser bundle; the reason is the same one).
+ */
+const CAPABILITY = AUDIT_HISTORY_FLAG;
 
 /** The gated surface, and the panel it renders only when the capability is on. */
 const SURFACE = "/reports";
@@ -187,6 +195,17 @@ test.describe("a capability behind a flag", () => {
       } finally {
         await enabled.close();
         await disabled.close();
+        // Switched back off, through the same API. The capability defaults off
+        // for every municipality (CODING_STANDARDS 5.2), and a run that walked
+        // away leaving one tenant switched on would have changed the
+        // environment it was only supposed to observe — the next run, or the
+        // next person to open the app, would inherit it.
+        await writeMunicipalityFlag(platform, {
+          key: CAPABILITY,
+          municipalityId: enabledId!,
+          environment: session.environment,
+          enabled: false,
+        });
       }
     } finally {
       await platform.close();

@@ -1,12 +1,12 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 
+import { mayReadAuditHistory } from "@/app/api/audit-logs/authorize";
 import type { AuditEntryPayload } from "@/app/api/audit-logs/payload";
 import { ApiErrorAlert } from "@/components/failure/api-error-alert";
 import { FailureState } from "@/components/failure/failure-state";
 import { serverApiFetch } from "@/lib/api/server-fetch";
 import { isTenantRequestContext } from "@/lib/auth/tenant-request-context";
-import { hasPermission } from "@/lib/authorization/permissions";
 import { resolveRequestContext } from "@/modules/auth";
 import { availableFeature } from "@/modules/feature-flags";
 import { AUDIT_HISTORY_FLAG, recentActivityLimit } from "@/modules/reports";
@@ -26,9 +26,20 @@ export const metadata: Metadata = {
  * disabled: the page renders nothing at all and answers 404, which is what a
  * URL naming a page that does not exist answers. Nothing is greyed out,
  * nothing says "ask your administrator to enable reports", and no markup for
- * the panel is sent — a user is never offered something that would fail, and
- * the platform's rollout is not readable off a page (§33,
- * CODING_STANDARDS 7.2).
+ * the panel is sent — a user is never offered something that would fail (§33,
+ * §63).
+ *
+ * What that 404 hides is *another* municipality's rollout, which is what
+ * CODING_STANDARDS 7.2 is about: a signed-in visitor who is not a member here
+ * gets the same answer whether the capability is on, off, or the hostname
+ * belongs to nobody. It does not hide this municipality's own rollout from its
+ * own staff, and it is not trying to: `GET /api/feature-flags` publishes every
+ * evaluated flag to any member of the tenant, deliberately and without a
+ * permission (§32) — the caller's own capabilities are the caller's business.
+ * So a member who lacks `org:audit:read` can still tell from the status code
+ * that their municipality has the capability. That discloses nothing the API
+ * would not tell them outright, and it is why the refusal below can afford to
+ * be useful instead of blank.
  *
  * The page queries nothing of its own: it reads `/api/audit-logs` as the
  * signed-in user, so the flag gate and the §21.3 permission check governing
@@ -47,9 +58,10 @@ export const metadata: Metadata = {
  * let a flag stand in for a permission, so it authorizes first and its 403 is
  * what proves the flag granted nothing (§33, CODING_STANDARDS 1.5). A page is
  * answering a different question — is there a surface here at all — and the
- * flag is what decides that: a member of a municipality without the capability
- * learns nothing about it from a page that is simply not there, whatever
- * permissions they hold.
+ * flag is what decides that. A municipality without the capability has no
+ * reports page for anybody, whatever permissions they hold, which is what
+ * "absent rather than broken" means; a municipality with it has one, and who
+ * may read it is the next question down.
  *
  * Every other refusal collapses into the same `notFound`. A resolution that
  * refused, and a hostname that names no municipality, are a signed-in visitor
@@ -80,13 +92,11 @@ async function reportsAccess(): Promise<ReportsAccess | null> {
 
   return {
     limit: recentActivityLimit(evaluation.config),
-    // Both halves of authorization, in the pairing the endpoint applies
-    // (§22.1, CODING_STANDARDS 1.3): the permission answers *may they read
-    // audit events at all*, the scope answers *to which ones*, and an absent
-    // scope denies rather than widens (1.4). Checked here so an actor who
-    // holds neither is told so, instead of being handed a panel whose every
-    // read the endpoint refuses.
-    readable: hasPermission(context, "org:audit:read") && context.scope !== null,
+    // Both halves of authorization, and the endpoint's own pairing rather
+    // than a copy of it (§22.1, CODING_STANDARDS 1.3, 1.4). Asked here so an
+    // actor who holds neither is told so, instead of being handed a panel
+    // whose every read the endpoint refuses.
+    readable: mayReadAuditHistory(context),
   };
 }
 

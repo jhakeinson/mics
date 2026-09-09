@@ -22,11 +22,22 @@ tenant the hostname resolved to.
 
 A refused endpoint answers `FEATURE_DISABLED`, which is a 404 whose message is
 `NOT_FOUND`'s word for word (`src/lib/errors/codes.ts`). The status and the
-wording are what a probe sees, and they must not let anyone map the platform's
-rollout by trying URLs. The *code* is deliberately distinct anyway: it is read
-by the tenant's own client, so it can render "not available here" instead of an
-error, and the on-ness of a capability for the municipality you are a member of
-is not another tenant's secret. Which key refused goes to the log alone.
+wording are what somebody outside the tenant sees, and they must not let anyone
+map another municipality's rollout by trying URLs (CODING_STANDARDS 7.2). The
+*code* is deliberately distinct anyway: it is read by the tenant's own client,
+so it can render "not available here" instead of an error. Which key refused
+goes to the log alone.
+
+Being precise about the disclosure this does *not* prevent, because the gate's
+comments used to overclaim it: a member of the municipality can tell that their
+own capability is on or off — from the code, and from the difference between a
+404 and the reports page's own "you may not read this". That is not a leak in
+this system's terms. `GET /api/feature-flags` already publishes every evaluated
+flag to any member of the tenant, with no permission required, because the
+answer is about the caller's own request and §32 says the browser may have it.
+What is protected is the *other* tenant's rollout and the existence of records
+in it, and that is protected by the status and the wording being identical to
+`NOT_FOUND`'s.
 
 The page gates *before* it authorizes, which is the opposite of the handler's
 order, and both are deliberate. The handler must never let a flag stand in for

@@ -4,7 +4,7 @@ import {
   requireTenant,
   type ScopedRequestContext,
 } from "@/lib/auth/tenant-request-context";
-import { requirePermission } from "@/lib/authorization/permissions";
+import { hasPermission, requirePermission } from "@/lib/authorization/permissions";
 import { requireFeature } from "@/modules/feature-flags";
 import { AUDIT_HISTORY_FLAG } from "@/modules/reports";
 
@@ -40,4 +40,24 @@ export async function requireAuditReader(context: RequestContext): Promise<Scope
   await requireFeature(tenant, AUDIT_HISTORY_FLAG);
 
   return scoped;
+}
+
+/**
+ * The same pairing as a question rather than a refusal, for the caller that
+ * has a second answer to give.
+ *
+ * `/reports` renders something else for an actor who may not read the trail,
+ * and it must not decide that from its own copy of the rule: a page that
+ * checked the permission but forgot the scope would offer a form whose every
+ * read the endpoint refuses (§22.1, CODING_STANDARDS 1.3, 1.4). So the pair
+ * lives here beside the refusal it mirrors, and the two cannot drift.
+ *
+ * Not the whole of `requireAuditReader`: this answers only *may they read the
+ * trail*, and says nothing about whether the capability exists here, which is
+ * the gate's question and a different one (§33). Hiding on the strength of it
+ * is a UX decision either way — the route handler is the enforcement
+ * (CODING_STANDARDS 1.6).
+ */
+export function mayReadAuditHistory(context: RequestContext): boolean {
+  return hasPermission(context, "org:audit:read") && context.scope !== null;
 }
