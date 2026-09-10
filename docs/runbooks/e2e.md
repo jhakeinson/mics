@@ -1,0 +1,195 @@
+# Running the browser suite
+
+`pnpm test:e2e` against the Clerk **development** instance. Read this before a
+run: the authenticated specs need state that lives in Clerk and in the dev
+database rather than in the repository, and a run made without it does not fail
+— it **skips**, or worse, passes against stale data.
+
+The nightly workflow (`.github/workflows/e2e.yml`) holds no credential on
+purpose and exercises only the public specs. Everything below is for a local
+run.
+
+## Do not hard-code the identifiers
+
+There is no fixed set of values that is correct for every run. What a spec needs
+depends on the spec, and what satisfies it depends on the instance in front of
+you — a Clerk user id is minted by the instance and changes when it is rebuilt,
+an organization is linked by a `clerk_org_id` some environments have not set,
+and a mirror row exists only if a webhook wrote it.
+
+So the sequence is always **discover, verify, then run** — never "paste the ids
+that worked last time". A stale id does not stop the run: the browser signs in,
+the session is refused, and the failure reads like an application bug. A stale
+*mirror row* is worse, because the run may pass while asserting against a
+membership Clerk no longer has.
+
+`E2E_CLERK_USER_EMAIL` exists for this reason: an address is chosen by whoever
+made the account, so it survives an instance rebuild, and `actorUserId`
+(`tests/e2e/fixtures/clerk-session.ts`) resolves it to an id per run and says
+plainly when nobody has it. Prefer it to `E2E_CLERK_USER_ID`, which is still
+honoured.
+
+## 1. Find out what this run actually needs
+
+**Read the header of the spec you are about to run.** Every authenticated spec
+carries a numbered "What it needs" list, and the lists differ:
+
+| Spec | Needs |
+| --- | --- |
+| `user-management.spec.ts` | an `org:municipal_admin` of one municipality, **mirrored** |
+| `user-invitation.spec.ts` | the same, plus bot protection off (it drives Clerk's `<SignUp/>`) |
+| `feature-flag-gating.spec.ts` | a `super_admin` (§21.1) *and* `org:municipal_admin` of **two** municipalities |
+
+A spec added later will have its own list. The variables the harness reads are
+`clerkSessionConfig`'s, and a spec skips — rather than fails — when any is
+unset, which is why an unconfigured run looks like a green one.
+
+Confirm the CLI is pointed at the right place before anything else:
+
+```bash
+clerk whoami                 # the linked app, and the dev/prod instance ids
+```
+
+## 2. The database the app under test will use
+
+Playwright starts the application itself, so it reads `.env` — the Neon **dev**
+branch, not the test container. Two things follow:
+
+```bash
+pnpm db:migrate              # the dev branch must have every committed migration
+pnpm db:seed                 # idempotent; municipalities and barangays
+```
+
+A missing migration is a 500 at the first request that touches the new table,
+and it will look like the feature being broken. (This is not hypothetical: #66
+added `pending_invitations`, and the invite route 500'd until the dev branch had
+it.)
+
+The seed leaves `clerk_org_id` **null**, and §20 refuses a tenant that has none.
+Check, and attach the organization if it is missing:
+
+```bash
+psql "$DATABASE_URL_UNPOOLED" -c \
+  "select m.name, m.clerk_org_id, d.hostname
+     from municipalities m
+     left join municipality_domains d on d.municipality_id = m.id
+    order by m.name"
+```
+
+## 3. The actor: find one, or make one
+
+Never invent an id. Look for a user that already satisfies the spec's list:
+
+```bash
+clerk users list --instance dev                      # addresses and public_metadata
+clerk api "/users?email_address=<addr>" --instance dev
+clerk api "/users/<user_id>/organization_memberships" --instance dev
+```
+
+What to check, against the spec's own list:
+
+- **Platform role** — §21.1 lives in Clerk user metadata:
+  `public_metadata.micsPlatformRole == "super_admin"`.
+- **Organization role** — a membership of each organization the spec names,
+  with the right `org:` role (§21.2).
+- **Mirror row** — a tenant request whose actor has no `users` row is refused as
+  `NOT_MIRRORED` before the spec's own assertions are reached.
+
+If no such user exists, make one rather than weakening the spec:
+
+```bash
+# The dev instance requires a password; omitting it fails as form_data_missing.
+clerk users create --instance dev --email <addr> --password <pw> --yes
+
+# §21.1's platform role, which nothing in the application grants (see
+# src/modules/auth/super-admin.ts).
+clerk api /users/<user_id>/metadata -X PATCH --instance dev --yes \
+  -d '{"public_metadata":{"micsPlatformRole":"super_admin"}}'
+
+# §21.2's organization role, one call per municipality the spec needs.
+clerk api /organizations/<org_id>/memberships -X POST --instance dev --yes \
+  -d '{"user_id":"<user_id>","role":"org:municipal_admin"}'
+```
+
+Add `--dry-run` to any of those to see the request without sending it.
+
+Then give the membership a mirror row. Adding it through the API emits
+`organizationMembership.created`, so with the relay running (step 4) the webhook
+writes it for you — which is the path production uses. Otherwise converge it by
+hand:
+
+```bash
+pnpm db:mirror:check --municipality <id>       # reports drift, writes nothing
+pnpm db:mirror:reconcile --municipality <id>   # the same plan, applied
+```
+
+## 4. Always run the relay beside the suite
+
+```bash
+pnpm webhooks                # in its own terminal, and leave it up
+```
+
+**Do this even when the spec under test has nothing to do with memberships.**
+`/api/webhooks/clerk` is the users mirror's only writer and Clerk cannot reach
+`localhost`, so without the relay every membership change made during a run —
+by the suite, by the CLI, by a colleague — is simply lost. Nothing reports an
+error. The mirror silently falls behind, and the *next* run reads a stale row
+and can pass or fail for reasons that have nothing to do with the code under
+test. That is the false result this runbook exists to prevent, and it costs one
+terminal to avoid.
+
+`docs/runbooks/local-webhooks.md` is the relay's own runbook: the pinned inbox,
+why the token must not be a throwaway, and how to tell a bad signature from an
+absent secret. Only one checkout should run it at a time — two listeners on one
+inbox split the deliveries between them.
+
+## 5. Set the variables, then run
+
+Write what you just verified into `.env` (gitignored; `.env.example` carries the
+keys blank). Hostnames are as `municipality_domains` stores them — no scheme, no
+port:
+
+```bash
+E2E_CLERK_USER_EMAIL=<the address you verified>
+E2E_ENABLED_TENANT_HOSTNAME=<hostname>
+E2E_DISABLED_TENANT_HOSTNAME=<a second hostname>
+```
+
+None of the three is a secret (CODING_STANDARDS 3.3): the impersonation ticket
+is minted per sign-in by the authenticated CLI and expires on its own.
+
+```bash
+pnpm exec playwright install chromium    # once per machine
+pnpm test:e2e                            # or: pnpm test:e2e tests/e2e/<spec>
+pnpm test:e2e:headed                     # the same run, visible
+pnpm test:e2e:report                     # the last run's HTML report
+```
+
+Read the summary rather than the exit code alone. **`N skipped` means the run
+proved nothing about those specs** — it is the expected outcome in CI and a
+misconfiguration locally.
+
+## Bot protection, for a spec that signs somebody up
+
+`user-invitation.spec.ts` drives Clerk's own `<SignUp/>`, and Clerk renders an
+interactive Cloudflare challenge no test can solve. The testing token does not
+help — it leaves `captcha_bypass` false. The instance setting is the switch:
+
+```bash
+clerk config pull --instance dev | jq '.auth_attack_protection.bot_protection'
+clerk config patch --instance dev --yes \
+  --json '{"auth_attack_protection":{"bot_protection":{"captcha_enabled":false}}}'
+```
+
+A **development**-instance setting only. Turn it back on afterwards. The
+production instance is §Phase 12's and is never touched by a test run.
+
+## After a run
+
+- The suite deletes the accounts it creates. A crashed run may leave one behind:
+  its address ends in `+clerk_test@example.com`, so it is safe to delete.
+- A `pending_invitations` row may survive a run whose invitation was revoked
+  while the relay was down (#66, ADR-0017). It scopes nobody — every read is
+  bounded by `expires_at` — and the next invitation's prune removes it.
+- If the relay was down for any part of the run, converge the mirror before
+  trusting the next one: `pnpm db:mirror:check --municipality <id>`.

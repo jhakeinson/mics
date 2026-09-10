@@ -92,6 +92,28 @@ from `PLATFORM_HOSTNAMES`, through the fixture in
 `tests/e2e/fixtures/tenant.ts`, because a journey is only meaningful on a
 hostname.
 
+**Set the browser suite up before running it: `docs/runbooks/e2e.md`.** Its
+authenticated specs need a Clerk fixture user, a linked organization and a
+mirrored membership, and a run without them **skips** rather than fails — so an
+unconfigured run reads as a green one. What each spec needs differs, and is in
+that spec's own header; the runbook is how to discover and satisfy it. Three
+rules from it are worth repeating here, because each has already produced a
+false result:
+
+- **Verify the prerequisites for the spec you are running, every time.** Never
+  reuse a `user_...` id or a hostname from a previous session: an id is minted
+  by the instance and changes when it is rebuilt, and a stale one fails
+  mid-journey as a session refusal that reads like an application bug.
+  `E2E_CLERK_USER_EMAIL` takes an address for that reason.
+- **When a spec needs a role, find or create the user with the `clerk` CLI**
+  (`clerk users list`, `clerk users create`, the metadata and membership calls
+  the runbook spells out), then write what you verified into `.env`. Do not
+  weaken the spec to fit whatever account happens to exist.
+- **Run `pnpm webhooks` beside every run, even one that touches no
+  membership.** The mirror's only writer is unreachable from Clerk otherwise, so
+  membership changes made during the run are lost silently and the *next* run
+  reads a stale row.
+
 ## Continuous integration
 
 `.github/workflows/ci.yml` gates every pull request and every push to `main`:
