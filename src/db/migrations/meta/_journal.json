@@ -43,6 +43,13 @@
       "when": 1789048037783,
       "tag": "0005_pending_invitations",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1789060560955,
+      "tag": "0006_platform_initiated_invitations",
+      "breakpoints": true
     }
   ]
 }

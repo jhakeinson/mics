@@ -23,10 +23,13 @@ import { MunicipalityTable } from "./municipality-table";
 export function MunicipalityRegister({
   initial,
   rootDomain,
+  scopeKey,
 }: {
   initial: MunicipalityListPayload;
   /** This deployment's root domain, read from the environment on the server (§8.2). */
   rootDomain: string;
+  /** ADR-0004's key, for the one read the invitation dialog makes (#68). */
+  scopeKey: string | null;
 }) {
   const [municipalities, setMunicipalities] = useState(initial.municipalities);
   const [domains, setDomains] = useState(initial.domains);
@@ -59,6 +62,7 @@ export function MunicipalityRegister({
         municipalities={municipalities}
         domains={domains}
         rootDomain={rootDomain}
+        scopeKey={scopeKey}
         onChanged={upsert}
         onAssigned={addDomain}
       />

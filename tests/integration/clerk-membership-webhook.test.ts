@@ -705,15 +705,22 @@ describe("a barangay chosen at invite time", () => {
     municipalityId?: string;
     emailAddress?: string;
     expiresAt?: Date;
+    /** #68: the same row, written by a platform administrator instead. */
+    platformActor?: string;
   } = {}) {
+    const platform = overrides.platformActor !== undefined;
+
     await db.insert(pendingInvitations).values({
       clerkInvitationId: "orginv_2ana",
       municipalityId: overrides.municipalityId ?? sanRoqueId,
       emailAddress: overrides.emailAddress ?? INVITEE,
       role: "org:barangay_employee",
       barangayId: overrides.barangayId ?? null,
-      invitedBy: inviterId,
-      invitedByRole: "org:municipal_admin",
+      // Exactly one of the two, which the check constraint also insists on: a
+      // platform actor has no mirror row for `invited_by` to reference (§20.2).
+      invitedBy: platform ? null : inviterId,
+      invitedByRole: platform ? "super_admin" : "org:municipal_admin",
+      invitedByPlatformActor: overrides.platformActor ?? null,
       expiresAt: overrides.expiresAt ?? new Date(Date.now() + ONE_HOUR),
     });
   }
@@ -895,6 +902,72 @@ describe("a barangay chosen at invite time", () => {
       droppedReason: "BARANGAY_INACTIVE",
       clerkInvitationId: "orginv_2ana",
     });
+  });
+
+  /**
+   * #68: the same drop, from a platform-initiated invitation.
+   *
+   * The municipality's own trail shows it attributed to a platform
+   * administrator, and that is deliberate — the alternative, attributing it to
+   * the municipality, hides the platform action exactly where it matters. The
+   * row has no `actor_id` because a platform actor has no mirror row (§20.2),
+   * so the capacity is `actor_role` and the actor themselves is a value.
+   */
+  it("audits a platform administrator's dropped scope against them (§21.4, §46)", async () => {
+    await pendingInvitation({ barangayId: inactiveId, platformActor: "user_2platform" });
+    await deliverMembership({ messageId: "msg_invited", identifier: INVITEE });
+
+    const [row, ...rest] = await scopeAudit();
+
+    expect(rest).toEqual([]);
+    expect(row).toMatchObject({
+      municipalityId: sanRoqueId,
+      actorId: null,
+      actorRole: "super_admin",
+      entityType: "user_invitation",
+      barangayId: null,
+    });
+    expect(row!.newValues).toMatchObject({
+      barangayId: null,
+      droppedReason: "BARANGAY_INACTIVE",
+      invitedByPlatformActor: "user_2platform",
+    });
+  });
+
+  /**
+   * And the row still joins §56's list the same way, so the warning reaches the
+   * screen: the join is on `(municipality_id, clerk_user_id)` and knows nothing
+   * about who issued the invitation.
+   */
+  it("still joins the member the list is showing (#68)", async () => {
+    await pendingInvitation({ barangayId: inactiveId, platformActor: "user_2platform" });
+    await deliverMembership({ messageId: "msg_invited", identifier: INVITEE });
+
+    expect((await pendingRows())[0]).toMatchObject({
+      municipalityId: sanRoqueId,
+      clerkUserId: "user_2ana",
+      barangayId: inactiveId,
+      droppedReason: "BARANGAY_INACTIVE",
+      invitedBy: null,
+      invitedByPlatformActor: "user_2platform",
+    });
+    expect(await mirroredMembership(SAN_ROQUE_ORG, "user_2ana")).toMatchObject({
+      barangayId: null,
+    });
+  });
+
+  /**
+   * A municipal invitation's audit row says nothing about a platform actor:
+   * `buildAuditDiff` omits a key whose value did not move, and both sides are
+   * null there. So the presence of the key is itself the fact (#68).
+   */
+  it("says nothing about a platform actor on a municipal drop", async () => {
+    await pendingInvitation({ barangayId: inactiveId });
+    await deliverMembership({ messageId: "msg_invited", identifier: INVITEE });
+
+    const [row] = await scopeAudit();
+
+    expect(row!.newValues).not.toHaveProperty("invitedByPlatformActor");
   });
 
   /**

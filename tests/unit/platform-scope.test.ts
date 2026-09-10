@@ -66,6 +66,12 @@ describe("a platform permission", () => {
       "municipality.create",
       "municipality.update",
       "municipality.archive",
+      // §21.4's newest, and in the `municipality.*` family rather than the
+      // `platform.*` one because the thing acted on is one municipality (#68).
+      // Deliberately not §21.3's `org:user:invite`: that grant is a municipal
+      // administrator's over their own hostname-resolved tenant, and neither
+      // permission reaches the other's surface.
+      "municipality.user.invite",
       "platform.feature_flag.read",
       "platform.feature_flag.update",
     ]);

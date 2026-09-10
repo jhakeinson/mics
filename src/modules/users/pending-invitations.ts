@@ -1,4 +1,4 @@
-import { and, eq, exists, gt, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, eq, exists, gt, isNotNull, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 
 import type { SchemaDatabase } from "@/db/client";
 import {
@@ -9,6 +9,10 @@ import {
 } from "@/db/schema";
 import { tenantOwned } from "@/db/tenant-scope";
 import type { TenantRequestContext } from "@/lib/auth/tenant-request-context";
+// The narrow file and not `@/modules/auth`, whose barrel pulls in session
+// resolution and the database client: `SUPER_ADMIN_ROLE` is a constant, and
+// this file is on the webhook's import path (§16.3).
+import { SUPER_ADMIN_ROLE } from "@/modules/auth/super-admin";
 
 /**
  * The storage for a scope chosen before its owner exists (PRD §56.1,
@@ -31,6 +35,16 @@ import type { TenantRequestContext } from "@/lib/auth/tenant-request-context";
  * and filters by it. `discardPendingInvitation` is the one function with no
  * municipality in its predicate, and it is keyed by Clerk's own invitation id
  * from a Svix-verified payload rather than by anything a caller could name.
+ *
+ * There is now a third, and it takes the municipality as an argument for a
+ * reason of its own: §21.4's platform-initiated invitation (#68). A platform
+ * request resolves to *no* tenant (§20.2), so there is no
+ * `TenantRequestContext` to pass, and assembling one from an id a caller sent
+ * would be exactly the CODING_STANDARDS 1.1 breach the platform boundary exists
+ * to prevent. What stands in for the context is `platformRoute`'s own check,
+ * which has already refused every request carrying a tenant or an organization,
+ * plus a resolution of the named id to a real, unarchived, organization-backed
+ * municipality before any of these run.
  */
 
 /**
@@ -64,6 +78,16 @@ export type ClaimedInvitation = {
   readonly barangayId: string | null;
   readonly invitedBy: string | null;
   readonly invitedByRole: string | null;
+  /**
+   * Non-null when a platform administrator chose the scope (§21.4; #68), and
+   * then `invitedBy` is null — there is no mirror row for a platform actor.
+   *
+   * Carried for the same reason the other two are: the audit row for a dropped
+   * scope has no session behind it, and "a platform administrator chose this,
+   * and here is which one" is what §46 wants said on a municipality's own trail
+   * rather than an event that appears to have no author.
+   */
+  readonly invitedByPlatformActor: string | null;
 };
 
 /**
@@ -165,38 +189,191 @@ export async function prunePendingInvitations(
   db: SchemaDatabase,
   now: Date,
 ): Promise<void> {
-  await db.delete(pendingInvitations).where(
-    tenantOwned(
-      context,
-      pendingInvitations,
-      or(
-        and(isNull(pendingInvitations.resolvedAt), lt(pendingInvitations.expiresAt, now)),
-        and(
-          isNotNull(pendingInvitations.resolvedAt),
-          isNull(pendingInvitations.droppedReason),
-        ),
-        and(
-          isNotNull(pendingInvitations.droppedReason),
-          // The member has a barangay now, so the drop explains nothing. The
-          // subquery carries the municipality as well as the Clerk user id: a
-          // Clerk id is not tenant-unique (§20.1), and the row being deleted is
-          // this municipality's.
-          exists(
-            db
-              .select({ assigned: sql`1` })
-              .from(users)
-              .where(
-                and(
-                  eq(users.municipalityId, pendingInvitations.municipalityId),
-                  eq(users.clerkUserId, pendingInvitations.clerkUserId),
-                  isNotNull(users.barangayId),
-                ),
-              ),
+  await db
+    .delete(pendingInvitations)
+    .where(tenantOwned(context, pendingInvitations, spentOrLapsed(db, now)));
+}
+
+/**
+ * The same housekeeping, for the surface that has no tenant context to take a
+ * municipality from (§21.4; #68).
+ *
+ * The municipality is an argument rather than a context, exactly as the
+ * webhook-side reads below take one — and for a stricter reason than theirs.
+ * A platform request resolves to *no* tenant (§20.2), so there is no
+ * `TenantRequestContext` to construct, and assembling one out of an id a caller
+ * named would be the CODING_STANDARDS 1.1 breach §21.4 exists to prevent. What
+ * makes the id safe here is that `platformRoute` has already refused every
+ * request carrying a tenant or an organization, and the id has been resolved to
+ * a real municipality before this runs.
+ *
+ * One predicate rather than two spellings of it: `spentOrLapsed` is shared, so
+ * the two entry points cannot come to disagree about which rows are spent.
+ */
+export async function prunePendingInvitationsIn(
+  db: SchemaDatabase,
+  municipalityId: string,
+  now: Date,
+): Promise<void> {
+  await db
+    .delete(pendingInvitations)
+    .where(
+      and(eq(pendingInvitations.municipalityId, municipalityId), spentOrLapsed(db, now)),
+    );
+}
+
+/**
+ * The three kinds of row the paragraphs above describe, as one condition.
+ *
+ * It carries no municipality: the tenant predicate is the caller's, which is
+ * what keeps `tenantOwned` on the request-time path and an explicit,
+ * already-resolved id on the platform one.
+ */
+function spentOrLapsed(db: SchemaDatabase, now: Date): SQL {
+  return or(
+    and(isNull(pendingInvitations.resolvedAt), lt(pendingInvitations.expiresAt, now)),
+    and(isNotNull(pendingInvitations.resolvedAt), isNull(pendingInvitations.droppedReason)),
+    and(
+      isNotNull(pendingInvitations.droppedReason),
+      // The member has a barangay now, so the drop explains nothing. The
+      // subquery carries the municipality as well as the Clerk user id: a
+      // Clerk id is not tenant-unique (§20.1), and the row being deleted is
+      // this municipality's.
+      exists(
+        db
+          .select({ assigned: sql`1` })
+          .from(users)
+          .where(
+            and(
+              eq(users.municipalityId, pendingInvitations.municipalityId),
+              eq(users.clerkUserId, pendingInvitations.clerkUserId),
+              isNotNull(users.barangayId),
+            ),
           ),
-        ),
       ),
     ),
-  );
+  )!;
+}
+
+/**
+ * What a live row says about an invitation somebody else already sent (#68).
+ *
+ * Only what a refusal has to name: the address is the caller's own input and
+ * the municipality is the one they named, so the fact worth reporting is
+ * *when* the outstanding invitation lapses — which is the operator's next
+ * question and the thing that tells them whether to wait or to go and revoke
+ * it.
+ */
+export type LivePendingInvitation = {
+  readonly clerkInvitationId: string;
+  readonly expiresAt: Date;
+};
+
+/**
+ * The live invitation for an address in a municipality, or `null` (#68).
+ *
+ * The table-side half of the refusal a platform-initiated invitation needs, and
+ * it exists because the municipal route's own duplicate check is *Clerk-side*:
+ * `hasPendingInvitation` reads Clerk's pending list, which says nothing about
+ * the scope a municipal administrator recorded against the same address here.
+ * A platform invite that only asked Clerk would pass, and
+ * `insertPendingInvitation`'s delete-a-superseded-live-row step would then
+ * retire that administrator's recorded scope silently.
+ *
+ * Bounded by `expires_at` for `claimPendingInvitation`'s reason: a lapsed row
+ * scopes nobody, so it is not an invitation anybody is waiting on and not a
+ * reason to refuse a fresh one.
+ *
+ * A read is not the guarantee. `insertPlatformPendingInvitation` leaves the
+ * partial unique index to refuse the write, and this read exists to say *which*
+ * invitation is outstanding — a constraint violation knows the row is there and
+ * cannot name it.
+ */
+export async function findLivePendingInvitation(
+  db: SchemaDatabase,
+  municipalityId: string,
+  emailAddress: string,
+  now: Date,
+): Promise<LivePendingInvitation | null> {
+  const [row] = await db
+    .select({
+      clerkInvitationId: pendingInvitations.clerkInvitationId,
+      expiresAt: pendingInvitations.expiresAt,
+    })
+    .from(pendingInvitations)
+    .where(
+      and(
+        eq(pendingInvitations.municipalityId, municipalityId),
+        eq(sql`lower(${pendingInvitations.emailAddress})`, emailAddress.toLowerCase()),
+        isNull(pendingInvitations.resolvedAt),
+        gt(pendingInvitations.expiresAt, now),
+      ),
+    )
+    .limit(1);
+
+  return row ?? null;
+}
+
+/** What a platform administrator's invitation records (§21.4, §46; #68). */
+export type NewPlatformPendingInvitation = NewPendingInvitation & {
+  /** The municipality they named — there is no hostname to resolve one from. */
+  readonly municipalityId: string;
+  /** Clerk's id for the platform actor. `invited_by` stays null (§20.2). */
+  readonly platformActorClerkUserId: string;
+};
+
+/**
+ * Records the scope a platform administrator chose, and refuses to displace
+ * anybody else's (#68).
+ *
+ * `insertPendingInvitation` with its first statement deliberately removed, and
+ * that removal is the whole difference. Retiring a superseded live row is a
+ * leniency the *municipal* surface earns: reaching it means Clerk holds no
+ * pending invitation for the address, so a live row there describes an
+ * invitation Clerk no longer has — one revoked in the dashboard whose
+ * `organizationInvitation.revoked` never arrived — and failing on it would turn
+ * a legitimate re-invite into a 500 on an invitation that was actually sent.
+ *
+ * Across surfaces the same delete would retire a scope a municipal
+ * administrator recorded, and their own screen would then explain an access
+ * nobody there chose. Clearing an outstanding invitation stays the
+ * municipality's action, or a revoke in Clerk. So the platform path leaves the
+ * row alone and `pending_invitations_live_address_key` refuses the insert —
+ * a guarantee against the constraint rather than the outcome of a prior read,
+ * the same relationship `createBarangay` has with its own (ADR-0015).
+ *
+ * `onConflictDoUpdate` on Clerk's invitation id survives, because it answers a
+ * different question: an id already present is *this same invitation* recorded
+ * twice, and the newest choice winning is right there.
+ */
+export async function insertPlatformPendingInvitation(
+  db: SchemaDatabase,
+  invitation: NewPlatformPendingInvitation,
+): Promise<void> {
+  await db
+    .insert(pendingInvitations)
+    .values({
+      municipalityId: invitation.municipalityId,
+      clerkInvitationId: invitation.clerkInvitationId,
+      emailAddress: invitation.emailAddress,
+      role: invitation.role,
+      barangayId: invitation.barangayId,
+      // Null, and the check constraint keeps it so: a platform actor has no
+      // mirror row to reference (§20.2), and the capacity is the role below.
+      invitedBy: null,
+      invitedByRole: SUPER_ADMIN_ROLE,
+      invitedByPlatformActor: invitation.platformActorClerkUserId,
+      expiresAt: invitation.expiresAt,
+    })
+    .onConflictDoUpdate({
+      target: pendingInvitations.clerkInvitationId,
+      set: {
+        role: sql`excluded.role`,
+        barangayId: sql`excluded.barangay_id`,
+        expiresAt: sql`excluded.expires_at`,
+        updatedAt: sql`now()`,
+      },
+    });
 }
 
 /**
@@ -231,6 +408,7 @@ export async function claimPendingInvitation(
       barangayId: pendingInvitations.barangayId,
       invitedBy: pendingInvitations.invitedBy,
       invitedByRole: pendingInvitations.invitedByRole,
+      invitedByPlatformActor: pendingInvitations.invitedByPlatformActor,
     })
     .from(pendingInvitations)
     .where(

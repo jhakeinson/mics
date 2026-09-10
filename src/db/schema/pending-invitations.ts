@@ -1,4 +1,13 @@
-import { index, pgEnum, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import {
+  check,
+  index,
+  pgEnum,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 
 import { barangays } from "./barangays";
@@ -51,6 +60,13 @@ export const pendingScopeDropReason = pgEnum("pending_scope_drop_reason", ["BARA
  * resolved — there is no member to explain anything to — and an *expired* one
  * needs no write at all, because every read below is bounded by `expires_at`.
  * See ADR-0017.
+ *
+ * A platform administrator inviting into a municipality they named writes the
+ * same row (§21.4; #68). That is deliberate reuse rather than convenience: the
+ * scope has the same lifecycle whoever chose it, and a second table would give
+ * the webhook — still the mirror's only writer — two places to look. What
+ * differs is who is recorded as having chosen it, which is
+ * `invited_by_platform_actor` below.
  */
 export const pendingInvitations = pgTable(
   "pending_invitations",
@@ -109,6 +125,23 @@ export const pendingInvitations = pgTable(
      */
     invitedBy: uuid("invited_by").references(() => users.id, { onDelete: "set null" }),
     invitedByRole: text("invited_by_role"),
+    /**
+     * The platform administrator who issued it, when one did (§21.4, §46; #68).
+     *
+     * Clerk's own `user_…` and not a `users.id`, because there is no row to
+     * reference: a platform actor resolves to no tenant and has no mirror row
+     * (§20.2), and minting one to satisfy a foreign key would be inventing the
+     * membership §16.2 says the webhook alone writes. So `invited_by` stays
+     * null for a platform-initiated invitation and this column carries the
+     * actor instead; `invited_by_role` is `super_admin`, the capacity §46 asks
+     * for.
+     *
+     * Non-null is therefore the whole of "this invitation came from the
+     * platform", which is what tells the two surfaces apart on a row the
+     * webhook reads with no session behind it — including the audit row it
+     * writes for a scope it had to drop.
+     */
+    invitedByPlatformActor: text("invited_by_platform_actor"),
     /**
      * Clerk's own expiry for the invitation.
      *
@@ -170,6 +203,22 @@ export const pendingInvitations = pgTable(
     index("pending_invitations_municipality_id_email_address_idx").on(
       table.municipalityId,
       table.emailAddress,
+    ),
+    /**
+     * One inviter, not two: an invitation is a municipal administrator's or a
+     * platform administrator's, and a row claiming both would leave §46 with no
+     * answer to "in what capacity" (#68).
+     *
+     * Mutual exclusion rather than "exactly one", and the difference is
+     * `invited_by`'s own `set null`: a departed administrator's row may be
+     * removed while an invitation they sent is still outstanding, which
+     * legitimately leaves a municipal row with neither column set. Requiring one
+     * would turn that deletion into a constraint violation, and the capacity is
+     * not lost anyway — `invited_by_role` is a snapshot and stays.
+     */
+    check(
+      "pending_invitations_one_inviter",
+      sql`not (${table.invitedBy} is not null and ${table.invitedByPlatformActor} is not null)`,
     ),
   ],
 );

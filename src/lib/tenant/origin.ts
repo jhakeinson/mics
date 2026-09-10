@@ -76,13 +76,75 @@ function forwardedScheme(headers: Headers): string {
 }
 
 export function tenantOrigin(tenantHostname: string, headers: Headers): string {
-  const fallback = `https://${tenantHostname}`;
   const inbound = inboundHostname(headers);
 
   if (inbound === null || normalizeHostname(inbound) !== tenantHostname) {
-    return fallback;
+    return `https://${tenantHostname}`;
   }
 
+  return composeOrigin(tenantHostname, inbound, headers);
+}
+
+/**
+ * The same origin, for a request that arrived on the *platform's* hostname
+ * (PRD §8.1, §21.4; #68).
+ *
+ * `tenantOrigin` refuses to take the scheme and the port from a request that
+ * arrived somewhere else, and that gate is right for the case it guards: a
+ * request on one tenant's hostname has no standing to say which port another
+ * tenant answers on. A platform request is the one case where it is wrong.
+ *
+ * §21.4's invitation is issued *from* the platform hostname into a municipality
+ * the actor named, so the inbound hostname never matches by construction —
+ * `platformRoute` refuses any request that resolved to a tenant at all (§20.2).
+ * Under the gate every platform-issued invitation would fall back to
+ * `https://<tenant>` with no port, which is precisely the dead link #65 found:
+ * locally that is `https://sanroque.localhost`, where nothing is listening and
+ * no TLS is spoken.
+ *
+ * What makes taking them honest here is that the scheme and the port are
+ * properties of the *deployment* rather than of either hostname. A tenant's
+ * subdomain and the platform's own hostname are the same origin's host with a
+ * different label (§10), served by one process behind one proxy — so the port
+ * this request arrived on is the port that tenant answers on, and the scheme
+ * the proxy declared is the scheme it terminated for both.
+ *
+ * The host is still never the caller's: it is `tenantHostname`, which came out
+ * of a verified `municipality_domains` row, and the inbound value contributes
+ * nothing but a port number (CODING_STANDARDS 1.1, 2.3).
+ *
+ * That the port and the scheme are taken unguarded is the one thing this gives
+ * up, and it is worth saying plainly. `tenantOrigin`'s host match is what
+ * ordinarily stops a forged `Host` contributing them, and there is no match to
+ * make here. What replaces it is who can call this at all: `platformRoute`
+ * admits only a `super_admin`, and the only link a forged header could bend is
+ * one on an invitation that same actor is sending. The gate would cost every
+ * locally issued invitation its port and defend against nobody.
+ */
+export function platformIssuedTenantOrigin(
+  tenantHostname: string,
+  headers: Headers,
+): string {
+  const inbound = inboundHostname(headers);
+
+  return inbound === null
+    ? `https://${tenantHostname}`
+    : composeOrigin(tenantHostname, inbound, headers);
+}
+
+/**
+ * The tenant's hostname, with the scheme and the port the request carries.
+ *
+ * Composed rather than echoed back from the header, so there is exactly one
+ * spelling of a tenant's origin: a `Host` of `sanroque.localhost.` — the fully
+ * qualified form, which `normalizeHostname` matches — would otherwise come back
+ * with its trailing dot.
+ */
+function composeOrigin(
+  tenantHostname: string,
+  inbound: string,
+  headers: Headers,
+): string {
   const scheme = forwardedScheme(headers);
 
   let port: string;
@@ -96,7 +158,7 @@ export function tenantOrigin(tenantHostname: string, headers: Headers): string {
     // A host header that will not parse is not an expected condition, but it
     // is not worth a 500 either, and the fallback is a correct origin for this
     // tenant (CODING_STANDARDS 2.1).
-    return fallback;
+    return `https://${tenantHostname}`;
   }
 
   return `${scheme}://${tenantHostname}${port ? `:${port}` : ""}`;
@@ -129,4 +191,21 @@ const SIGN_UP_PATH = "/sign-up";
 
 export function invitationLandingUrl(tenantHostname: string, headers: Headers): string {
   return `${tenantOrigin(tenantHostname, headers)}${SIGN_UP_PATH}`;
+}
+
+/**
+ * The same page, for §21.4's invitation issued from the platform's own
+ * hostname (#68).
+ *
+ * The target is identical — the invitee still lands on *their* municipality's
+ * `/sign-up`, never on the platform's, because that is where the account whose
+ * session belongs to that tenant is created (§56.1, CODING_STANDARDS 1.1). Only
+ * where the scheme and the port come from differs, and
+ * `platformIssuedTenantOrigin` says why.
+ */
+export function platformInvitationLandingUrl(
+  tenantHostname: string,
+  headers: Headers,
+): string {
+  return `${platformIssuedTenantOrigin(tenantHostname, headers)}${SIGN_UP_PATH}`;
 }

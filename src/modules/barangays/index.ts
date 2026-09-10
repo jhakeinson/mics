@@ -26,6 +26,7 @@ export {
 export {
   findBarangay,
   listBarangays,
+  listMunicipalityBarangays,
   type BarangayRecord,
   type BarangayStatus,
 } from "./repository";

@@ -1,7 +1,7 @@
-import { desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 
 import type { SchemaDatabase } from "@/db/client";
-import { municipalities, type MunicipalityStatus } from "@/db/schema";
+import { municipalities, municipalityDomains, type MunicipalityStatus } from "@/db/schema";
 import type { PlatformContext } from "@/lib/api/platform-route";
 import { AppError } from "@/lib/errors/app-error";
 
@@ -101,6 +101,79 @@ export async function findMunicipality(
     .select(RECORD_COLUMNS)
     .from(municipalities)
     .where(eq(municipalities.id, id))
+    .limit(1);
+
+  return row ?? null;
+}
+
+/**
+ * A municipality as the surface that invites *into* it needs to see it
+ * (§21.4, §56.1; #68).
+ *
+ * Three columns and a hostname, which is exactly the set of things a platform
+ * invitation can be refused for: the status, because an archived municipality
+ * has been withdrawn; the organization, because Clerk has nothing to invite
+ * anybody to without one; and the hostname, because §56.1's invitee has to set
+ * their credentials on the hostname that *is* their tenant, and
+ * `invitationLandingUrl` has nowhere to send them without one.
+ *
+ * The name travels because a refusal and a confirmation both say it, and the
+ * platform actor is looking at a register of several.
+ */
+export type InvitableMunicipality = {
+  id: string;
+  name: string;
+  status: MunicipalityStatus;
+  clerkOrgId: string | null;
+  /** The hostname a request would resolve this tenant by, or null (§12, §13). */
+  hostname: string | null;
+};
+
+/**
+ * One municipality, with the hostname its own portal answers on.
+ *
+ * The hostname is picked the way `resolveTenant` picks a tenant — active and
+ * verified — rather than by taking whatever row exists, and that is the point
+ * rather than a nicety: the invitation's landing URL has to be an origin that
+ * actually resolves to this tenant, or the invitee lands on a page that mounts
+ * no sign-up form and the ticket sits unread in the address bar. #65 watched
+ * exactly that happen from the other end.
+ *
+ * Primary first among the candidates, because §12 makes the primary the
+ * tenant's canonical URL and an invitation is the one thing MICS sends outward
+ * naming a whole URL. A municipality with no such row reports `null` and the
+ * caller refuses, saying which of the two things is missing — they are
+ * different operator actions to fix (assign a subdomain, or finish
+ * provisioning).
+ *
+ * A left join and not an inner one, for that reason: "no hostname yet" has to
+ * come back as a municipality without one rather than as no municipality, or
+ * the refusal would claim the register's own row does not exist.
+ */
+export async function findInvitableMunicipality(
+  context: PlatformContext,
+  db: SchemaDatabase,
+  id: string,
+): Promise<InvitableMunicipality | null> {
+  const [row] = await db
+    .select({
+      id: municipalities.id,
+      name: municipalities.name,
+      status: municipalities.status,
+      clerkOrgId: municipalities.clerkOrgId,
+      hostname: municipalityDomains.hostname,
+    })
+    .from(municipalities)
+    .leftJoin(
+      municipalityDomains,
+      and(
+        eq(municipalityDomains.municipalityId, municipalities.id),
+        eq(municipalityDomains.isActive, true),
+        eq(municipalityDomains.isVerified, true),
+      ),
+    )
+    .where(eq(municipalities.id, id))
+    .orderBy(desc(municipalityDomains.isPrimary), asc(municipalityDomains.hostname))
     .limit(1);
 
   return row ?? null;

@@ -24,6 +24,20 @@ export const PLATFORM_PERMISSIONS = [
   "municipality.create",
   "municipality.update",
   "municipality.archive",
+  /**
+   * Inviting somebody into a municipality the actor *names* (§56.1; #68).
+   *
+   * In the `municipality.*` family and not the `platform.*` one because the
+   * thing being acted on is one municipality, as `municipality.update` is —
+   * and deliberately not §21.3's `org:user:invite`, which is the municipal
+   * administrator's grant over their own hostname-resolved tenant. The two are
+   * different operations rather than one operation with two holders: a
+   * municipal invite takes its municipality from the hostname and can take it
+   * from nowhere else (§14, CODING_STANDARDS 1.1), and a platform invite has no
+   * hostname to take one from, so it names it. Neither permission reaches the
+   * other's surface.
+   */
+  "municipality.user.invite",
   "platform.feature_flag.read",
   "platform.feature_flag.update",
 ] as const;

@@ -1,0 +1,2 @@
+ALTER TABLE "pending_invitations" ADD COLUMN "invited_by_platform_actor" text;--> statement-breakpoint
+ALTER TABLE "pending_invitations" ADD CONSTRAINT "pending_invitations_one_inviter" CHECK (not ("pending_invitations"."invited_by" is not null and "pending_invitations"."invited_by_platform_actor" is not null));

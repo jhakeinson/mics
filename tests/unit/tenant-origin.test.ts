@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { invitationLandingUrl, tenantOrigin } from "@/lib/tenant/origin";
+import {
+  invitationLandingUrl,
+  platformInvitationLandingUrl,
+  platformIssuedTenantOrigin,
+  tenantOrigin,
+} from "@/lib/tenant/origin";
 
 /**
  * Where §56.1 sends an invitee once they have set their credentials: their own
@@ -191,5 +196,62 @@ describe("where the invitation actually sends somebody", () => {
     expect(invitationLandingUrl(TENANT, request({ host: "evil.test" }))).toBe(
       `https://${TENANT}/sign-up`,
     );
+  });
+});
+
+/**
+ * §21.4's invitation is issued from the platform's own hostname into a
+ * municipality the actor named (#68), so the host never matches by
+ * construction — `platformRoute` refuses any request that resolved to a tenant
+ * at all (§20.2).
+ *
+ * Under `tenantOrigin`'s gate that means the fallback on every platform-issued
+ * invitation, which is #65's dead link reproduced: `https://sanroque.localhost`,
+ * no port, wrong scheme, nothing listening. The scheme and the port are the
+ * deployment's rather than either hostname's, so the platform variant takes
+ * them; the host is still the verified row's and never the caller's.
+ */
+describe("an invitation issued from the platform's hostname (#68)", () => {
+  it("keeps the port the platform request arrived on", () => {
+    expect(platformIssuedTenantOrigin(TENANT, request({ host: "localhost:3000" }))).toBe(
+      "http://sanroque.localhost:3000",
+    );
+  });
+
+  it("keeps the scheme a proxy declared", () => {
+    expect(
+      platformIssuedTenantOrigin(
+        CUSTOM,
+        request({ "x-forwarded-host": "mics.gov.ph", "x-forwarded-proto": "https" }),
+      ),
+    ).toBe("https://sanroque.gov.ph");
+  });
+
+  /**
+   * The host is composed from the verified row and never echoed from the
+   * header, which is the part that matters: a `Host` a caller controls cannot
+   * redirect an invitee anywhere.
+   *
+   * The port and the scheme *are* taken from it, unguarded, and that is stated
+   * rather than hidden. Only a `super_admin` reaches this function
+   * (`platformRoute`), and the only link they could bend with a forged `Host`
+   * is one on an invitation they are sending themselves — so the gate
+   * `tenantOrigin` carries would cost every local invitation its port to defend
+   * against nobody.
+   */
+  it("takes only the port and the scheme from the request, never the host", () => {
+    expect(
+      platformIssuedTenantOrigin(TENANT, request({ host: "evil.test:8443" })),
+    ).toBe("http://sanroque.localhost:8443");
+  });
+
+  it("falls back to the tenant's own origin when there is no inbound host", () => {
+    expect(platformIssuedTenantOrigin(TENANT, request({}))).toBe(`https://${TENANT}`);
+  });
+
+  it("still lands the invitee on their own municipality's sign-up page", () => {
+    expect(
+      platformInvitationLandingUrl(TENANT, request({ host: "localhost:3000" })),
+    ).toBe("http://sanroque.localhost:3000/sign-up");
   });
 });
