@@ -80,10 +80,11 @@ export type ClassificationThresholds = {
  * Exported so #76 refuses on the way in what this refuses on the way out. Two
  * copies would drift, and the drift has a direction that matters: a value the
  * write accepted and the read rejects is a municipality whose configured
- * policy silently does nothing. #76 has one rule to add on top of this and
- * not instead of it — the *pair* must not overlap, `minorMaxAge` below
- * `seniorMinAge` — because coherence is a property of two rows and this
- * schema only ever sees one. `classifyAge` documents what a read does with an
+ * policy silently does nothing. #76's write is
+ * `updateClassificationThresholdsInput` below, and it composes this rather
+ * than replacing it: the one rule it adds is that the *pair* must not overlap,
+ * which is a property of two rows and something this schema — which only ever
+ * sees one — cannot express. `classifyAge` documents what a read does with an
  * overlapping pair that got written before that check existed.
  *
  * The upper bound is the contract's own oldest recordable resident: a
@@ -96,6 +97,108 @@ export const classificationThresholdValue = z
   .int()
   .min(0)
   .max(MAX_RESIDENT_AGE_YEARS);
+
+/**
+ * The message an overlapping pair is refused with, and the field it is
+ * reported against (#76).
+ *
+ * Named rather than inlined because the same string has to be three things at
+ * once: the issue the editor shows against an input, the `fieldErrors` entry
+ * the route answers a non-browser caller with (ADR-0015), and what a test
+ * asserts. It says which way to move rather than restating the rule —
+ * "minorMaxAge < seniorMinAge" is true and unhelpful in a form field.
+ */
+export const OVERLAPPING_THRESHOLDS_MESSAGE =
+  "The oldest age for a minor must be below the youngest age for a senior citizen.";
+
+/** The input the pair is reported against, so the message lands on one input. */
+export const OVERLAPPING_THRESHOLDS_FIELD = "minorMaxAge";
+
+/**
+ * §40's two numbers, each within the bound a stored row is read through, and
+ * nothing said yet about the two of them together.
+ *
+ * The per-value bound is `classificationThresholdValue` and is deliberately
+ * not restated: it is the same schema the read path parses a stored row
+ * through, so a value this accepted and the read rejected — a municipality
+ * whose configured policy silently does nothing — cannot exist.
+ *
+ * Separate from the composite below so the route can apply the two halves in
+ * the order that lets it name a field on the wire: the pair rule is *our* copy
+ * and may travel as a `fieldErrors` entry (ADR-0015), while a zod message is
+ * authored against a schema and stays in the log (`src/lib/errors/map.ts`).
+ * There is still one statement of each rule — `overlappingThresholds` below is
+ * called by the composite and by the route, so neither can drift from the
+ * other.
+ */
+export const classificationThresholdPair = z.object({
+  minorMaxAge: classificationThresholdValue,
+  seniorMinAge: classificationThresholdValue,
+});
+
+export type ClassificationThresholdPair = z.infer<typeof classificationThresholdPair>;
+
+/**
+ * The one rule #76 adds: the refusal an overlapping pair earns, or `null` when
+ * the pair is coherent.
+ *
+ * A property of two numbers rather than of either — an administrator raising
+ * the minor age to 64 while the senior age is 60 has written something §40
+ * cannot mean, and neither number is wrong on its own. That is why the write
+ * takes both and never one: a patch naming one of them would have to be judged
+ * against whatever the other happens to be in the database, which is a refusal
+ * the caller cannot see the cause of, and one that could blame a value they
+ * never chose — the stored pair is not guaranteed coherent, and `classifyAge`
+ * documents what a read does with one that is not. ADR-0021 is the argument in
+ * full.
+ *
+ * Returned as the `fieldErrors` shape rather than as a boolean, in the shape
+ * `brandColourRefusal` returns for the same reason (#40): the two consumers —
+ * the schema below and the route — must attach the same message to the same
+ * field, and a boolean would leave each to spell that out for itself.
+ */
+export function overlappingThresholds(
+  pair: ClassificationThresholdPair,
+): Record<string, string> | null {
+  return pair.minorMaxAge < pair.seniorMinAge
+    ? null
+    : { [OVERLAPPING_THRESHOLDS_FIELD]: OVERLAPPING_THRESHOLDS_MESSAGE };
+}
+
+/**
+ * §40's thresholds as a municipal administrator may set them (#76) — the
+ * *pair*, and never one of them.
+ *
+ * The two rules above composed, which is what the editor parses: one call, one
+ * message per input, before anything is sent. `path` puts the overlap on an
+ * input rather than on the form, so it lands beside the number that has to
+ * move.
+ *
+ * The route deliberately does not use this composite. It applies the same two
+ * rules separately, so that the one refusal this ticket authors can reach a
+ * caller that is not the editor as a named field (see
+ * `src/app/api/settings/thresholds/route.ts`).
+ *
+ * Client-safe, like everything else in this file: zod and arithmetic, no
+ * database and no request (CODING_STANDARDS 6.6).
+ */
+export const updateClassificationThresholdsInput = classificationThresholdPair.superRefine(
+  (pair, ctx) => {
+    const refusal = overlappingThresholds(pair);
+
+    if (refusal !== null) {
+      ctx.addIssue({
+        code: "custom",
+        message: refusal[OVERLAPPING_THRESHOLDS_FIELD]!,
+        path: [OVERLAPPING_THRESHOLDS_FIELD],
+      });
+    }
+  },
+);
+
+export type UpdateClassificationThresholdsInput = z.infer<
+  typeof updateClassificationThresholdsInput
+>;
 
 /**
  * What §40 derives about one resident, on one day, under one municipality's

@@ -53,6 +53,10 @@ const EXPECTED: Record<string, readonly string[]> = {
     "org:report:export",
     "org:duplicate:read",
     "org:audit:read",
+    // #76: they read the threshold that produced a Senior classification and
+    // cannot move it, which is the split §21.3 needed two keys for
+    // (ADR-0021).
+    "org:setting:read",
   ],
   // Written out like the other three, not `[...ORGANIZATION_PERMISSIONS]`:
   // the module derives this role from that constant, so importing it here
@@ -86,16 +90,21 @@ const EXPECTED: Record<string, readonly string[]> = {
     "org:duplicate:merge",
     "org:feature_flag:read",
     "org:feature_flag:update",
+    "org:setting:read",
+    "org:setting:update",
   ],
 };
 
 /**
- * The six permissions #56 reserves to the tenant's administrator. Named here
- * because each one is a way to change who may act or what the tenant is —
- * membership, the barangay list, and whether a delegable capability is on.
+ * The permissions reserved to the tenant's administrator. Named here because
+ * each one is a way to change who may act or what the tenant is — membership,
+ * the barangay list, whether a delegable capability is on, and #76's
+ * classification thresholds, which redefine every resident's age group at once
+ * (ADR-0020, ADR-0021).
  */
 const MUNICIPAL_ADMIN_ONLY = [
   "org:feature_flag:update",
+  "org:setting:update",
   "org:user:invite",
   "org:user:update",
   "org:user:deactivate",
@@ -114,9 +123,12 @@ describe("the role-permission matrix", () => {
     );
   });
 
-  it("gives the municipal administrator all 27 of §21.3, and §21.3 still has 27", () => {
-    expect(permissionsForRole("org:municipal_admin").size).toBe(27);
-    expect(ORGANIZATION_PERMISSIONS).toHaveLength(27);
+  it("gives the municipal administrator all 29 of §21.3, and §21.3 still has 29", () => {
+    // 27 until #76, which added §21.3's two `org:setting:*` keys. The count is
+    // pinned rather than derived so a permission cannot be added to the union
+    // without the matrix being read again (CODING_STANDARDS 8.5).
+    expect(permissionsForRole("org:municipal_admin").size).toBe(29);
+    expect(ORGANIZATION_PERMISSIONS).toHaveLength(29);
   });
 
   it("draws every entry from §21.3's closed set", () => {
@@ -162,6 +174,30 @@ describe("the municipal employee", () => {
 describe("the reserved permissions", () => {
   it.each(MUNICIPAL_ADMIN_ONLY)("gives %s to the municipal administrator alone", (permission) => {
     expect(rolesHolding(permission)).toEqual(["org:municipal_admin"]);
+  });
+
+  it("splits reading a setting from writing one (#76, ADR-0021)", () => {
+    // The split is the reason §21.3 gained two keys rather than one: §40's
+    // classification is derived and stored nowhere (ADR-0020), so a municipal
+    // employee consolidating across barangays has to be able to see the
+    // threshold behind a Senior citizen without being able to move it.
+    expect(rolesHolding("org:setting:read")).toEqual([
+      "org:municipal_admin",
+      "org:municipal_employee",
+    ]);
+    expect(rolesHolding("org:setting:update")).toEqual(["org:municipal_admin"]);
+  });
+
+  it("gives neither barangay role a setting grant in either direction (#76)", () => {
+    for (const role of ["org:barangay_admin", "org:barangay_employee"] as const) {
+      const held = permissionsForRole(role);
+
+      // A barangay has no thresholds of its own: §40's pair is the whole
+      // municipality's policy, so a barangay administrator who is otherwise
+      // accountable for their unit still reaches nothing here.
+      expect(held.has("org:setting:read")).toBe(false);
+      expect(held.has("org:setting:update")).toBe(false);
+    }
   });
 
   it("puts org:feature_flag:update where §36's delegated write needs it", () => {

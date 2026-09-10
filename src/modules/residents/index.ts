@@ -31,6 +31,13 @@
  * every row through that file; there is no function anywhere that takes a
  * resident and a database, which is what makes a per-row threshold query
  * impossible to write by accident.
+ *
+ * §40's *write* is here too and its contract is not (#76).
+ * `updateClassificationThresholds` opens the transaction the audit row shares
+ * with the two settings rows (§84), so it belongs on the server;
+ * `updateClassificationThresholdsInput` is the shared zod contract the editor
+ * parses as well as the route, so it stays in `./classification.ts` with the
+ * per-value bound it composes.
  */
 export { RESIDENT_REGISTRY_FLAG } from "./capability";
 export {
@@ -39,7 +46,22 @@ export {
   RESIDENT_REGISTERED,
 } from "./registration";
 export { editResident, RESIDENT_UPDATED } from "./editing";
-export { resolveClassificationBasis } from "./thresholds";
+export {
+  resolveClassificationBasis,
+  resolveClassificationThresholds,
+  classificationThresholds,
+  MINOR_MAX_AGE_SETTING,
+  SENIOR_MIN_AGE_SETTING,
+  type ClassificationThresholdSource,
+  type ResolvedClassificationThresholds,
+  type ResolvedThreshold,
+} from "./thresholds";
+export {
+  updateClassificationThresholds,
+  CLASSIFICATION_THRESHOLDS_ENTITY_TYPE,
+  CLASSIFICATION_THRESHOLDS_UPDATED,
+  type ClassificationThresholdWrite,
+} from "./threshold-administration";
 export type { ResidentClassificationBasis } from "./classification";
 export {
   findResident,

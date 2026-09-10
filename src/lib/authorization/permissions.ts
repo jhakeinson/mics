@@ -48,6 +48,8 @@ export const ORGANIZATION_PERMISSIONS = [
   "org:duplicate:merge",
   "org:feature_flag:read",
   "org:feature_flag:update",
+  "org:setting:read",
+  "org:setting:update",
 ] as const;
 
 export type OrganizationPermission = (typeof ORGANIZATION_PERMISSIONS)[number];

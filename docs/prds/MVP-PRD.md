@@ -913,10 +913,19 @@ org:duplicate:merge
 
 org:feature_flag:read
 org:feature_flag:update
+
+org:setting:read
+org:setting:update
 ```
 
 Note `org:user:invite` rather than a create permission: users join through
 Clerk organization invitations, not application-native user creation (§56).
+
+`org:setting:*` governs the tenant's own configuration rows (§58's
+`system_settings`) — §40's classification thresholds first among them. Reading
+is separate from writing because a municipal employee consolidating across
+barangays has to be able to see the threshold that produced a Senior
+classification without being able to move it (ADR-0021).
 
 ---
 
