@@ -156,6 +156,20 @@ finds the id present and does nothing, and a failed write leaves no id behind
 to suppress the retry (§84).
 _Avoid_: Idempotency table, dedupe table, event log (that is the audit trail)
 
+**Organization Invitation**:
+The only way a person comes to exist in MICS (§56.1). A municipal
+administrator holding `org:user:invite` asks Clerk to invite an email address
+to the municipality's Organization with one of §21.2's roles; the invitee sets
+their own credentials, and the membership webhook writes their mirror row when
+they accept. Clerk's *application* invitation is a different object — it
+invites somebody to the instance rather than to an Organization — and MICS
+issues none. Two properties are load-bearing: the accept link never leaves the
+server, so the invitee is the one who joins; and the new member arrives with a
+role and **no barangay**, which is an absent scope and therefore no access
+(CODING_STANDARDS 1.4).
+_Avoid_: User creation (MICS creates none), account, signup, membership (that
+is what an accepted invitation becomes)
+
 **Scope Assignment**:
 Setting a user's role and barangay as §56.1's one operation — the role in Clerk,
 the barangay in MICS, presented to the administrator as a single action. It is
@@ -174,3 +188,4 @@ request (§16.5) — the revocation is the convergence, it is attempted after th
 closure has committed, and its failure is reported rather than allowed to reopen
 the account (ADR-0016).
 _Avoid_: Deletion (nothing is deleted), removal, offboarding
+
