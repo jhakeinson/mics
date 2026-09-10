@@ -1,5 +1,6 @@
 import type { Browser, BrowserContext, Page } from "@playwright/test";
 
+import { ROLE_LABELS } from "../../src/app/settings/users/labels";
 import { ERROR_MESSAGES } from "../../src/lib/errors/codes";
 
 import { expect, test } from "./fixtures/tenant";
@@ -17,9 +18,15 @@ import {
 } from "./fixtures/clerk-invitation";
 
 /**
- * Ticket #60 in a browser (PRD §56.1, §21.3, §22.1, §85): a colleague joins by
- * email, sets their own credentials, arrives in their municipality's portal —
- * and can do nothing at all until somebody assigns them a barangay.
+ * Tickets #60 and #65 in a browser (PRD §56.1, §21.3, §22.1, §85): a municipal
+ * administrator invites a colleague *from the screen*, the colleague sets their
+ * own credentials, arrives in their municipality's portal — and can do nothing
+ * at all until somebody assigns them a barangay.
+ *
+ * #65 moved the first step. The invitation used to be posted by the test
+ * itself, which proved the route and nothing about whether an administrator
+ * could reach it; it now goes through §56's form, so a build with the route and
+ * no screen fails here.
  *
  * This is the one assertion in the suite that watches a *person come into
  * existence*, and it is why it is a browser test rather than another
@@ -91,6 +98,9 @@ import {
  * (`src/app/api/audit-logs/authorize.ts`).
  */
 const BARANGAY_SCOPED_SURFACES = ["/api/audit-logs"];
+
+/** §56's management screen, which is where #65 put the invitation. */
+const USERS_SCREEN = "/settings/users";
 
 /**
  * The refusals a barangay-scoped surface may answer an unassigned member with,
@@ -196,38 +206,90 @@ test.describe("a colleague invited by email (§56.1)", () => {
   }
 
   /**
-   * Issues the invitation through the route under test, and never through
-   * Clerk: what is being proved is that §56's surface is what brings somebody
-   * in, so an invitation created by the harness would prove nothing about it.
+   * Issues the invitation the way an administrator does: from §56's screen
+   * (#65).
+   *
+   * Through the form and not through `request.post`, which is the whole of what
+   * #65 changed. The route was already proved by the integration suite and by
+   * this file's earlier shape; what was never proved is that a municipal
+   * administrator can reach it *at all* without opening a terminal. A test that
+   * posts the body itself would pass on a build with no form in it.
+   *
+   * Through the screen and never through Clerk, for the reason it always was:
+   * an invitation created by the harness would prove nothing about the surface
+   * under test.
+   *
+   * The response is read off the wire rather than asked for again, so the
+   * payload assertions below are about what the *form's own* request came
+   * back with.
    */
   async function issueInvitation(
     inviter: BrowserContext,
     emailAddress: string,
-    role: string,
+    role: keyof typeof ROLE_LABELS,
   ): Promise<{ id: string; emailAddress: string; role: string; expiresAt: string }> {
-    const response = await inviter.request.post("/api/users/invitations", {
-      // No organization, no municipality and no barangay: the contract has no
-      // field for any of them (§14, §56.1).
-      data: { emailAddress, role },
-    });
+    const page = await inviter.newPage();
 
-    expect(
-      response.status(),
-      `the invitation was refused: ${await response.text()}`,
-    ).toBe(201);
+    try {
+      await page.goto(USERS_SCREEN);
 
-    const { data } = (await response.json()) as {
-      data: { id: string; emailAddress: string; role: string; expiresAt: string };
-    };
+      await page.getByRole("button", { name: "Invite a colleague" }).click();
 
-    // The accept link is deliberately absent from the payload — see
-    // `src/app/api/users/invitations/payload.ts` — so that an administrator
-    // cannot join the address they invited.
-    expect(JSON.stringify(data)).not.toContain("ticket");
-    expect(JSON.stringify(data)).not.toContain("clerk.accounts.dev");
+      const dialog = page.getByRole("dialog");
 
-    return data;
+      await expect(dialog).toBeVisible();
+      // There is no barangay control, and its absence is §56.1 itself: a
+      // member arrives with a role and no barangay, and inviting somebody
+      // straight into a scope would invent an assignment nobody made.
+      await expect(dialog.getByLabel("Barangay")).toHaveCount(0);
+
+      await dialog.getByLabel("Email address").fill(emailAddress);
+      await dialog.getByLabel("Role").click();
+      // The label the screen shows for that role, from the screen's own map,
+      // so a rewording of the copy is not a broken test (§91).
+      await page.getByRole("option", { name: ROLE_LABELS[role] }).click();
+
+      const posted = page.waitForResponse(
+        (response) =>
+          response.url().includes("/api/users/invitations") &&
+          response.request().method() === "POST",
+      );
+
+      await dialog.getByRole("button", { name: "Send invitation" }).click();
+
+      const response = await posted;
+
+      expect(
+        response.status(),
+        `the invitation was refused: ${await response.text()}`,
+      ).toBe(201);
+
+      const { data } = (await response.json()) as {
+        data: { id: string; emailAddress: string; role: string; expiresAt: string };
+      };
+
+      // The accept link is deliberately absent from the payload — see
+      // `src/app/api/users/invitations/payload.ts` — so that an administrator
+      // cannot join the address they invited.
+      expect(JSON.stringify(data)).not.toContain("ticket");
+      expect(JSON.stringify(data)).not.toContain("clerk.accounts.dev");
+
+      // And the screen says what actually happened. The invitee is not staff
+      // yet — their mirror row arrives with the membership webhook (§16.3) and
+      // not with this request — so the list they are returned to must not show
+      // them, and must not imply it did.
+      await expect(dialog).toBeHidden();
+      await expect(page.getByText("They are not on this list yet.")).toBeVisible();
+      // Scoped to the table rather than the page: the toast names the address
+      // it was sent to, and it is the *staff list* that must not claim them.
+      await expect(page.getByRole("table").getByText(emailAddress)).toHaveCount(0);
+
+      return data;
+    } finally {
+      await page.close();
+    }
   }
+
 
   /**
    * The invitee's own sign-up, on their municipality's origin.

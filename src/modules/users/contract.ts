@@ -248,3 +248,29 @@ export const inviteUserInput = z.object({
 
 export type InviteUserInput = z.infer<typeof inviteUserInput>;
 
+
+/**
+ * The inputs an invitation's refusal can be about, so §56's form can attach a
+ * server message to the control that needs correcting (§85, ADR-0015).
+ *
+ * `USER_ASSIGNMENT_FIELDS`'s reasoning, applied to the other form: the keys are
+ * the request body's own vocabulary, and a key from a newer deployment is
+ * untrusted input like any other body — it must not become a control this build
+ * has no home for (CODING_STANDARDS 2.1).
+ *
+ * `emailAddress` alone, and the role's absence is the route's own shape rather
+ * than an oversight: both refusals that name a field are about the address —
+ * already a member, already invited (`alreadyInvolvedError`) — and a role the
+ * closed list refuses is a `ZodError`, which `mapErrorToContract` reports with
+ * no `fieldErrors` at all. A `role` key here would be a control waiting for a
+ * message nothing sends.
+ */
+export const INVITE_USER_FIELDS = ["emailAddress"] as const;
+
+export type InviteUserField = (typeof INVITE_USER_FIELDS)[number];
+
+const INVITE_FIELD_SET: ReadonlySet<string> = new Set(INVITE_USER_FIELDS);
+
+export function isInviteUserField(value: string): value is InviteUserField {
+  return INVITE_FIELD_SET.has(value);
+}

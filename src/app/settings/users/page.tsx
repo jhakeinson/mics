@@ -8,6 +8,7 @@ import { serverApiFetch } from "@/lib/api/server-fetch";
 import { DEFAULT_USER_PAGE_SIZE, userListQuery } from "@/modules/users/contract";
 
 import { userAccess } from "./access";
+import { InviteUserDialog } from "./invite-dialog";
 import { UserFilters } from "./user-filters";
 import { UserPagination } from "./user-pagination";
 import { UserTable } from "./user-table";
@@ -94,13 +95,23 @@ export default async function UsersPage({
 
   return (
     <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-8 px-6 py-16">
-      <header className="flex flex-col gap-2">
-        <h1 className="text-3xl font-semibold tracking-tight">Users</h1>
-        <p className="text-muted-foreground">
-          {access.municipalityWide
-            ? "Everyone who works in this municipality's system. A barangay role has no access at all until a barangay is assigned, so anyone marked as having none is still waiting on you."
-            : "Everyone working in your barangay. Roles and access are the municipality's to change."}
-        </p>
+      <header className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <div className="flex flex-col gap-2">
+          <h1 className="text-3xl font-semibold tracking-tight">Users</h1>
+          <p className="text-muted-foreground">
+            {access.municipalityWide
+              ? "Everyone who works in this municipality's system. A barangay role has no access at all until a barangay is assigned, so anyone marked as having none is still waiting on you."
+              : "Everyone working in your barangay. Roles and access are the municipality's to change."}
+          </p>
+        </div>
+        {/*
+          Beside the heading rather than in the table, because §56.1's
+          invitation is the screen's action and not a row's — and because it
+          leaves the administrator looking at the sentence above, which is where
+          the colleague they just invited will land. Who sees it is
+          `userManagementAccess`'s answer, not a second reading of the grants.
+        */}
+        {access.mayInvite ? <InviteUserDialog /> : null}
       </header>
 
       <UserFilters

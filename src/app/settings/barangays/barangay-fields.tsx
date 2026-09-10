@@ -2,7 +2,7 @@
 
 import type { ZodError } from "zod";
 
-import { reportApiFailure } from "@/components/failure/report-api-failure";
+import { reportWriteFailure as reportFieldedFailure } from "@/components/failure/field-errors";
 import type { ApiErrorPayload } from "@/lib/errors/contract";
 import {
   Field,
@@ -77,52 +77,22 @@ export function fieldMessages(error: ZodError): BarangayFieldErrors {
 }
 
 /**
- * The server's field-level answer, as messages on this form's inputs (§85).
+ * Reports a failed write the one way both of §55's forms report one, which is
+ * the one way every form reports one (§85).
  *
- * This is the half of validation the browser cannot do for itself: it parses
- * the same zod contract the route parses, so the only refusals left are the ones
- * that took the database to discover — §60's "this municipality already has a
+ * The decision is `@/components/failure/field-errors`'s and the only thing this
+ * form contributes is which field names are its own. The half of validation the
+ * browser cannot do for itself lands here: the create and the edit parse the
+ * same zod contract the route parses, so the only refusal left is the one that
+ * took the database to discover — §60's "this municipality already has a
  * barangay with this name", which is true of a name that is perfectly valid one
  * municipality over.
- *
- * Keys the contract does not recognise are dropped rather than shown: they
- * arrived over HTTP and a name from a newer deployment has no input here to
- * attach to (CODING_STANDARDS 2.1). `null` means the failure blamed no field
- * this form owns, and the caller falls back to reporting `error.message`.
- */
-function serverFieldMessages(
-  error: ApiErrorPayload,
-): BarangayFieldErrors | null {
-  const messages = Object.entries(error.fieldErrors ?? {}).filter(([field]) =>
-    isBarangayField(field),
-  );
-
-  return messages.length === 0 ? null : Object.fromEntries(messages);
-}
-
-/**
- * Reports a failed write the one way both forms report one.
- *
- * One report and not both: a message already sitting on the input it is about
- * does not also need a toast, and a failure that blamed no field this form owns
- * has nowhere else to be shown, so it goes to §85's toast carrying the
- * correlation id. Here rather than in each form because the create and the edit
- * had the same six lines, and two copies is how one of them comes to report a
- * duplicate name as a toast the administrator cannot act on.
  */
 export function reportWriteFailure(
   error: ApiErrorPayload,
   setErrors: (errors: BarangayFieldErrors) => void,
 ): void {
-  const blamed = serverFieldMessages(error);
-
-  if (blamed === null) {
-    reportApiFailure(error);
-
-    return;
-  }
-
-  setErrors(blamed);
+  reportFieldedFailure(error, isBarangayField, setErrors);
 }
 
 export function BarangayFieldInputs({

@@ -101,14 +101,25 @@ export function requireUserDeactivator(context: RequestContext): ScopedRequestCo
  * control is a UX decision either way; the route handler is the enforcement.
  */
 export type UserManagementAccess = {
+  readonly mayInvite: boolean;
   readonly mayAssign: boolean;
   readonly mayDeactivate: boolean;
 };
 
+/**
+ * `mayInvite` mirrors `requireUserInviter`, which lives beside the invitation
+ * route rather than here — the permission and the municipality-wide scope, the
+ * same pair, read as booleans. It is derived here rather than in the screen so
+ * §56's page and §56.1's handler cannot come to different readings of the same
+ * grants: `org:barangay_admin` holds `org:user:read` and not `org:user:invite`
+ * (§21.3), so they see the staff list and no invite control, and the route
+ * refuses them independently either way (§63, CODING_STANDARDS 1.6).
+ */
 export function userManagementAccess(context: RequestContext): UserManagementAccess {
   const municipalityWide = context.scope?.kind === "MUNICIPALITY";
 
   return {
+    mayInvite: municipalityWide && hasPermission(context, "org:user:invite"),
     mayAssign: municipalityWide && hasPermission(context, "org:user:update"),
     mayDeactivate: municipalityWide && hasPermission(context, "org:user:deactivate"),
   };
