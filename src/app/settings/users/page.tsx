@@ -110,8 +110,12 @@ export default async function UsersPage({
           leaves the administrator looking at the sentence above, which is where
           the colleague they just invited will land. Who sees it is
           `userManagementAccess`'s answer, not a second reading of the grants.
+
+          The roster is the same one the assignment dialog is built from, read
+          once for the page: the invitation now offers a barangay too (#66), and
+          a second read on the client would be the same rows twice.
         */}
-        {access.mayInvite ? <InviteUserDialog /> : null}
+        {access.mayInvite ? <InviteUserDialog barangays={barangays} /> : null}
       </header>
 
       <UserFilters

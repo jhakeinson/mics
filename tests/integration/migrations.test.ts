@@ -20,6 +20,7 @@ const MIGRATED_TABLES = [
   "municipalities",
   "municipality_branding",
   "municipality_domains",
+  "pending_invitations",
   "processed_webhook_events",
   "system_settings",
   "users",

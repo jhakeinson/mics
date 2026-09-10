@@ -15,6 +15,7 @@ import {
   barangays,
   featureFlags,
   municipalities,
+  pendingInvitations,
   systemSettings,
   users,
 } from "@/db/schema";
@@ -258,6 +259,8 @@ const INVITEE = "ana.reyes@sanroque.gov.ph";
 let sanRoqueId = "";
 let exampleCityId = "";
 let sanRoqueBarangayId = "";
+let sanRoqueInactiveBarangayId = "";
+let exampleCityBarangayId = "";
 
 type ErrorBody = {
   error: {
@@ -357,6 +360,9 @@ const inviteInput = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
+const pendingRows = () =>
+  db.select().from(pendingInvitations).orderBy(pendingInvitations.createdAt);
+
 const invitationAudit = () =>
   db
     .select()
@@ -424,13 +430,21 @@ beforeEach(async () => {
 
   await db.delete(users);
 
-  const [barangay] = await db
-    .select({ id: barangays.id })
-    .from(barangays)
-    .where(eq(barangays.municipalityId, sanRoqueId))
-    .limit(1);
+  // By status rather than by position: the seed ships each municipality with an
+  // inactive barangay of its own (§55), and #66's refusals turn on exactly that
+  // difference.
+  const [sanRoqueRoster, exampleCityRoster] = await Promise.all(
+    [sanRoqueId, exampleCityId].map((municipalityId) =>
+      db
+        .select({ id: barangays.id, status: barangays.status })
+        .from(barangays)
+        .where(eq(barangays.municipalityId, municipalityId)),
+    ),
+  );
 
-  sanRoqueBarangayId = barangay!.id;
+  sanRoqueBarangayId = sanRoqueRoster!.find((row) => row.status === "ACTIVE")!.id;
+  sanRoqueInactiveBarangayId = sanRoqueRoster!.find((row) => row.status === "INACTIVE")!.id;
+  exampleCityBarangayId = exampleCityRoster!.find((row) => row.status === "ACTIVE")!.id;
 });
 
 afterEach(() => {
@@ -814,6 +828,281 @@ describe("the audit row (§46)", () => {
     expect(body.error.code).toBe("INTERNAL_ERROR");
     expect(body.error.correlationId).toBe(CORRELATION_ID);
     expect(await invitationAudit()).toEqual([]);
+  });
+});
+
+
+/**
+ * #66 (ADR-0017): the barangay chosen in the same action as the role.
+ *
+ * The reversal of #60's decision, driven at the route seam. What the *arrival*
+ * then does with the recorded scope is
+ * `tests/integration/clerk-membership-webhook.test.ts`.
+ */
+describe("choosing the invitee's barangay at invite time (§56.1)", () => {
+  it("records the scope against the invitation, and writes no mirror row", async () => {
+    await asSanRoqueAdmin();
+
+    const response = await invite(inviteInput({ barangayId: sanRoqueBarangayId }));
+    const { data } = (await response.json()) as InvitationBody;
+    const [actor] = await db.select().from(users).where(eq(users.clerkUserId, ACTOR));
+
+    expect(response.status).toBe(201);
+    expect(await pendingRows()).toMatchObject([
+      {
+        // Keyed by Clerk's own invitation id, which is what §56's screen
+        // revokes by (ADR-0017).
+        clerkInvitationId: data!.id,
+        municipalityId: sanRoqueId,
+        emailAddress: INVITEE,
+        role: BARANGAY_ADMIN,
+        barangayId: sanRoqueBarangayId,
+        // The actor and the role they held: the audit row the *webhook* writes
+        // for a dropped scope has no session to take them from (§46).
+        invitedBy: actor!.id,
+        invitedByRole: MUNICIPAL_ADMIN,
+        resolvedAt: null,
+        clerkUserId: null,
+        droppedReason: null,
+      },
+    ]);
+    // §56.1's premise is untouched: there is still no user, and no scope
+    // anybody can act on.
+    expect(await db.select().from(users)).toHaveLength(1);
+  });
+
+  /**
+   * The criterion that keeps §56.1's guarantee: unchosen stays legal, and it is
+   * recorded as *unchosen* rather than defaulted to anything
+   * (CODING_STANDARDS 1.4).
+   */
+  it("records no barangay when none was chosen", async () => {
+    await asSanRoqueAdmin();
+
+    expect((await invite(inviteInput())).status).toBe(201);
+    expect(await pendingRows()).toMatchObject([{ barangayId: null }]);
+  });
+
+  it("records the scope in the audit row beside the address and the role (§46)", async () => {
+    await asSanRoqueAdmin();
+
+    const response = await invite(inviteInput({ barangayId: sanRoqueBarangayId }));
+    const { data } = (await response.json()) as InvitationBody;
+    const [row] = await invitationAudit();
+
+    expect(row!.newValues).toEqual({
+      emailAddress: INVITEE,
+      role: BARANGAY_ADMIN,
+      barangayId: sanRoqueBarangayId,
+      clerkInvitationId: data!.id,
+    });
+    // The event happened to the municipality: nobody is in that barangay yet,
+    // and naming it here would attribute the event to a unit that took no part
+    // in it.
+    expect(row).toMatchObject({ barangayId: null });
+  });
+
+  /**
+   * An audit row is a diff and not a snapshot (§46, `buildAuditDiff`): a key
+   * whose value did not move is absent from all three columns. So an invitation
+   * that chose no barangay records no barangay — there was no decision to
+   * record — and the trail still reads correctly, because a scope that *was*
+   * chosen is named and one that was not is not claimed.
+   */
+  it("names no scope in the audit row when none was chosen", async () => {
+    await asSanRoqueAdmin();
+    await invite(inviteInput());
+
+    const [row] = await invitationAudit();
+
+    expect(row!.changedFields).toEqual(["emailAddress", "role", "clerkInvitationId"]);
+    expect(row!.newValues).not.toHaveProperty("barangayId");
+  });
+
+  /**
+   * The lifecycle's housekeeping half (ADR-0017): an expired row already scopes
+   * nobody, and the next invitation is where it stops taking up space.
+   */
+  it("prunes this municipality's expired and spent rows as it goes", async () => {
+    await db.insert(pendingInvitations).values([
+      {
+        clerkInvitationId: "orginv_expired",
+        municipalityId: sanRoqueId,
+        emailAddress: "lapsed@sanroque.gov.ph",
+        role: BARANGAY_ADMIN,
+        barangayId: sanRoqueBarangayId,
+        expiresAt: new Date("2020-01-01T00:00:00.000Z"),
+      },
+      {
+        clerkInvitationId: "orginv_spent",
+        municipalityId: sanRoqueId,
+        emailAddress: "arrived@sanroque.gov.ph",
+        role: BARANGAY_ADMIN,
+        barangayId: sanRoqueBarangayId,
+        expiresAt: new Date("2026-10-10T00:00:00.000Z"),
+        resolvedAt: new Date("2026-09-01T00:00:00.000Z"),
+        clerkUserId: "user_2arrived",
+      },
+      {
+        clerkInvitationId: "orginv_dropped",
+        municipalityId: sanRoqueId,
+        emailAddress: "unscoped@sanroque.gov.ph",
+        role: BARANGAY_ADMIN,
+        barangayId: sanRoqueBarangayId,
+        expiresAt: new Date("2026-10-10T00:00:00.000Z"),
+        resolvedAt: new Date("2026-09-01T00:00:00.000Z"),
+        clerkUserId: "user_2unscoped",
+        droppedReason: "BARANGAY_INACTIVE",
+      },
+      {
+        clerkInvitationId: "orginv_explained",
+        municipalityId: sanRoqueId,
+        emailAddress: "assigned@sanroque.gov.ph",
+        role: BARANGAY_ADMIN,
+        barangayId: sanRoqueBarangayId,
+        expiresAt: new Date("2026-10-10T00:00:00.000Z"),
+        resolvedAt: new Date("2026-09-01T00:00:00.000Z"),
+        clerkUserId: "user_2assigned",
+        droppedReason: "BARANGAY_INACTIVE",
+      },
+      {
+        clerkInvitationId: "orginv_othertenant",
+        municipalityId: exampleCityId,
+        emailAddress: "lapsed@examplecity.gov.ph",
+        role: BARANGAY_ADMIN,
+        barangayId: exampleCityBarangayId,
+        expiresAt: new Date("2020-01-01T00:00:00.000Z"),
+      },
+    ]);
+
+    // The member behind `orginv_explained` has since been given a barangay, so
+    // their explanation explains nothing any more.
+    await mirrorMembership(db, {
+      municipalityId: sanRoqueId,
+      clerkOrgId: SAN_ROQUE_ORG,
+      clerkUserId: "user_2assigned",
+      role: BARANGAY_ADMIN,
+      barangayId: sanRoqueBarangayId,
+    });
+    // And the member behind `orginv_dropped` is still waiting on one.
+    await mirrorMembership(db, {
+      municipalityId: sanRoqueId,
+      clerkOrgId: SAN_ROQUE_ORG,
+      clerkUserId: "user_2unscoped",
+      role: BARANGAY_ADMIN,
+      barangayId: null,
+    });
+
+    await asSanRoqueAdmin();
+    await invite(inviteInput());
+
+    const remaining = (await pendingRows()).map((row) => row.clerkInvitationId);
+
+    // Gone: expired, spent with nothing to explain, and the explanation whose
+    // member now has a barangay — a warning that outlived its truth would
+    // reappear the next time they were unassigned.
+    expect(remaining).not.toContain("orginv_expired");
+    expect(remaining).not.toContain("orginv_spent");
+    expect(remaining).not.toContain("orginv_explained");
+    // Kept: the only record of a scope that was dropped for a member who is
+    // still unassigned, which §56's list reads to explain them.
+    expect(remaining).toContain("orginv_dropped");
+    // Another municipality's row is not this request's to tidy (§14,
+    // CODING_STANDARDS 1.2).
+    expect(remaining).toContain("orginv_othertenant");
+  });
+});
+
+/**
+ * CODING_STANDARDS 8.2 again, for #66's own rules: each refusal is enforced
+ * against the *rows* rather than only in the form, and each one leaves nothing
+ * behind — no invitation in Clerk, no pending row, no audit row.
+ */
+describe("a barangay the invitation may not name (§14, §22.1, §47)", () => {
+  const refuses = async (body: unknown, message?: string) => {
+    const response = await invite(body);
+    const errorBody = (await response.json()) as ErrorBody;
+
+    expect(response.status).toBe(422);
+    expect(errorBody.error.code).toBe("VALIDATION_FAILED");
+
+    if (message !== undefined) {
+      expect(errorBody.error.fieldErrors).toEqual({ barangayId: message });
+    }
+
+    // Refused before Clerk is reached, so there is nothing to revoke.
+    expect(clerk.invitations).toEqual([]);
+    expect(await pendingRows()).toEqual([]);
+    expect(await invitationAudit()).toEqual([]);
+  };
+
+  it("refuses another municipality's barangay without confirming it exists", async () => {
+    await asSanRoqueAdmin();
+
+    await refuses(
+      inviteInput({ barangayId: exampleCityBarangayId }),
+      "Choose one of this municipality's barangays.",
+    );
+  });
+
+  it("refuses an id that names no barangay at all, identically", async () => {
+    await asSanRoqueAdmin();
+
+    // §15 and CODING_STANDARDS 7.2: the two answers must be the same answer, or
+    // the difference between them is a way to probe another tenant's rows.
+    await refuses(
+      inviteInput({ barangayId: "01a08433-afb9-708e-84b1-eb74a6311c28" }),
+      "Choose one of this municipality's barangays.",
+    );
+  });
+
+  /**
+   * An inactive barangay is assignable nowhere else in the system — `PATCH
+   * /api/users/[id]` refuses one (§47) — so an invitation that could name one
+   * would be a back door around that rule.
+   */
+  it("refuses a deactivated barangay of its own municipality", async () => {
+    await asSanRoqueAdmin();
+
+    await refuses(
+      inviteInput({ barangayId: sanRoqueInactiveBarangayId }),
+      "This barangay is deactivated and no longer accepts records, so nobody can be assigned to it.",
+    );
+  });
+
+  /**
+   * Refused at the boundary, by the contract's own refinement, which is why no
+   * `fieldErrors` come back: a `ZodError` is reported with none
+   * (`mapErrorToContract`), and the message on the picker is the one the
+   * *browser's* parse of the same contract produces — the form and the route
+   * parse one schema, which is the whole of CODING_STANDARDS 2.4 here.
+   * `requireScopableBarangay` refuses the same combination against the rows for
+   * a caller that is not the form, and `PATCH /api/users/[id]` is where that
+   * message is shown.
+   */
+  it.each(["org:municipal_admin", "org:municipal_employee"])(
+    "refuses a barangay supplied with %s",
+    async (role) => {
+      await asSanRoqueAdmin();
+
+      await refuses(inviteInput({ role, barangayId: sanRoqueBarangayId }));
+    },
+  );
+
+  it("still invites a municipality-wide role that names no barangay", async () => {
+    await asSanRoqueAdmin();
+
+    expect((await invite(inviteInput({ role: MUNICIPAL_ADMIN }))).status).toBe(201);
+    expect(await pendingRows()).toMatchObject([{ barangayId: null }]);
+  });
+
+  it("refuses a barangay id that is not an id, before it reaches a query", async () => {
+    await asSanRoqueAdmin();
+
+    const response = await invite(inviteInput({ barangayId: "the second one" }));
+
+    expect(response.status).toBe(422);
+    expect(clerk.invitations).toEqual([]);
   });
 });
 

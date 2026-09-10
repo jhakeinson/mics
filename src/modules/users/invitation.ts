@@ -3,11 +3,14 @@ import type { TenantRequestContext } from "@/lib/auth/tenant-request-context";
 import { AppError } from "@/lib/errors/app-error";
 import { buildAuditDiff, writeAuditLog } from "@/modules/audit";
 
+import { requireScopableBarangay } from "./barangay-scope";
 import type {
   InvitationRequest,
   IssuedInvitation,
   OrganizationInvitationIssuer,
 } from "./clerk-invitations";
+import { USER_INVITATION_ENTITY_TYPE } from "./invited-scope";
+import { insertPendingInvitation, prunePendingInvitations } from "./pending-invitations";
 
 /**
  * §56.1, in one function: MICS never creates a user, so a colleague arrives by
@@ -16,29 +19,36 @@ import type {
  * user into existence — §21.3 declares `org:user:invite` and deliberately no
  * create permission.
  *
- * What the invitee can do between accepting and being assigned a barangay is
- * *nothing*, and none of it is decided here. The membership webhook (§16.3)
- * writes their mirror row with `barangay_id` null, `resolveScope` reads a
- * barangay-scoped role with no barangay as `null`, and `requireScope` refuses
- * on that (§22.1, CODING_STANDARDS 1.4). An unfinished setup is not a
- * privilege escalation because the absent scope denies rather than widens, and
- * this operation's part in that is to add nothing — it assigns no barangay and
- * writes no mirror row.
+ * The administrator may choose the invitee's barangay in the same action, for a
+ * barangay-level role (#66, ADR-0017). What that adds is a *record of their
+ * choice* and nothing else: this operation still writes no mirror row and
+ * assigns no scope, because there is nobody to assign one to. The barangay goes
+ * into `pending_invitations`, and the membership webhook — still the mirror's
+ * only writer (§16.3, ADR-0005) — applies it when the member actually arrives.
+ *
+ * So what the invitee can do between accepting and having a scope is unchanged,
+ * and it is *nothing*. A member who arrives with no barangay — because none was
+ * chosen, or because the one that was is no longer assignable — has a mirror row
+ * with `barangay_id` null; `resolveScope` reads a barangay-scoped role with no
+ * barangay as `null`, and `requireScope` refuses on that (§22.1,
+ * CODING_STANDARDS 1.4). The absent scope denies rather than widens, which is
+ * what makes an unfinished setup not a privilege escalation.
  *
  * Two systems, and no pretence that they are one. The invitation is Clerk's
- * and cannot be rolled back; the audit row is ours. See `inviteUser` for the
- * ordering that follows from it.
+ * and cannot be rolled back; the pending row and the audit row are ours. See
+ * `inviteUser` for the ordering that follows from it.
  */
 
 /**
- * §46's entity type. Not `user`: there is no user yet, which is §56.1's whole
- * premise, and a trail saying otherwise would claim a row that appears only
- * when the invitee accepts. The action below is in §56's own vocabulary
- * ("Invite"), so "who let this person in" is one grep.
+ * §37's event name for this write, in §56's own vocabulary ("Invite"), so "who
+ * let this person in" is one grep.
+ *
+ * The entity type it is written against is `USER_INVITATION_ENTITY_TYPE` and
+ * not `user`: there is no user yet, which is §56.1's whole premise, and a trail
+ * saying otherwise would claim a row that appears only when the invitee
+ * accepts. It lives in `./invited-scope` because the webhook writes a second
+ * event against the same entity and must not import this file (#66).
  */
-export const USER_INVITATION_ENTITY_TYPE = "user_invitation";
-
-/** §37's event name for this write. */
 export const USER_INVITED = "user.invited";
 
 /**
@@ -58,40 +68,70 @@ export const USER_INVITED = "user.invited";
  * in, and with what authority" answerable after that actor has been promoted or
  * deactivated.
  *
- * The barangay is absent because there is not one. That is §56.1's whole point
- * rather than an omission: the invitee's scope is assigned later, and the
- * assignment is its own auditable event.
+ * The barangay is here, and it used to be absent on the grounds that there was
+ * not one (#66). It is the third thing the actor chose, so §46's "who let this
+ * person in, and with what" is incomplete without it — and a scope the webhook
+ * later drops is a *second* event against the same invitation
+ * (`USER_INVITATION_SCOPE_DROPPED`), which only reads as a change because this
+ * row said what was chosen.
+ *
+ * Null when none was chosen, which is a real value rather than an omission: it
+ * is what the trail says about a member who was deliberately left for a later
+ * assignment (§56.1).
  */
-function auditableValues(invitation: IssuedInvitation) {
+function auditableValues(invitation: IssuedInvitation, barangayId: string | null) {
   return {
     emailAddress: invitation.emailAddress,
     role: invitation.role,
+    barangayId,
     clerkInvitationId: invitation.id,
   };
 }
 
 /**
- * Invites one colleague, and records who did it (§56.1, §46).
+ * The barangay the invitee will arrive in, and who chose it (#66).
  *
- * The order is Clerk first, then the audit row, and it is the only order
- * available. An invitation Clerk has accepted cannot be un-sent by rolling a
- * Postgres transaction back, so writing the audit row first would mean a
- * trail claiming an invitation that a failed Clerk call never issued — a
- * record of something that did not happen, which is worse than the reverse. It
- * also means the row can carry Clerk's own invitation id, which is what §56's
- * screen revokes by.
+ * Separate from `InvitationRequest`, which is Clerk's four fields, because the
+ * barangay is not Clerk's and never travels there: §22.1 is that Clerk carries
+ * the role and MICS carries the scope, and a field on the Clerk request would
+ * be the first place that stopped being true.
+ */
+export type InvitedScope = {
+  /** Null when none was chosen, which stays legal and means no access (§56.1). */
+  readonly barangayId: string | null;
+};
+
+/**
+ * Invites one colleague, records the scope chosen for them, and records who did
+ * it (§56.1, §46, ADR-0017).
  *
- * The residual window is the audit row failing after Clerk accepted, and it is
- * stated rather than hidden: the administrator is told the request failed, the
- * log names the invitation that is nonetheless outstanding, and the invitation
- * is revocable in Clerk. It cannot be closed from here — the one thing that
- * would close it is a transaction Clerk could join.
+ * The barangay is checked *before* Clerk is asked for anything, and that order
+ * is the point: a barangay this municipality cannot scope somebody to — another
+ * tenant's, a deactivated one, one beside a municipality-wide role — is refused
+ * with nothing sent and nobody invited (`requireScopableBarangay`). The
+ * alternative is an invitation an administrator has to revoke because the form
+ * told them about their mistake afterwards.
  *
- * The transaction is still a transaction, for one row, deliberately
- * (CODING_STANDARDS 4.2): the moment §56's screen writes anything of its own
- * beside the invitation, the row and its audit entry are already committing
- * together rather than needing to be retrofitted into a transaction that was
- * never opened.
+ * Then Clerk, then the two MICS rows, and that order is the only one available.
+ * An invitation Clerk has accepted cannot be un-sent by rolling a Postgres
+ * transaction back, so writing our rows first would mean a pending scope and a
+ * trail claiming an invitation that a failed Clerk call never issued — a record
+ * of something that did not happen, which is worse than the reverse. It also
+ * means both rows can carry Clerk's own invitation id, which is what §56's
+ * screen revokes by and what the pending row is keyed by.
+ *
+ * The pending row and the audit row commit together (§84,
+ * CODING_STANDARDS 4.2), which is what the transaction was opened for before
+ * there was a second row in it: a scope recorded with nothing in the trail
+ * saying who chose it would be an assignment with no author.
+ *
+ * The residual window is the same one as before and is stated rather than
+ * hidden: our rows failing after Clerk accepted. The administrator is told the
+ * request failed, the log names the invitation that is nonetheless outstanding,
+ * and it is revocable in Clerk — where revoking it also removes the pending
+ * row, if there is one, through `organizationInvitation.revoked`. What cannot
+ * happen is a scope surviving without its trail, or either surviving a refused
+ * invitation.
  */
 export async function inviteUser(
   context: TenantRequestContext,
@@ -100,9 +140,17 @@ export async function inviteUser(
   // `InvitationRequest` itself rather than a second type of the same four
   // fields: the route composes the validated body with the organization and
   // the landing URL it derived from the *hostname*, and what this function
-  // adds to that is the audit row, not another shape.
+  // adds to that is the two MICS rows, not another shape.
   request: InvitationRequest,
+  scope: InvitedScope,
 ): Promise<IssuedInvitation> {
+  // Against the rows, and against the *hostname's* tenant: the id is a caller's
+  // input and an id is not an authorization (§14, §63,
+  // CODING_STANDARDS 1.1, 1.6). The contract has already refused a barangay
+  // beside a municipality-wide role at the boundary; this refuses it again,
+  // here, where the rows are.
+  await requireScopableBarangay(context, db, { role: request.role, ...scope });
+
   const outcome = await issue(request);
 
   if (outcome.kind !== "ISSUED") {
@@ -113,30 +161,48 @@ export async function inviteUser(
 
   try {
     await db.transaction(async (tx) => {
+      await insertPendingInvitation(context, tx, {
+        clerkInvitationId: invitation.id,
+        emailAddress: invitation.emailAddress,
+        role: invitation.role,
+        barangayId: scope.barangayId,
+        expiresAt: invitation.expiresAt,
+      });
+
       await writeAuditLog(context, tx, {
         entityType: USER_INVITATION_ENTITY_TYPE,
         // Null, and `auditableValues` says why: the column is a MICS uuid and
         // the invitation is Clerk's.
         entityId: null,
-        // No barangay. The event happened to the municipality — nobody has a
-        // barangay yet, which is what §56.1 is about — and naming the actor's
-        // would attribute it to a unit that took no part in it.
+        // No barangay, even when one was chosen. `audit_logs.barangay_id` is
+        // the scope the event *happened in* (§46), and this one happened to the
+        // municipality: there is no member in that barangay yet, and there may
+        // never be. The chosen barangay is a value in the diff, where it reads
+        // as the decision it is.
         barangayId: null,
         action: USER_INVITED,
         // Against `null`, which `buildAuditDiff` reads as a create: the row
         // names what was chosen rather than a change from values that never
         // existed.
-        diff: buildAuditDiff(null, auditableValues(invitation)),
+        diff: buildAuditDiff(null, auditableValues(invitation, scope.barangayId)),
       });
+
+      // Last, and in the same transaction, because it is housekeeping rather
+      // than part of the invitation: this municipality's expired and spent rows
+      // (ADR-0017). A failure here would roll the invitation's own rows back,
+      // which is why it is a `delete` over one municipality's handful of rows
+      // and not a scan.
+      await prunePendingInvitations(context, tx, new Date());
     });
   } catch (cause) {
     throw new AppError("INTERNAL_ERROR", {
-      detail: "The invitation was issued in Clerk and its audit row was not written",
+      detail: "The invitation was issued in Clerk and its MICS rows were not written",
       // The one fact the log has that nothing else does: which outstanding
       // invitation is unrecorded, so an operator can revoke it (§86).
       logFields: {
         clerkInvitationId: invitation.id,
         clerkOrgId: request.clerkOrgId,
+        barangayId: scope.barangayId,
       },
       cause,
     });

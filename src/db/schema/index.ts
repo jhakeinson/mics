@@ -6,6 +6,7 @@ export * from "./feature-flags";
 export * from "./municipalities";
 export * from "./municipality-branding";
 export * from "./municipality-domains";
+export * from "./pending-invitations";
 export * from "./processed-webhook-events";
 export * from "./system-settings";
 export * from "./users";

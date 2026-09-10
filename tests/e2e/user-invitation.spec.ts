@@ -262,16 +262,37 @@ test.describe("a colleague invited by email (§56.1)", () => {
       const dialog = page.getByRole("dialog");
 
       await expect(dialog).toBeVisible();
-      // There is no barangay control, and its absence is §56.1 itself: a
-      // member arrives with a role and no barangay, and inviting somebody
-      // straight into a scope would invent an assignment nobody made.
-      await expect(dialog.getByLabel("Barangay")).toHaveCount(0);
 
       await dialog.getByLabel("Email address").fill(emailAddress);
       await dialog.getByLabel("Role").click();
       // The label the screen shows for that role, from the screen's own map,
       // so a rewording of the copy is not a broken test (§91).
       await page.getByRole("option", { name: ROLE_LABELS[role] }).click();
+
+      /*
+       * There *is* a barangay control now (#66, ADR-0017), and it is left
+       * alone — which is the state the rest of this file is about. Choosing a
+       * barangay at invite time is a convenience and never a requirement, so
+       * an administrator who does not use it invites somebody who arrives
+       * scoped to nothing and is refused everywhere (§56.1,
+       * CODING_STANDARDS 1.4). That is the property under test below, and it
+       * has to hold on the form as it is opened rather than only on a body
+       * hand-written by a harness.
+       *
+       * Enabled for a barangay-level role and disabled for a municipality-wide
+       * one, which is the UX half of §22.1's rule; the route refuses the
+       * combination independently
+       * (`tests/integration/user-invitation.test.ts`).
+       */
+      const barangay = dialog.getByLabel("Barangay");
+
+      await expect(barangay).toBeVisible();
+
+      if (role.startsWith("org:barangay_")) {
+        await expect(barangay).toBeEnabled();
+      } else {
+        await expect(barangay).toBeDisabled();
+      }
 
       const posted = page.waitForResponse(
         (response) =>
