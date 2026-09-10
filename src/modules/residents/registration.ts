@@ -46,17 +46,24 @@ export const RESIDENT_REGISTERED = "resident.created";
  * carries all three in its own columns, and the timestamps are absent because
  * they are the row's own record of the write rather than anybody's change.
  *
- * **The mobile number and its normalization are deliberately absent**, and
- * this is the one non-obvious omission. §73 asks for data minimization and
- * least-privilege access, and #73 requires the number to be on the wire only
- * for a caller holding `org:resident:update` — but the audit trail is a
- * *different* surface with a different grant (`org:audit:read`), held by a
- * municipal employee who is explicitly not entitled to the number. Copying it
- * into `new_values` would hand it to them through a side door and defeat the
- * rule at the surface that enforces it. The trail still records that this
- * actor registered this resident, at this time, with everything about them
- * that is not a protected contact detail; the number itself lives on the row,
- * behind the permission check that governs it.
+ * **The mobile number's value is deliberately absent, and its presence is
+ * not**, which is the one non-obvious entry here. §73 asks for data
+ * minimization and least-privilege access, and #73 requires the number to be
+ * on the wire only for a caller holding `org:resident:update` — but the audit
+ * trail is a *different* surface with a different grant (`org:audit:read`),
+ * held by a municipal employee who is explicitly not entitled to the number.
+ * Copying it into `new_values` would hand it to them through a side door and
+ * defeat the rule at the surface that enforces it.
+ *
+ * Recording nothing at all would go too far the other way: §46 and #7's story
+ * 21 want every change attributable, and a contact detail that appeared with
+ * nobody accountable for it is exactly what the trail is for. So
+ * `mobileNumberRecorded` travels — whether this registration captured a
+ * number, and not which one. It is a derived fact rather than the column, and
+ * the name says so. Phase 6's edit slice inherits the same shape: an auditor
+ * can see that somebody set or cleared a resident's contact number and who,
+ * and reads the number itself from the record, behind the permission that
+ * governs it.
  */
 function auditableValues(record: ResidentRecord): AuditRecord {
   return {
@@ -74,6 +81,7 @@ function auditableValues(record: ResidentRecord): AuditRecord {
     street: record.street,
     additionalAddress: record.additionalAddress,
     email: record.email,
+    mobileNumberRecorded: record.mobileNumber !== null,
     status: record.status,
   };
 }

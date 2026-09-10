@@ -142,6 +142,17 @@ export type BarangayScopedRequestContext = TenantRequestContext & {
 };
 
 /**
+ * Whether this actor's scope names a single barangay — the question, for the
+ * surface that has a second answer to give.
+ *
+ * A page renders something else rather than refusing (§63), so it needs the
+ * predicate rather than the throw; and it needs *this* predicate rather than
+ * its own copy of `scope?.kind === "BARANGAY"`, because the copy is what
+ * drifts from the route's rule and offers a form whose every submission the
+ * route refuses (CODING_STANDARDS 1.3, 1.6). `requireBarangayScope` below is
+ * the same question with the refusal attached.
+ */
+/**
  * The context a barangay-owned write needs, or the refusal for an actor whose
  * scope names no single barangay (§22.1, CODING_STANDARDS 1.3).
  *
@@ -159,12 +170,20 @@ export type BarangayScopedRequestContext = TenantRequestContext & {
  * barangay assigned yet (§56.1) — is refused by `requireScope` before this,
  * and denies rather than widens (1.4).
  */
+export function isBarangayScoped(
+  context: RequestContext,
+): context is BarangayScopedRequestContext {
+  return (
+    isTenantRequestContext(context) && context.scope?.kind === "BARANGAY"
+  );
+}
+
 export function requireBarangayScope(
   context: TenantRequestContext,
 ): BarangayScopedRequestContext {
   const scoped = requireScope(context);
 
-  if (scoped.scope.kind !== "BARANGAY") {
+  if (!isBarangayScoped(scoped)) {
     throw new AppError("FORBIDDEN", {
       detail: "A municipality-wide actor has no single barangay to write into",
       logFields: {

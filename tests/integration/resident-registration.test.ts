@@ -74,10 +74,20 @@ vi.mock("next/headers", () => ({
   headers: async () => request.headers,
 }));
 
+/**
+ * ADR-0004's invalidation, captured rather than discarded.
+ *
+ * The real `revalidateTag` throws outside a Next request, so it has to be
+ * replaced — but replacing it with a no-op would make "registering revalidates
+ * the tenant's cached resident reads" the one acceptance criterion the suite
+ * asserts nothing about.
+ */
+const revalidated = vi.hoisted(() => [] as string[]);
+
 vi.mock("next/cache", () => ({
-  // The route revalidates ADR-0004's tags after the write. Outside a Next
-  // request there is no cache to invalidate, and the real function throws.
-  revalidateTag: () => {},
+  revalidateTag: (tag: string) => {
+    revalidated.push(tag);
+  },
 }));
 
 vi.mock("react", async (importOriginal) => {
@@ -433,6 +443,7 @@ beforeEach(async () => {
   featureFlagRowCache.clear();
 
   audit.failWith = null;
+  revalidated.length = 0;
   clerk.session = {
     userId: null,
     orgId: undefined,
@@ -560,6 +571,27 @@ describe("registering a resident (§39, §45)", () => {
     );
   });
 
+  it("revalidates the tenant's cached resident reads, and only the tenant's (ADR-0004)", async () => {
+    await registeredResident();
+
+    // The `residents` section plus the tenant-wide tag ADR-0004 always
+    // flushes, and every tag begins with this municipality's id — so a write
+    // can only ever invalidate its own tenant's reads.
+    expect(revalidated).toEqual([`t:${sanRoqueId}`, `t:${sanRoqueId}:residents`]);
+    expect(revalidated.every((tag) => !tag.includes(exampleCityId))).toBe(true);
+  });
+
+  it("revalidates nothing when the write rolled back", async () => {
+    await asBarangayOneEmployee();
+
+    audit.failWith = new Error("audit unavailable");
+
+    expect((await register(residentInput())).status).toBe(500);
+    // After the transaction, not before: a rollback must leave the cached
+    // reads describing the rows that are actually there.
+    expect(revalidated).toEqual([]);
+  });
+
   it("keeps the mobile number out of the trail, which a different grant reads", async () => {
     await registeredResident({ mobileNumber: "0917 123 4567" });
 
@@ -571,6 +603,22 @@ describe("registering a resident (§39, §45)", () => {
     expect(entry!.changedFields).not.toContain("mobileNumber");
     expect(JSON.stringify(entry!.newValues)).not.toContain("0917");
     expect(JSON.stringify(entry!.newValues)).not.toContain("09171234567");
+
+    // The *fact* still travels, so §46's attribution is not lost with the
+    // value: somebody recorded a contact number for this resident, and the
+    // row says who.
+    expect(entry!.changedFields).toContain("mobileNumberRecorded");
+    expect(entry!.newValues).toMatchObject({ mobileNumberRecorded: true });
+  });
+
+  it("says so when no contact number was recorded at all", async () => {
+    await registeredResident();
+
+    const [entry] = await residentAudit();
+
+    // `false` and absent are different answers, and an edit that later adds a
+    // number has a previous value to change from (§46).
+    expect(entry!.newValues).toMatchObject({ mobileNumberRecorded: false });
   });
 
   it("ignores a municipality or a barangay the caller puts in the body (§14, §80)", async () => {

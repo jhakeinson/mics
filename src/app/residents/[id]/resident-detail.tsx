@@ -7,6 +7,12 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 
+import {
+  CIVIL_STATUS_LABELS,
+  RESIDENT_STATUS_LABELS,
+  SEX_LABELS,
+} from "../labels";
+
 /**
  * One resident's record as a person reads it (PRD §39, §43; #73).
  *
@@ -27,26 +33,6 @@ import {
  * design tokens, so a municipality's branding reaches this page like any other
  * (CODING_STANDARDS 6.2, §17.2).
  */
-
-const SEX_LABELS: Record<ResidentPayload["sex"], string> = {
-  MALE: "Male",
-  FEMALE: "Female",
-};
-
-const CIVIL_STATUS_LABELS: Record<ResidentPayload["civilStatus"], string> = {
-  SINGLE: "Single",
-  MARRIED: "Married",
-  WIDOWED: "Widowed",
-  SEPARATED: "Separated",
-  ANNULLED: "Annulled",
-  DIVORCED: "Divorced",
-};
-
-const STATUS_LABELS: Record<ResidentPayload["status"], string> = {
-  ACTIVE: "Active",
-  ARCHIVED: "Archived",
-  MERGED: "Merged",
-};
 
 /** The em dash a Filipino form uses for "nothing was recorded here". */
 const NOT_RECORDED = "—";
@@ -107,7 +93,7 @@ export function ResidentDetail({ resident }: { resident: ResidentPayload }) {
           <h1 className="text-3xl font-semibold tracking-tight">
             {fullName(resident)}
           </h1>
-          <Badge variant="secondary">{STATUS_LABELS[resident.status]}</Badge>
+          <Badge variant="secondary">{RESIDENT_STATUS_LABELS[resident.status]}</Badge>
         </div>
         <p className="text-muted-foreground">
           {/*

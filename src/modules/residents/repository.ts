@@ -149,7 +149,7 @@ export async function findResident(
 
 /**
  * The next resident code for this municipality, taken inside the caller's
- * transaction (ADR-0003, #73).
+ * transaction (ADR-0003, ADR-0019, #73).
  *
  * The whole of the gaplessness guarantee is in the three statements below, and
  * each of them is load-bearing.
@@ -196,9 +196,14 @@ export async function allocateResidentCode(
     .limit(1)
     .for("update");
 
-  // The insert above ran in this transaction and conflicted at worst, so the
-  // row is there; the assertion narrows the array type rather than assuming
-  // anything about the database.
+  // The insert above either created this row or waited for the transaction
+  // that did and then conflicted, so the select finds it — under READ
+  // COMMITTED, which is Postgres's default and the isolation level this
+  // application runs at. The dependence is real and worth naming: at
+  // REPEATABLE READ the select would read the transaction's original snapshot,
+  // in which a concurrently-committed counter row does not exist, and this
+  // would be a 500 rather than a wait. If a later phase raises the isolation
+  // level, this is the code that has to change.
   const value = counter!.nextValue;
 
   await tx

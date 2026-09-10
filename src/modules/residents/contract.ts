@@ -71,6 +71,21 @@ export const CIVIL_STATUSES = [
 export const MAX_RESIDENT_AGE_YEARS = 130;
 
 /**
+ * The calendar the registry's dates are read in.
+ *
+ * Named, and not the server's own: "today" is what a clerk in a barangay hall
+ * would write on the form, and the process may be running anywhere. UTC is the
+ * wrong answer by eight hours — between midnight and 08:00 in Manila it is
+ * still yesterday in UTC, so a baby born this morning would be refused as
+ * born in the future, which is the exact timezone dependence this column's
+ * `date` type exists to avoid.
+ *
+ * A single national timezone is correct rather than a simplification: the
+ * Philippines observes PST (UTC+8) countrywide and has no daylight saving.
+ */
+export const RESIDENT_CALENDAR_TIME_ZONE = "Asia/Manila";
+
+/**
  * A date of birth, as the `date` column stores it: `YYYY-MM-DD`, a real
  * calendar day, not in the future and not implausibly far in the past.
  *
@@ -80,8 +95,9 @@ export const MAX_RESIDENT_AGE_YEARS = 130;
  * `z.iso.date()` checks the shape *and* the day, so `2025-02-30` is refused
  * rather than silently rolled forward the way `new Date()` would roll it.
  *
- * The two bounds are compared as strings, which is safe because ISO dates sort
- * lexicographically and both sides are the same fixed width.
+ * Both bounds are read on the Philippine calendar and compared as strings,
+ * which is safe because ISO dates sort lexicographically and both sides are
+ * the same fixed width.
  */
 const dateOfBirth = z
   .iso.date("Enter the date of birth as a calendar date.")
@@ -92,17 +108,40 @@ const dateOfBirth = z
     message: "Check the year — that date of birth is too far in the past.",
   });
 
-/** Today in the ISO form the column uses. */
-function today(): string {
-  return new Date().toISOString().slice(0, 10);
+/**
+ * A moment as the Philippine calendar's `YYYY-MM-DD`.
+ *
+ * `en-CA` because its short date format *is* ISO 8601, so the parts need no
+ * reassembling; the timezone is what the conversion is for.
+ */
+const CALENDAR_DAY = new Intl.DateTimeFormat("en-CA", {
+  timeZone: RESIDENT_CALENDAR_TIME_ZONE,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+function calendarDay(at: Date): string {
+  return CALENDAR_DAY.format(at);
 }
 
+/** Today, where the resident is. */
+function today(): string {
+  return calendarDay(new Date());
+}
+
+/**
+ * The same calendar day, a lifetime ago. The subtraction is in UTC and the
+ * formatting is not, which is fine at this distance: the bound is a
+ * data-entry guard against a mistyped year, and a day either side of 130
+ * years refuses nobody who is alive.
+ */
 function earliestPlausibleBirth(): string {
   const bound = new Date();
 
   bound.setUTCFullYear(bound.getUTCFullYear() - MAX_RESIDENT_AGE_YEARS);
 
-  return bound.toISOString().slice(0, 10);
+  return calendarDay(bound);
 }
 
 export const registerResidentInput = z.object({

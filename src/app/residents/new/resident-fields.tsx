@@ -29,6 +29,8 @@ import {
   type ResidentField,
 } from "@/modules/residents/contract";
 
+import { CIVIL_STATUS_LABELS, SEX_LABELS } from "../labels";
+
 /**
  * §39's fields as inputs, in the three groups §39 itself uses.
  *
@@ -47,35 +49,36 @@ import {
  * (CODING_STANDARDS 6.1).
  */
 
+/** One choice in a select: the value the contract accepts, and its label. */
+type FieldOption = { value: string; label: string };
+
 /** How one input presents itself. `kind` picks the control; the default is text. */
 type FieldCopy = {
   label: string;
   kind?: "text" | "date" | "email" | "tel" | "select";
-  options?: readonly string[];
+  /**
+   * Present exactly when `kind` is `"select"`, and carrying its own labels —
+   * so rendering an option is reading a pair rather than asking which field
+   * this is and casting into the matching map. A third select is then one more
+   * entry here and no new branch anywhere.
+   */
+  options?: readonly FieldOption[];
   placeholder?: string;
   description?: string;
   /** Shown on the label, because §39 requires only five of these. */
   required?: boolean;
 };
 
-/**
- * The words a clerk reads. `MALE` and `SINGLE` are the column's vocabulary and
- * not a person's, so the option labels are written here rather than derived
- * from the enum — deriving them would put the database's spelling on screen.
- */
-const SEX_LABELS: Record<(typeof RESIDENT_SEXES)[number], string> = {
-  MALE: "Male",
-  FEMALE: "Female",
-};
+/** The value sets as options, from the contract's tuples and `../labels`. */
+const SEX_OPTIONS: readonly FieldOption[] = RESIDENT_SEXES.map((value) => ({
+  value,
+  label: SEX_LABELS[value],
+}));
 
-const CIVIL_STATUS_LABELS: Record<(typeof CIVIL_STATUSES)[number], string> = {
-  SINGLE: "Single",
-  MARRIED: "Married",
-  WIDOWED: "Widowed",
-  SEPARATED: "Separated",
-  ANNULLED: "Annulled",
-  DIVORCED: "Divorced",
-};
+const CIVIL_STATUS_OPTIONS: readonly FieldOption[] = CIVIL_STATUSES.map((value) => ({
+  value,
+  label: CIVIL_STATUS_LABELS[value],
+}));
 
 const COPY: Record<ResidentField, FieldCopy> = {
   firstName: { label: "First name", placeholder: "Juan", required: true },
@@ -95,13 +98,13 @@ const COPY: Record<ResidentField, FieldCopy> = {
   sex: {
     label: "Sex",
     kind: "select",
-    options: RESIDENT_SEXES,
+    options: SEX_OPTIONS,
     required: true,
   },
   civilStatus: {
     label: "Civil status",
     kind: "select",
-    options: CIVIL_STATUSES,
+    options: CIVIL_STATUS_OPTIONS,
     required: true,
   },
   citizenship: {
@@ -189,14 +192,6 @@ export function reportWriteFailure(
   reportFieldedFailure(error, isResidentField, setErrors);
 }
 
-function optionLabel(field: ResidentField, option: string): string {
-  if (field === "sex") {
-    return SEX_LABELS[option as keyof typeof SEX_LABELS];
-  }
-
-  return CIVIL_STATUS_LABELS[option as keyof typeof CIVIL_STATUS_LABELS];
-}
-
 export function ResidentFieldInputs({
   values,
   errors,
@@ -240,8 +235,8 @@ export function ResidentFieldInputs({
                       </SelectTrigger>
                       <SelectContent>
                         {copy.options?.map((option) => (
-                          <SelectItem key={option} value={option}>
-                            {optionLabel(field, option)}
+                          <SelectItem key={option.value} value={option.value}>
+                            {option.label}
                           </SelectItem>
                         ))}
                       </SelectContent>

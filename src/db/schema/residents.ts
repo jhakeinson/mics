@@ -284,7 +284,7 @@ export const residents = pgTable(
 );
 
 /**
- * The allocator behind `residents.resident_code` (#73) — one row per
+ * The allocator behind `residents.resident_code` (#73, ADR-0019) — one row per
  * municipality, holding the number the next registration will take.
  *
  * A table and not a Postgres sequence, and that is the whole design. A

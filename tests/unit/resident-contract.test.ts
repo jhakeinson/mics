@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { residentPayload } from "@/app/api/residents/payload";
 import {
@@ -94,11 +94,33 @@ describe("the registration contract", () => {
   });
 
   it("accepts today as a date of birth, so a newborn can be registered", () => {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Manila",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
 
     expect(registerResidentInput.safeParse({ ...MINIMAL, dateOfBirth: today }).success).toBe(
       true,
     );
+  });
+
+  it("reads today on the Philippine calendar, not the server's", () => {
+    // 01:00 on 2 January in Manila, which is still 1 January in UTC. A baby
+    // born this morning is registered this morning, and a bound read in UTC
+    // would refuse them as born in the future — the timezone dependence the
+    // `date` column exists to avoid (§40).
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T17:00:00.000Z"));
+
+    expect(
+      registerResidentInput.safeParse({ ...MINIMAL, dateOfBirth: "2026-01-02" }).success,
+    ).toBe(true);
+    // And the day after that is still the future.
+    expect(
+      registerResidentInput.safeParse({ ...MINIMAL, dateOfBirth: "2026-01-03" }).success,
+    ).toBe(false);
   });
 
   it("reads a cleared optional input as absent rather than as an empty value", () => {
@@ -173,6 +195,10 @@ const RECORD: ResidentRecord = {
   createdAt: new Date("2026-01-02T03:04:05.000Z"),
   updatedAt: new Date("2026-01-02T03:04:05.000Z"),
 };
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe("the resident payload (§51, §73)", () => {
   it("omits the mobile number entirely for a caller not permitted it", () => {

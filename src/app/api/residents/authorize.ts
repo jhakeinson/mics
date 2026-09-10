@@ -1,5 +1,6 @@
 import type { RequestContext } from "@/lib/auth/request-context";
 import {
+  isBarangayScoped,
   requireBarangayScope,
   requireScope,
   requireTenant,
@@ -145,7 +146,6 @@ export function mayReadResidents(context: RequestContext): boolean {
  */
 export function mayRegisterResidents(context: RequestContext): boolean {
   return (
-    hasPermission(context, "org:resident:create") &&
-    context.scope?.kind === "BARANGAY"
+    hasPermission(context, "org:resident:create") && isBarangayScoped(context)
   );
 }
