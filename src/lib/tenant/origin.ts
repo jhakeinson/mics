@@ -101,3 +101,32 @@ export function tenantOrigin(tenantHostname: string, headers: Headers): string {
 
   return `${scheme}://${tenantHostname}${port ? `:${port}` : ""}`;
 }
+
+/**
+ * Where §56.1's invitee is sent once Clerk has accepted their ticket: their own
+ * municipality's sign-up page.
+ *
+ * The origin alone is not enough, and #65 found that out the same way it found
+ * the scheme: by watching a real invitation fail. Clerk appends
+ * `__clerk_status=sign_up` and `__clerk_ticket` to whatever `redirect_url` the
+ * invitation carried and expects that page to complete the flow — its own
+ * documentation says the target "must handle the authentication flow in your
+ * code", by mounting `<SignUp/>` or a custom one. Pointed at the origin, the
+ * invitee landed on the municipality's public landing page, which mounts
+ * neither: the ticket sat unread in the address bar, the invitation stayed
+ * `pending`, and nothing on screen said anything was wrong.
+ *
+ * `/sign-up` is that page (`src/app/(auth)/sign-up`), and it is reachable
+ * unauthenticated because `src/proxy.ts` leaves it ungated — which it has to
+ * be, since the whole point is that the invitee has no account yet.
+ *
+ * On the tenant's own origin rather than the platform's, for §56.1's reason:
+ * the account is created on the hostname that *is* the tenant
+ * (CODING_STANDARDS 1.1), so the session it ends up with belongs to the
+ * municipality that invited them.
+ */
+const SIGN_UP_PATH = "/sign-up";
+
+export function invitationLandingUrl(tenantHostname: string, headers: Headers): string {
+  return `${tenantOrigin(tenantHostname, headers)}${SIGN_UP_PATH}`;
+}

@@ -3,7 +3,7 @@ import { readJsonBody } from "@/lib/api/body";
 import { apiSuccess } from "@/lib/api/response";
 import { apiRoute } from "@/lib/api/route";
 import { sessionRefusalError } from "@/lib/auth/refusal";
-import { tenantOrigin } from "@/lib/tenant/origin";
+import { invitationLandingUrl } from "@/lib/tenant/origin";
 import { currentTenant } from "@/modules/tenants/current-tenant";
 import { inviteUser, issueOrganizationInvitation } from "@/modules/users";
 import { inviteUserInput } from "@/modules/users/contract";
@@ -82,7 +82,7 @@ export const POST = apiRoute(async (context, request) => {
   const invitation = await inviteUser(tenant, transactionalDb(), issueOrganizationInvitation, {
     ...input,
     clerkOrgId,
-    landingUrl: tenantOrigin(municipality.hostname, request.headers),
+    landingUrl: invitationLandingUrl(municipality.hostname, request.headers),
   });
 
   return apiSuccess<InvitationPayload>(invitationPayload(invitation), { status: 201 });

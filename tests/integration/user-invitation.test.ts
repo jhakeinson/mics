@@ -460,12 +460,12 @@ describe("inviting a colleague instead of creating one (§56.1)", () => {
     expect(pendingFor(SAN_ROQUE_ORG)[0]).toMatchObject({
       emailAddress: INVITEE,
       role: BARANGAY_ADMIN,
-      // Their own municipality's portal, not the platform's hostname (§56.1),
-      // on the port and scheme the request actually arrived on. The link is
-      // the whole of the invitation as far as the invitee is concerned, and
-      // one naming an origin nothing serves is an invitation that cannot be
-      // accepted (#65).
-      redirectUrl: `http://${SAN_ROQUE_HOST}`,
+      // Their own municipality's sign-up page, not the platform's hostname
+      // (§56.1), on the port and scheme the request actually arrived on. The
+      // link is the whole of the invitation as far as the invitee is
+      // concerned: one naming an origin nothing serves, or a page that mounts
+      // no sign-up form, is an invitation that cannot be accepted (#65).
+      redirectUrl: `http://${SAN_ROQUE_HOST}/sign-up`,
     });
   });
 
@@ -494,7 +494,7 @@ describe("inviting a colleague instead of creating one (§56.1)", () => {
 
     expect(response.status).toBe(201);
     expect(pendingFor(SAN_ROQUE_ORG)[0]).toMatchObject({
-      redirectUrl: "https://sanroque.localhost",
+      redirectUrl: "https://sanroque.localhost/sign-up",
     });
   });
 

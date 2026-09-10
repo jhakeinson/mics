@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { tenantOrigin } from "@/lib/tenant/origin";
+import { invitationLandingUrl, tenantOrigin } from "@/lib/tenant/origin";
 
 /**
  * Where §56.1 sends an invitee once they have set their credentials: their own
@@ -160,5 +160,36 @@ describe("a request that arrived somewhere else", () => {
         request({ host: "sanroque.localhost:3000", "x-forwarded-host": "evil.test" }),
       ),
     ).toBe(`https://${TENANT}`);
+  });
+});
+
+describe("where the invitation actually sends somebody", () => {
+  /**
+   * The origin is not a destination. Clerk appends its ticket to this URL and
+   * expects the page to finish the sign-up; the municipality's landing page
+   * mounts no form, so an invitee sent there read the ticket in their address
+   * bar and the invitation stayed pending (#65).
+   */
+  it("is the tenant's sign-up page, not its front door", () => {
+    expect(invitationLandingUrl(TENANT, request({ host: "sanroque.localhost:3000" }))).toBe(
+      "http://sanroque.localhost:3000/sign-up",
+    );
+  });
+
+  it("keeps the deployed origin's scheme and host", () => {
+    expect(
+      invitationLandingUrl(
+        CUSTOM,
+        request({ "x-forwarded-host": "sanroque.gov.ph", "x-forwarded-proto": "https" }),
+      ),
+    ).toBe("https://sanroque.gov.ph/sign-up");
+  });
+
+  it("falls back to the tenant's own origin, still on the sign-up page", () => {
+    // A request that arrived somewhere else contributes nothing, and the
+    // invitee still has to land somewhere that can sign them up.
+    expect(invitationLandingUrl(TENANT, request({ host: "evil.test" }))).toBe(
+      `https://${TENANT}/sign-up`,
+    );
   });
 });
