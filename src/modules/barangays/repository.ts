@@ -7,6 +7,7 @@ import {
   isUniqueViolation,
   uniqueViolationConstraint,
 } from "@/db/unique-violation";
+import type { PlatformContext } from "@/lib/api/platform-route";
 import type { TenantRequestContext } from "@/lib/auth/tenant-request-context";
 import { AppError } from "@/lib/errors/app-error";
 
@@ -96,6 +97,40 @@ export async function listBarangays(
       // order stays total if it ever stops being.
       .orderBy(asc(barangays.name), asc(barangays.id))
   );
+}
+
+/**
+ * One named municipality's barangays, for the platform surface that invites
+ * into it (§21.4, §56.1; #68).
+ *
+ * The tenant is an argument rather than a context, and `PlatformContext` is
+ * what makes that safe: a platform request resolves to no tenant at all
+ * (§20.2), so there is no `TenantRequestContext` to take a predicate from, and
+ * a caller that has not passed `platformRoute`'s §21.4 check cannot construct
+ * the first argument (ADR-0002). The predicate is still written — the rows
+ * answered with are one municipality's and no other's (CODING_STANDARDS 1.2) —
+ * it simply cannot be derived from a hostname here, exactly as
+ * `src/modules/domains/repository.ts` explains for its own table.
+ *
+ * The same order and the same columns as `listBarangays`, so the platform's
+ * picker and the municipality's own roster show one municipality one way. The
+ * inactive rows travel too, and the picker filters them for the same reason the
+ * municipal one does: an inactive barangay accepts no records (§47) and the
+ * invitation refuses one, so offering it would be offering a choice that fails.
+ * Filtering them out *here* would instead make an inactive barangay
+ * indistinguishable from one that never existed, which is a worse answer to a
+ * screen than to a query.
+ */
+export async function listMunicipalityBarangays(
+  context: PlatformContext,
+  db: SchemaDatabase,
+  municipalityId: string,
+): Promise<BarangayRecord[]> {
+  return db
+    .select(RECORD_COLUMNS)
+    .from(barangays)
+    .where(eq(barangays.municipalityId, municipalityId))
+    .orderBy(asc(barangays.name), asc(barangays.id));
 }
 
 /**

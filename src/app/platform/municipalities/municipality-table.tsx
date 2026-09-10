@@ -18,6 +18,7 @@ import { apiFetch } from "@/lib/api/fetch";
 import { ArchiveMunicipalityDialog } from "./archive-dialog";
 import { AssignSubdomainDialog } from "./assign-subdomain-dialog";
 import { EditMunicipalityDialog } from "./edit-dialog";
+import { InviteIntoMunicipalityDialog } from "./invite-dialog";
 import { reportProvisioningOutcome } from "./outcome";
 
 /**
@@ -84,6 +85,7 @@ export function MunicipalityTable({
   municipalities,
   domains,
   rootDomain,
+  scopeKey,
   onChanged,
   onAssigned,
 }: {
@@ -91,6 +93,8 @@ export function MunicipalityTable({
   /** Every municipality's hostnames, joined to its row by `municipalityId` (§12). */
   domains: DomainPayload[];
   rootDomain: string;
+  /** ADR-0004's key, which the invitation dialog's roster read carries (#68). */
+  scopeKey: string | null;
   /** A row a retry, an edit or an archive answered with, to replace in place. */
   onChanged: (municipality: MunicipalityPayload) => void;
   onAssigned: (domain: DomainPayload) => void;
@@ -182,6 +186,23 @@ export function MunicipalityTable({
                     municipality={municipality}
                     rootDomain={rootDomain}
                     onAssigned={onAssigned}
+                  />
+                ) : null}
+                {/*
+                  §21.4's invitation (#68), offered on the rows that can receive
+                  one: an unarchived municipality with an organization to invite
+                  into and a hostname to send the invitee to. The route checks
+                  all three again and names the missing one, so a row that
+                  becomes uninvitable between this render and the click is
+                  refused with an explanation rather than silently
+                  (§63, CODING_STANDARDS 1.6).
+                */}
+                {municipality.status !== "ARCHIVED" &&
+                municipality.clerkOrgId !== null &&
+                hostnamesOf(domains, municipality.id).length > 0 ? (
+                  <InviteIntoMunicipalityDialog
+                    municipality={municipality}
+                    scopeKey={scopeKey}
                   />
                 ) : null}
                 {/*

@@ -25,7 +25,13 @@ export {
   MUNICIPALITY_ID_METADATA_KEY,
   ORGANIZATION_SLUG_PREFIX,
 } from "./organizations";
-export { findMunicipality, listMunicipalities, type MunicipalityRecord } from "./repository";
+export {
+  findInvitableMunicipality,
+  findMunicipality,
+  listMunicipalities,
+  type InvitableMunicipality,
+  type MunicipalityRecord,
+} from "./repository";
 export {
   createMunicipality,
   retryMunicipalityProvisioning,

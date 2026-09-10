@@ -929,6 +929,7 @@ municipality.read
 municipality.create
 municipality.update
 municipality.archive
+municipality.user.invite
 
 platform.feature_flag.read
 platform.feature_flag.update

@@ -63,6 +63,8 @@ export type InvitedScopeClaim = {
   readonly droppedReason: PendingScopeDropReason | null;
   readonly invitedBy: string | null;
   readonly invitedByRole: string | null;
+  /** Clerk's id for the platform actor, when one issued it (§21.4; #68). */
+  readonly invitedByPlatformActor: string | null;
 };
 
 /**
@@ -118,6 +120,7 @@ export async function claimInvitedScope(
     clerkInvitationId: pending.clerkInvitationId,
     invitedBy: pending.invitedBy,
     invitedByRole: pending.invitedByRole,
+    invitedByPlatformActor: pending.invitedByPlatformActor,
   };
 
   if (pending.barangayId === null) {
@@ -181,6 +184,13 @@ export async function settleInvitedScope(
   await writeAuditLog(
     {
       municipalityId: applied.municipalityId,
+      // Null for a platform-initiated invitation, and correctly so: a platform
+      // actor has no mirror row for `actor_id` to reference (§20.2). The
+      // capacity is on `actor_role`, which the pending row snapshotted as
+      // `super_admin`, and the actor themselves travels in the values below —
+      // so the municipality's own trail says a platform administrator chose
+      // this and names which one, rather than showing an event with no author
+      // (#68).
       actorId: claim.invitedBy,
       actorRole: claim.invitedByRole,
       correlationId: applied.correlationId,
@@ -203,6 +213,11 @@ export async function settleInvitedScope(
           barangayId: null,
           droppedReason: claim.droppedReason,
           clerkInvitationId: claim.clerkInvitationId,
+          // Absent from the diff for a municipal invitation, because
+          // `buildAuditDiff` omits a key whose value did not move and both
+          // sides are null there. Present, and non-null, exactly when the
+          // scope was a platform administrator's choice (§46, §21.4).
+          invitedByPlatformActor: claim.invitedByPlatformActor,
         },
       ),
     },

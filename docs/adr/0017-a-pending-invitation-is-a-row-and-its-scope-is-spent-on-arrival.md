@@ -147,7 +147,11 @@ is a genuinely different operation from a municipal administrator inviting a
 colleague into the tenant the hostname already resolved. Building it as a branch
 inside this form would put the boundary §21.4 exists to keep inside an `if`. It
 reuses this table, which is why it is blocked on this work rather than merged
-into it.
+into it. It has since landed, and ADR-0018 records what it decided: the
+municipality is named and resolved rather than assumed, a live municipal
+invitation for the same address is refused rather than superseded, and the
+platform actor gets a column of its own because it has no mirror row to be
+`invited_by`.
 
 **Clerk's five-membership free-tier cap is a noted risk, not code.** #60's
 ceiling on the production instance gets easier to hit as invitations get easier

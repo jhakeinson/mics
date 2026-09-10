@@ -257,4 +257,72 @@ describe("the mirror's only writer", () => {
     expect(route!.source).toContain("barangayId");
     expect(valueImportsOf(route!.source)).not.toContain(PENDING_STORAGE_SPECIFIER);
   });
+
+  /** And #68's second invitation surface answers the same way (§21.4). */
+  it("is not reachable from the platform invitation route either (#68)", () => {
+    const route = files.find(({ path }) => path === PLATFORM_INVITATION_ROUTE);
+
+    expect(route).toBeDefined();
+    expect(route!.source).not.toMatch(/applyMembershipEvent|Mirror|users\/repository/);
+    expect(valueImportsOf(route!.source)).not.toContain(PENDING_STORAGE_SPECIFIER);
+  });
+});
+
+/**
+ * §21.4's boundary as a property of the source, which is where the half no type
+ * expresses lives (#68).
+ *
+ * Both directions matter. A platform invitation must be reached through
+ * `platformRoute` and no other wrapper, because that is the seam that refuses a
+ * request carrying a tenant or an organization *before* asking about the grant
+ * — which is the whole of "`org:user:invite`, however privileged its holder,
+ * cannot reach this surface". And the municipal route must gain no platform
+ * branch, because its municipality comes from the hostname and may come from
+ * nowhere else (§14, CODING_STANDARDS 1.1).
+ */
+const MUNICIPAL_INVITATION_ROUTE = "src/app/api/users/invitations/route.ts";
+const PLATFORM_INVITATION_ROUTE =
+  "src/app/api/municipalities/[id]/invitations/route.ts";
+
+describe("the two invitation surfaces stay two surfaces (§21.4)", () => {
+  const sourceOf = (path: string) => files.find((file) => file.path === path)?.source;
+
+  it("reaches the platform invitation only through platformRoute", () => {
+    const route = sourceOf(PLATFORM_INVITATION_ROUTE);
+
+    expect(route).toBeDefined();
+    expect(route).toMatch(/platformRoute\(\s*"municipality\.user\.invite"/);
+    // `apiRoute` would be the same pipeline without §21.4's check, and a route
+    // that used it would be reachable by any signed-in member.
+    expect(valueImportsOf(route!)).not.toContain('"@/lib/api/route"');
+  });
+
+  /**
+   * The criterion in the ticket's own words: the municipal route "does not
+   * accept a municipality from the body, header or query string, and gains no
+   * platform branch". The contract it parses has no field for one, so the
+   * assertion worth making here is that the route names neither the platform
+   * wrapper nor a platform permission.
+   */
+  it("leaves the municipal invitation with no platform branch", () => {
+    const route = sourceOf(MUNICIPAL_INVITATION_ROUTE);
+
+    expect(route).toBeDefined();
+    expect(route).not.toContain("platformRoute");
+    expect(route).not.toContain("municipality.user.invite");
+    expect(route).not.toMatch(/municipalityId/);
+  });
+
+  /**
+   * A platform permission is not a Clerk permission and is not in §21.3's
+   * matrix: nothing in a token carries one, and `pnpm clerk:roles:apply`
+   * reconciles nothing here. A diff in `role-matrix.ts` would mean the
+   * permission went in the wrong place.
+   */
+  it("declares the permission outside the organization matrix", () => {
+    expect(sourceOf("src/lib/auth/platform.ts")).toContain('"municipality.user.invite"');
+    expect(sourceOf("src/lib/authorization/role-matrix.ts")).not.toContain(
+      "municipality.user.invite",
+    );
+  });
 });

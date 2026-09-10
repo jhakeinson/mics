@@ -37,6 +37,12 @@
  * in the trail saying who chose it, or apply one without the ordering guard the
  * webhook's write carries (ADR-0005).
  *
+ * §21.4's platform-initiated invitation is exported beside it (#68). It is a
+ * second operation rather than an option on the first: the municipality is an
+ * input there and the hostname's tenant here, and that difference is the whole
+ * of the boundary §21.4 keeps. It writes no mirror row either, and records its
+ * scope on the same `pending_invitations` row the webhook already reads.
+ *
  * `contract.ts` is deliberately not re-exported. It is the file the management
  * screen's `"use client"` code imports, and a barrel that also re-exports the
  * repository would pull the database client and the `pg` driver into the
@@ -79,6 +85,11 @@ export {
   type UserStatus,
 } from "./repository";
 export { inviteUser, USER_INVITED, type InvitedScope } from "./invitation";
+export {
+  invitePlatformUser,
+  requireInvitableMunicipality,
+  type InvitationTarget,
+} from "./platform-invitation";
 export {
   USER_INVITATION_ENTITY_TYPE,
   USER_INVITATION_SCOPE_DROPPED,

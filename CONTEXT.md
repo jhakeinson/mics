@@ -173,6 +173,21 @@ which is an absent scope and therefore no access (CODING_STANDARDS 1.4).
 _Avoid_: User creation (MICS creates none), account, signup, membership (that
 is what an accepted invitation becomes)
 
+**Platform-Initiated Invitation**:
+The same invitation, sent by a platform administrator into a municipality they
+**name** (§21.4, ADR-0018; #68). One difference, and it is why this is a second
+operation rather than a branch: a municipal administrator's invitation takes its
+municipality from the hostname and can take it from nowhere else, and a platform
+actor resolves to no tenant, so the municipality is an input — checked to exist,
+be unarchived, have a Clerk Organization *and* have a hostname, because without
+one the invitee has nowhere to land. It records its scope on the same Pending
+Invitation row and is applied by the same webhook. It **refuses** an address the
+municipality already has a live invitation for, rather than superseding it, and
+the row names the platform actor in a column of its own — `invited_by` stays
+null, because a platform actor has no mirror row (§20.2).
+_Avoid_: Cross-tenant invite, impersonated invite (nobody acts as the
+municipality), admin override
+
 **Pending Invitation**:
 `pending_invitations`, the scope chosen for somebody MICS has no row for yet —
 the only thing in the schema that describes a person before they exist
@@ -180,7 +195,10 @@ the only thing in the schema that describes a person before they exist
 *user*: once the membership webhook has applied it, `users.barangay_id` is the
 scope and the pending row is **spent**. It ends three ways — accepted, revoked,
 expired — and an expired one scopes nobody because every read of the table is
-bounded by its expiry.
+bounded by its expiry. It records who chose the scope, because the audit row for
+a *dropped* one is written by the webhook and has no session behind it: a
+municipal administrator as `invited_by`, or a platform actor as
+`invited_by_platform_actor`, never both (ADR-0018).
 _Avoid_: Invited user (there is no user), draft membership, staged scope,
 invitation queue (nothing is processed off it)
 
