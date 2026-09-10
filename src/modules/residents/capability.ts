@@ -3,13 +3,14 @@ import type { FeatureFlagKey } from "@/lib/feature-flags/registry";
 /**
  * The capability the whole registry is gated on (PRD §33, §88; ADR-0013).
  *
- * Declared once here rather than spelled at each call site, because four
- * surfaces are gated on it and must not disagree: `POST /api/residents` and
- * `GET /api/residents/[id]` refuse without it, and `/residents/new` and
- * `/residents/[id]` answer 404 without it. A municipality that does not have
- * the module has no endpoint and no page, which is what "absent rather than
- * disabled" means — nothing greyed out and no markup for a capability the
- * tenant does not have.
+ * Declared once here rather than spelled at each call site, because six
+ * surfaces are gated on it and must not disagree: `POST /api/residents`,
+ * `GET /api/residents/[id]` and `PATCH /api/residents/[id]` refuse without
+ * it, and `/residents/new`, `/residents/[id]` and `/residents/[id]/edit`
+ * answer 404 without it. A municipality that does not have the module has no
+ * endpoint and no page, which is what "absent rather than disabled" means —
+ * nothing greyed out and no markup for a capability the tenant does not
+ * have.
  *
  * It grants nothing. §33 and CODING_STANDARDS 1.5 draw the line the gate sits
  * on: the flag decides whether the capability exists for a municipality, and

@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { calendarDay, residentCalendarToday } from "./calendar";
+import type { ResidentName } from "./normalization";
 
 /**
  * What a barangay employee supplies about a resident (PRD §39, §45), as one
@@ -25,10 +26,10 @@ import { calendarDay, residentCalendarToday } from "./calendar";
  * columns are derived from the identity fields (ADR-0007), and the rest are
  * the system's record of the write rather than input to it.
  *
- * This file imports nothing but zod and `./calendar.ts`, which itself imports
- * nothing, so the `"use client"` form can import it without pulling the
- * repository and the database driver into the browser bundle
- * (CODING_STANDARDS 6.6). The calendar is shared rather than restated because
+ * This file imports nothing but zod, `./calendar.ts` and one erased type from
+ * `./normalization.ts`, both of which import nothing themselves, so the
+ * `"use client"` forms can import it without pulling the repository and the
+ * database driver into the browser bundle (CODING_STANDARDS 6.6). The calendar is shared rather than restated because
  * §40's derivation reads the same "today" this schema refuses a birth after
  * (#75) — two spellings of it would mean a form accepting a date of birth the
  * classification then reads as a negative age, for eight hours a day.
@@ -165,11 +166,97 @@ export const registerResidentInput = z.object({
 export type RegisterResidentInput = z.infer<typeof registerResidentInput>;
 
 /**
+ * The same §39 details as a **patch**, for #74's correction or move.
+ *
+ * `registerResidentInput.partial()` and not a second schema written beside it,
+ * which is the one thing this file must not grow: every rule an edit is
+ * checked against — the trimming, the bounds, the emptied-to-`null`
+ * normalization, the calendar refusal of a future birth, the digit and the
+ * address checks — is the rule registration is checked against, because it is
+ * literally the same object. A duplicated validator is the failure #74 names
+ * as most likely, and it would show up as a form that accepts on edit what it
+ * refuses on registration.
+ *
+ * **Partial means unchanged, never cleared.** A key the caller did not send is
+ * absent from the parsed output, and Drizzle reads an absent key as *not
+ * supplied* — so the column keeps its value. Clearing an optional detail is
+ * `null`, or the `""` an emptied input sends, which `optionalDetail`
+ * normalizes to the same `null`. The two are distinguishable here precisely
+ * because JSON has no `undefined` to confuse them with.
+ *
+ * **`residentCode`, `municipalityId` and `barangayId` are unreachable through
+ * this, and by the same construction as on registration**: the object has no
+ * such keys, so zod strips them from the body before anything downstream sees
+ * one. The code is immutable by ADR-0003, and the other two are the
+ * hostname-resolved tenant and the record's own barangay rather than anything
+ * a caller names (§14, §22.1, CODING_STANDARDS 1.1). A body carrying all three
+ * parses to a patch that mentions none of them — and, if it mentions nothing
+ * else, to the empty one the refusal below is for.
+ *
+ * The empty patch is refused rather than answered with an unchanged row. An
+ * update that changes nothing would still stamp `updated_at`, still write an
+ * audit row and still flush the tenant's cache, so answering `200` would be
+ * the system reporting an edit that did not happen. The message carries no
+ * field path, because no input is to blame — it reaches the caller as §85's
+ * plain `VALIDATION_FAILED` rather than as a message against an input, which
+ * is what `ApiErrorPayload.fieldErrors` being absent means.
+ */
+export const updateResidentInput = registerResidentInput
+  .partial()
+  .refine((patch) => Object.keys(patch).length > 0, {
+    message: "Change at least one detail before saving.",
+  });
+
+export type UpdateResidentInput = z.infer<typeof updateResidentInput>;
+
+/**
+ * The identity fields `normalized_name` is built from (ADR-0007), named here
+ * beside the contract they are keys of.
+ *
+ * Declared rather than inferred, and read by the repository to decide whether
+ * a patch touched the name at all. `satisfies` ties each entry to a real §39
+ * field; what it does *not* do is notice a field that is missing, which is
+ * the direction that matters here — see the guard below it.
+ */
+export const RESIDENT_NAME_FIELDS = [
+  "firstName",
+  "middleName",
+  "lastName",
+  "suffix",
+] as const satisfies readonly (keyof RegisterResidentInput)[];
+
+/** A constraint that only `never` satisfies, so an inhabited argument fails. */
+type Exhausted<T extends never> = T;
+
+/**
+ * The tuple's *exhaustiveness*, as a compile error rather than a promise.
+ *
+ * `ResidentName` is what `normalizeResidentName` reads, so it is the honest
+ * anchor: a fifth identity part added to §39 has to be added there for the
+ * normalization to see it, and this resolves to that key rather than to
+ * `never` the moment it is not also in the tuple above. The constraint then
+ * refuses it.
+ *
+ * The failure it exists to prevent is quiet and expensive: a name field the
+ * repository does not watch is a field whose correction leaves
+ * `normalized_name` stale, giving a resident who is right on their own page
+ * and unfindable by §51's search — for every row corrected after the day the
+ * field was added.
+ *
+ * A type-only import, so the contract still reaches the browser carrying
+ * nothing but zod and two pure modules (CODING_STANDARDS 6.6).
+ */
+export type UnwatchedResidentNamePart = Exhausted<
+  Exclude<keyof ResidentName, (typeof RESIDENT_NAME_FIELDS)[number]>
+>;
+
+/**
  * §39's fields in the order the form shows them, grouped as §39 groups them.
  *
  * Declared here beside the schema so a field added to §39 appears on the form
  * by being added once, and so the form cannot offer an input the contract
- * would reject. Iterated by `src/app/residents/new/resident-fields.tsx`.
+ * would reject. Iterated by `src/app/residents/resident-fields.tsx`, which
+ * both the registration form and #74's edit form render.
  */
 export const RESIDENT_IDENTITY_FIELDS = [
   "firstName",

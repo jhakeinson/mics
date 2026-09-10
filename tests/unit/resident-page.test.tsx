@@ -10,8 +10,9 @@ import type { SessionResolution } from "@/modules/auth";
 import { RESIDENT_REGISTRY_FLAG } from "@/modules/residents/capability";
 
 /**
- * Ticket #73's two screens (PRD §38, §39, §33, §63, §85): the registration
- * form, and the resident's own page.
+ * Tickets #73 and #74's three screens (PRD §38, §39, §33, §63, §85): the
+ * registration form, the resident's own page, and the form a correction is
+ * made on.
  *
  * What the acceptance criteria name of the browser half. A municipality
  * without the capability has neither page. The form offers no barangay and no
@@ -76,6 +77,7 @@ vi.mock("next/navigation", () => ({
 
 const RegisterResidentPage = (await import("@/app/residents/new/page")).default;
 const ResidentPage = (await import("@/app/residents/[id]/page")).default;
+const EditResidentPage = (await import("@/app/residents/[id]/edit/page")).default;
 
 const SAN_ROQUE_ID = "0192f0e1-4c2a-7f3b-8a11-000000000001";
 const RESIDENT_ID = "0192f0e1-4c2a-7f3b-8a11-0000000000a1";
@@ -173,6 +175,13 @@ const residentMarkup = async () =>
     } as never)) as ReactElement,
   );
 
+const editMarkup = async () =>
+  renderToStaticMarkup(
+    (await EditResidentPage({
+      params: Promise.resolve({ id: RESIDENT_ID }),
+    } as never)) as ReactElement,
+  );
+
 beforeEach(() => {
   vi.clearAllMocks();
   gateCalls.length = 0;
@@ -201,6 +210,13 @@ describe("a municipality without the resident registry (§33, ADR-0013)", () => 
     expect(reads).toEqual([]);
   });
 
+  it("has no edit page, and no link to one (#74)", async () => {
+    capability(false);
+
+    await expect(editMarkup()).rejects.toThrow(NOT_FOUND);
+    expect(reads).toEqual([]);
+  });
+
   it("answers the platform's own hostname the same way", async () => {
     // A signed-in visitor where there is no tenant (§20.2) must not learn
     // anything about a municipality from which page they were served (§15).
@@ -208,6 +224,7 @@ describe("a municipality without the resident registry (§33, ADR-0013)", () => 
 
     await expect(registrationMarkup()).rejects.toThrow(NOT_FOUND);
     await expect(residentMarkup()).rejects.toThrow(NOT_FOUND);
+    await expect(editMarkup()).rejects.toThrow(NOT_FOUND);
   });
 });
 
@@ -434,5 +451,117 @@ describe("finding the way back (#77)", () => {
 
     expect(rendered).toContain('href="/residents"');
     expect(rendered).toContain("All residents");
+  });
+});
+
+describe("the edit surface (§39, §46, §63; #74)", () => {
+  it("is offered on the resident's page to somebody who may correct it", async () => {
+    const rendered = await residentMarkup();
+
+    expect(rendered).toContain("Edit resident");
+    expect(rendered).toContain(`/residents/${RESIDENT_ID}/edit`);
+  });
+
+  it("is absent — not disabled — for somebody who may not (§78)", async () => {
+    // §78's municipal employee: reads every barangay, mutates none.
+    signedInWith([READ], { kind: "MUNICIPALITY" });
+
+    const rendered = await residentMarkup();
+
+    // A greyed-out button says a capability is being withheld; editing is
+    // simply not this role's job, and the record still reads in full.
+    expect(rendered).not.toContain("Edit resident");
+    expect(rendered).not.toContain(`/residents/${RESIDENT_ID}/edit`);
+    expect(rendered).toContain("RES-000123");
+  });
+
+  it("is offered to a municipal administrator, whose scope is the municipality", async () => {
+    // Unlike registration, an edit has no barangay to choose — the record
+    // names one already — so a municipality-wide scope is not a refusal here
+    // and the page must not hide a form the route would accept (§22.1).
+    signedInWith([READ, CREATE, UPDATE], { kind: "MUNICIPALITY" });
+
+    expect(await residentMarkup()).toContain("Edit resident");
+  });
+
+  it("asks for §39's fields, filled in with the record", async () => {
+    const rendered = await editMarkup();
+
+    expect(rendered).toContain("Edit resident");
+    for (const label of [
+      "First name",
+      "Middle name",
+      "Last name",
+      "Suffix",
+      "Date of birth",
+      "Citizenship",
+      "Purok / Sitio",
+      "Mobile number",
+      "Email",
+    ]) {
+      expect(rendered, `${label} should be on the form`).toContain(label);
+    }
+
+    // Filled in, which is what makes it an edit rather than a re-registration.
+    expect(rendered).toContain('value="Juan"');
+    expect(rendered).toContain('value="Dela Cruz"');
+    expect(rendered).toContain('value="1990-01-15"');
+    expect(rendered).toContain('value="0917 123 4567"');
+  });
+
+  it("offers no input for the code, the barangay or the municipality", async () => {
+    const rendered = await editMarkup();
+
+    // Not disabled inputs: the contract has no key for any of the three, so
+    // the groups the form iterates cannot produce one (ADR-0003, §14, §22.1).
+    expect(rendered).not.toContain('name="residentCode"');
+    expect(rendered).not.toContain('name="barangayId"');
+    expect(rendered).not.toContain('name="municipalityId"');
+    expect(rendered).not.toContain(BARANGAY_ID);
+    expect(rendered).not.toContain(SAN_ROQUE_ID);
+    // The code is shown as the immutable fact it is, and said to be one.
+    expect(rendered).toContain("RES-000123");
+    expect(rendered).toMatch(/Neither changes/i);
+  });
+
+  it("is not shown to somebody holding no update grant", async () => {
+    signedInWith([READ]);
+
+    const rendered = await editMarkup();
+
+    expect(rendered).toContain("This page is not available");
+    // And nothing is read for them either.
+    expect(reads).toEqual([]);
+  });
+
+  it("is not shown to a barangay role with no barangay assigned yet (§56.1)", async () => {
+    signedInWith([READ, CREATE, UPDATE], null);
+
+    expect(await editMarkup()).toContain("This page is not available");
+  });
+
+  it("answers 404 for an id the route refused, whatever it refused it for (§79)", async () => {
+    api.read.mockResolvedValue({
+      ok: false,
+      error: {
+        code: "NOT_FOUND",
+        message: "We couldn't find that, or you don't have access to it.",
+        correlationId: CORRELATION_ID,
+      },
+    });
+
+    await expect(editMarkup()).rejects.toThrow(NOT_FOUND);
+  });
+
+  it("re-reads rather than serving an entry a colleague's save has replaced", async () => {
+    await editMarkup();
+
+    expect(reads).toHaveLength(1);
+    expect(reads[0]?.path).toBe(`/api/residents/${RESIDENT_ID}`);
+    expect(reads[0]?.init).toMatchObject({ cache: "no-store", tags: ["residents"] });
+  });
+
+  it("never renders ADR-0007's normalized form of the name into an input", async () => {
+    expect(await editMarkup()).not.toContain("cruz dela");
   });
 });

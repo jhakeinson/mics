@@ -9,13 +9,15 @@
  * browser bundle (CODING_STANDARDS 6.6). A client component imports
  * `@/modules/residents/contract`; the server imports this.
  *
- * `registerResident` is exported and the repository's write functions are not.
- * The registration commits its audit row in the same transaction as the row it
- * describes (§84), and it takes its code from a counter that is only gapless
- * while that transaction is open — a caller that could reach `insertResident`
- * or `allocateResidentCode` directly would be able to file a resident with
- * nothing in the trail to say who did, or to spend a code outside the
- * transaction that is supposed to return it.
+ * `registerResident` and `editResident` are exported and the repository's
+ * write functions are not. Each commits its audit row in the same transaction
+ * as the row it describes (§84), and the registration takes its code from a
+ * counter that is only gapless while that transaction is open — a caller that
+ * could reach `insertResident`, `allocateResidentCode` or `updateResident`
+ * directly would be able to file or change a resident with nothing in the
+ * trail to say who did, to spend a code outside the transaction that is
+ * supposed to return it, or to write a normalization from values it did not
+ * hold the lock on (#74).
  */
 /**
  * §40's *resolution* is here and §40's *arithmetic* is not, and the split is
@@ -36,6 +38,7 @@ export {
   RESIDENT_ENTITY_TYPE,
   RESIDENT_REGISTERED,
 } from "./registration";
+export { editResident, RESIDENT_UPDATED } from "./editing";
 export { resolveClassificationBasis } from "./thresholds";
 export type { ResidentClassificationBasis } from "./classification";
 export {

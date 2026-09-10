@@ -26,6 +26,11 @@ export const metadata: Metadata = {
  * and not here — a caller who may not see it is served a payload with no such
  * field, so there is nothing on this page to hide (§51, #73).
  *
+ * The edit surface is offered from here and only when §21.3 allows it — and
+ * it is absent, rather than disabled, for everybody else. A municipality
+ * without the capability never reaches this line at all, so the link goes
+ * with the page (§33; #74).
+ *
  * Three refusals answer 404, deliberately identically: a municipality without
  * the capability (§33), an id that names nothing, and an id that names a
  * resident of another municipality or of a barangay this actor's scope does
@@ -91,7 +96,7 @@ export default async function ResidentPage({
       >
         ← All residents
       </Link>
-      <ResidentDetail resident={result.data} />
+      <ResidentDetail resident={result.data} mayEdit={access.mayEdit} />
     </main>
   );
 }

@@ -1,8 +1,5 @@
 "use client";
 
-import type { ZodError } from "zod";
-
-import { reportWriteFailure as reportFieldedFailure } from "@/components/failure/field-errors";
 import {
   Field,
   FieldDescription,
@@ -18,10 +15,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import type { ApiErrorPayload } from "@/lib/errors/contract";
 import {
   CIVIL_STATUSES,
-  isResidentField,
   RESIDENT_ADDRESS_FIELDS,
   RESIDENT_CONTACT_FIELDS,
   RESIDENT_IDENTITY_FIELDS,
@@ -29,20 +24,30 @@ import {
   type ResidentField,
 } from "@/modules/residents/contract";
 
-import { CIVIL_STATUS_LABELS, SEX_LABELS } from "../labels";
+import { CIVIL_STATUS_LABELS, SEX_LABELS } from "./labels";
+import type { ResidentFieldErrors, ResidentFormValues } from "./resident-form";
 
 /**
  * §39's fields as inputs, in the three groups §39 itself uses.
  *
- * A file of its own rather than inline in the form, because Phase 6's edit
- * slice asks for the same fields in the same order and a second copy would be
- * the copy that drifts from the contract — the groups below are iterated from
- * `@/modules/residents/contract`, so a field added to §39 is added once.
+ * A file of its own, one level above both forms that render it, because
+ * registration (#73) and editing (#74) ask for the same fields in the same
+ * order and a second copy would be the copy that drifts from the contract —
+ * the groups below are iterated from `@/modules/residents/contract`, so a
+ * field added to §39 is added once and appears on both.
+ *
+ * The inputs and their copy, and nothing else: what a record looks like as
+ * form strings, which of them changed, and how a refusal lands on one are
+ * `./resident-form.ts`'s, because they are pure and this file is not
+ * (CODING_STANDARDS 8.1).
  *
  * There is no barangay input and no municipality input, and that is not an
- * omission: the contract has no field for either, so there is nothing here to
- * render (§14, §22.1). What the form shows instead is a statement of where the
- * record will be filed — see `./register-form.tsx`.
+ * omission: neither contract has a field for either, so there is nothing here
+ * to render (§14, §22.1). Nor is there one for `residentCode`, which is
+ * immutable after allocation (ADR-0003) — an edit form built from these groups
+ * cannot offer any of the three, because the groups are the contract's own
+ * field list. What the registration form shows instead is a statement of where
+ * the record will be filed — see `./new/register-form.tsx`.
  *
  * Built with shadcn's `field`, not `form`: the registry's `form` entry is an
  * empty deprecation stub and Phase 1 committed `field` in its place
@@ -134,63 +139,6 @@ export const RESIDENT_FIELD_GROUPS = [
   { legend: "Address", fields: RESIDENT_ADDRESS_FIELDS },
   { legend: "Contact (optional)", fields: RESIDENT_CONTACT_FIELDS },
 ] as const;
-
-export type ResidentFormValues = Record<ResidentField, string>;
-
-/**
- * Every input starts empty, including the two selects.
- *
- * Empty rather than pre-picked: `MALE` and `SINGLE` are the first values of
- * their enums, and defaulting to them would file that answer for every clerk
- * who did not look. §39 makes both required, so the contract refuses a blank
- * one and the clerk is asked.
- */
-export const EMPTY_RESIDENT_VALUES: ResidentFormValues = {
-  firstName: "",
-  middleName: "",
-  lastName: "",
-  suffix: "",
-  dateOfBirth: "",
-  sex: "",
-  civilStatus: "",
-  citizenship: "",
-  purokSitio: "",
-  houseNumber: "",
-  street: "",
-  additionalAddress: "",
-  mobileNumber: "",
-  email: "",
-};
-
-export type ResidentFieldErrors = Partial<ResidentFormValues>;
-
-/**
- * A zod failure as one message per input.
- *
- * An issue with no field path belongs to no input and has nowhere to be shown;
- * the route validates the same schema, so this is not the only thing standing
- * between a bad body and the database (CODING_STANDARDS 1.6, §63).
- */
-export function fieldMessages(error: ZodError): ResidentFieldErrors {
-  return Object.fromEntries(
-    error.issues
-      .filter((issue) => typeof issue.path[0] === "string")
-      .map((issue) => [issue.path[0], issue.message]),
-  );
-}
-
-/**
- * Reports a failed write the one way every form reports one (§85).
- *
- * The decision is `@/components/failure/field-errors`'s and the only thing
- * this form contributes is which field names are its own.
- */
-export function reportWriteFailure(
-  error: ApiErrorPayload,
-  setErrors: (errors: ResidentFieldErrors) => void,
-): void {
-  reportFieldedFailure(error, isResidentField, setErrors);
-}
 
 export function ResidentFieldInputs({
   values,

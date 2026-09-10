@@ -1,4 +1,5 @@
 import {
+  mayEditResidents,
   mayReadResidents,
   mayRegisterResidents,
 } from "@/app/api/residents/authorize";
@@ -12,8 +13,9 @@ import { RESIDENT_REGISTRY_FLAG } from "@/modules/residents";
  * `src/app/api/residents/authorize.ts` applies to the routes behind them
  * (PRD §38, §21.3, §33, §63; #73).
  *
- * A file of its own, shared by `/residents/new` and `/residents/[id]`, so the
- * two pages of one module cannot answer a caller differently. The permissions
+ * A file of its own, shared by `/residents/new`, `/residents/[id]` and
+ * `/residents/[id]/edit`, so the pages of one module cannot answer a caller
+ * differently. The permissions
  * come from the route's own authorizer rather than from a copy: a page that
  * checked `org:resident:create` and forgot the barangay scope would offer a
  * municipal administrator a form whose every submission the route refuses
@@ -32,6 +34,14 @@ export type ResidentRegistryAccess = {
    * single barangay to file it in (§21.3's `org:resident:create`, §22.1).
    */
   readonly mayRegister: boolean;
+  /**
+   * Whether they may correct one (§21.3's `org:resident:update`, §22.1; #74).
+   *
+   * Any scope, not a barangay one — `mayEditResidents` is the pairing and
+   * `requireResidentEditor` beside it is why. *Which* residents is the
+   * repository's predicate rather than this flag's question.
+   */
+  readonly mayEdit: boolean;
 };
 
 /**
@@ -73,5 +83,6 @@ export async function residentRegistryAccess(): Promise<ResidentRegistryAccess |
   return {
     mayRead: mayReadResidents(context),
     mayRegister: mayRegisterResidents(context),
+    mayEdit: mayEditResidents(context),
   };
 }

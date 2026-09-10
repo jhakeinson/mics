@@ -3,6 +3,7 @@ import type { PgColumn } from "drizzle-orm/pg-core";
 
 import type { SchemaDatabase } from "@/db/client";
 import {
+  DEFAULT_CITIZENSHIP,
   barangays,
   residentCodeCounters,
   residents,
@@ -17,7 +18,11 @@ import type {
   TenantRequestContext,
 } from "@/lib/auth/tenant-request-context";
 
-import type { RegisterResidentInput } from "./contract";
+import {
+  RESIDENT_NAME_FIELDS,
+  type RegisterResidentInput,
+  type UpdateResidentInput,
+} from "./contract";
 import {
   MAX_RESIDENT_PAGE_SIZE,
   type ResidentListQuery,
@@ -136,7 +141,51 @@ export async function findResident(
   db: SchemaDatabase,
   id: string,
 ): Promise<ResidentRecord | null> {
-  const [row] = await db
+  const [row] = await residentById(context, db, id);
+
+  return row ?? null;
+}
+
+/**
+ * The same resident, with the row's write lock held until the caller's
+ * transaction ends (#74).
+ *
+ * `findResident`'s query and not a second one, so the scope predicate, the
+ * soft-delete exclusion and the projection cannot drift between the read a
+ * caller browses with and the read an edit is computed from. What differs is
+ * the lock, and it is what makes a patch safe to compute in application code:
+ * `normalized_name` is derived from four columns, so an edit reads the record,
+ * merges its patch over it and writes the normalization of the result. Two
+ * concurrent edits to *different* name parts would otherwise both read the
+ * pre-edit row under READ COMMITTED and the second would write a normalization
+ * that never saw the first — leaving a resident whose page is correct and
+ * whose §51 search value is a name nobody has. Serialising the pair here costs
+ * one lock on one row already about to be updated.
+ *
+ * `of: residents` is not a detail. Without it the lock covers every table in
+ * the statement, and the join means that includes the `barangays` row — so an
+ * edit would block barangay administration for the length of its transaction,
+ * and two edits in one barangay would serialise on the barangay rather than on
+ * the resident.
+ *
+ * It must be called inside a transaction; outside one the statement commits on
+ * its own and the lock is released before the update that depends on it.
+ * Nothing outside `./editing.ts` calls it, and the module's barrel exports the
+ * mutation rather than this.
+ */
+export async function lockResident(
+  context: ScopedRequestContext,
+  tx: SchemaDatabase,
+  id: string,
+): Promise<ResidentRecord | null> {
+  const [row] = await residentById(context, tx, id).for("update", { of: residents });
+
+  return row ?? null;
+}
+
+/** The one scoped lookup by id, shared by the plain read and the locked one. */
+function residentById(context: ScopedRequestContext, db: SchemaDatabase, id: string) {
+  return db
     .select(RECORD_COLUMNS)
     .from(residents)
     .innerJoin(barangays, eq(barangays.id, residents.barangayId))
@@ -149,8 +198,6 @@ export async function findResident(
       ),
     )
     .limit(1);
-
-  return row ?? null;
 }
 
 /**
@@ -469,4 +516,120 @@ export async function insertResident(
   // the barangay name, which is the join's. The row was just written inside
   // this transaction under this context's own predicate, so it is there.
   return created!;
+}
+
+/**
+ * Applies a patch to one of the tenant's residents, within the actor's scope
+ * (§39, §46; #74).
+ *
+ * `current` is the row the caller locked, and it is a parameter rather than a
+ * read taken here for two reasons: the merge below needs the pre-edit values
+ * to renormalize from, and the caller needs them anyway to build §46's diff.
+ * Passing it also states the precondition — this runs inside the transaction
+ * that holds that row's lock.
+ *
+ * **`residentCode`, `municipalityId` and `barangayId` are not in `patch` and
+ * are not set here.** The contract has no key for any of them, so there is
+ * nothing to strip and nothing to ignore: the code is immutable after
+ * allocation (ADR-0003) and the other two are the resolved tenant and the
+ * record's own barangay (§14, §22.1, CODING_STANDARDS 1.1). A record cannot be
+ * moved to another municipality or another barangay through this surface,
+ * because the surface has no such move in it. `status` and `deletedAt` are
+ * absent for a different reason: §47's archival is Phase 7's, and an edit is
+ * not the place a resident becomes `ARCHIVED`.
+ *
+ * The normalized columns are rewritten from the *merged* record rather than
+ * from the patch, and only when the fields behind them moved. A patch that
+ * corrects a surname must renormalize the whole name — the columns store
+ * sorted tokens of all four identity fields, so recomputing from the patch
+ * alone would drop the three it did not mention (ADR-0007). A patch that
+ * mentions neither the name nor the number leaves both columns untouched,
+ * which keeps the write honest: `changed_fields` in §46's trail then names
+ * what actually changed.
+ *
+ * The predicate is `actorScoped`, so the `update` reaches exactly the rows the
+ * lock reached: an id from another municipality, or from a barangay this actor
+ * does not reach, matches nothing here as it matched nothing there (§61,
+ * §79, CODING_STANDARDS 1.2, 7.2).
+ */
+export async function updateResident(
+  context: ScopedRequestContext,
+  tx: SchemaDatabase,
+  current: ResidentRecord,
+  patch: UpdateResidentInput,
+): Promise<ResidentRecord> {
+  // Lifted out of the spread rather than overwritten after it, because the
+  // column is `notNull` and the contract's own `null` — a clerk clearing the
+  // input — would otherwise be a constraint violation and a 500. An untouched
+  // input is `undefined` and leaves the column alone; a cleared one restores
+  // the default the registration would have written, which is what the form
+  // says happens (§39).
+  const { citizenship, ...patched } = patch;
+
+  await tx
+    .update(residents)
+    .set({
+      ...patched,
+      ...(citizenship === undefined
+        ? {}
+        : { citizenship: citizenship ?? DEFAULT_CITIZENSHIP }),
+      ...renormalized(current, patch),
+      // `updated_at` is not set here: the column carries `$onUpdate`, so
+      // Drizzle stamps it on every update statement, and setting it again
+      // would be a second answer to when the row last moved. `updated_by`
+      // has no such default and is the actor's, which is why only one of the
+      // pair is written (§39's system data).
+      updatedBy: context.actorId,
+    })
+    .where(
+      actorScoped(
+        context,
+        residents,
+        eq(residents.id, current.id),
+        // The lock's predicate, written out again rather than narrowed to the
+        // id: the update must reach exactly the row the lock reached and no
+        // other, and a predicate that agreed only by argument is the one that
+        // stops agreeing when Phase 7 gives `deleted_at` a second writer
+        // (§47, §61, CODING_STANDARDS 1.2).
+        isNull(residents.deletedAt),
+      ),
+    );
+
+  // Read back through the scoped read, so the caller is handed the record that
+  // same caller could fetch by id a moment later — including the barangay
+  // name, which is the join's. The row was just updated inside this
+  // transaction under this context's own predicate, so it is there.
+  const updated = await findResident(context, tx, current.id);
+
+  return updated!;
+}
+
+/**
+ * ADR-0007's columns for the merged record, or nothing when the patch left the
+ * fields behind them alone.
+ *
+ * Two independent questions, deliberately not one: a patch that corrects a
+ * street touches neither, a patch that corrects a surname rewrites only the
+ * name, and a patch that clears a mobile number rewrites only the phone.
+ *
+ * Recomputing both unconditionally would produce the same values — the inputs
+ * did not move — so this is not a correctness rule but a statement of one:
+ * the columns are written when and only when what they are derived from
+ * changes, which is what makes "the normalization follows the correction"
+ * checkable rather than incidental (ADR-0007).
+ */
+function renormalized(
+  current: ResidentRecord,
+  patch: UpdateResidentInput,
+): { normalizedName?: string; normalizedPhone?: string | null } {
+  const nameChanged = RESIDENT_NAME_FIELDS.some((field) => patch[field] !== undefined);
+
+  return {
+    ...(nameChanged
+      ? { normalizedName: normalizeResidentName({ ...current, ...patch }) }
+      : {}),
+    ...(patch.mobileNumber === undefined
+      ? {}
+      : { normalizedPhone: normalizePhone(patch.mobileNumber) }),
+  };
 }
