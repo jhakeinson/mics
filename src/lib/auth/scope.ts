@@ -97,18 +97,45 @@ export function resolveScope(role: string | null, barangayId: string | null): Ma
 }
 
 /**
- * Whether a scope reaches a given barangay's rows.
+ * Whether a scope reaches a row bearing a given `barangay_id`.
  *
  * Takes the scope rather than reading one, so the whole rule is one pure
- * comparison. Both `null` cases deny: an absent scope reaches nothing
- * (CODING_STANDARDS 1.4), and a row whose `barangay_id` is null is not
- * "everyone's row" — comparing against a nullable value is the silent
- * match-everything the rule warns about.
+ * comparison. It is the predicate `actorScoped` in `src/db/tenant-scope.ts`
+ * builds, said in TypeScript rather than in SQL, and the two have to agree:
+ * one is what a query filters by and the other is what a caller with a row
+ * already in hand asks. Where they disagree, one of them is a hole
+ * (#63).
+ *
+ * The three answers, and why each is the answer:
+ *
+ * An **absent scope** reaches nothing. A barangay role holds no barangay until
+ * one is assigned (§56.1), and that resolves to no access rather than to all
+ * access (CODING_STANDARDS 1.4).
+ *
+ * A **municipality-wide scope** reaches every row of the tenant, including one
+ * carrying no barangay at all — the municipality's own records, which is what a
+ * null `barangay_id` means on a tenant-owned table. Denying it would be a false
+ * refusal rather than a safe one: `actorScoped` adds no barangay predicate for
+ * this scope, so the query already returns the row, and a caller checking this
+ * function instead would hide a municipality's records from its own staff
+ * (§22, §78's "municipal employee → municipality residents ✓"). The tenant
+ * predicate is still on the query either way (CODING_STANDARDS 1.2); this
+ * answers only whether a barangay narrows it further.
+ *
+ * A **barangay scope** reaches its own barangay and nothing else — and a null
+ * `barangay_id` is *not* its own. That is the silent match-everything
+ * CODING_STANDARDS 1.4 warns about: the row belongs to the municipality and to
+ * no barangay, so it is reachable by neither barangay actor, and comparing it
+ * against a nullable value would hand it to both.
  */
 export function scopeAllowsBarangay(scope: MaybeScope, barangayId: string | null): boolean {
-  if (scope === null || barangayId === null) {
+  if (scope === null) {
     return false;
   }
 
-  return scope.kind === "MUNICIPALITY" || scope.barangayId === barangayId;
+  if (scope.kind === "MUNICIPALITY") {
+    return true;
+  }
+
+  return barangayId !== null && scope.barangayId === barangayId;
 }
