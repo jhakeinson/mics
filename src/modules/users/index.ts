@@ -13,6 +13,11 @@
  * and the barangay §22.1 narrows scope by. A query answering "who are this
  * tenant's users" is §56's surface and needs a request context to carry the
  * tenant predicate, so it is not here.
+ *
+ * §56.1's invitation is exported beside them, and it writes no mirror row: it
+ * asks Clerk to invite an address and records who did (§46). The row appears
+ * when the invitee accepts and the webhook lands, which is why they arrive
+ * scoped to nothing — see `./invitation`.
  */
 export { verifyClerkWebhook, SVIX_MESSAGE_ID_HEADER } from "./clerk-signature";
 export {
@@ -31,3 +36,15 @@ export {
 } from "./mirror";
 export { actorMemberships } from "./actor";
 export type { ActorMembership, UserStatus } from "./repository";
+export {
+  inviteUser,
+  USER_INVITATION_ENTITY_TYPE,
+  USER_INVITED,
+} from "./invitation";
+export {
+  issueOrganizationInvitation,
+  type InvitationOutcome,
+  type InvitationRequest,
+  type IssuedInvitation,
+  type OrganizationInvitationIssuer,
+} from "./clerk-invitations";

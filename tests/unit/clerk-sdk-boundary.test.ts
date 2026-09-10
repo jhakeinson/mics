@@ -59,6 +59,14 @@ const CLERK_SERVER_IMPORTERS = [
   // place a membership's role can be learned, so it is worth being one file
   // that a diff shows.
   "src/modules/users/clerk-memberships.ts",
+  // §56.1's organization invitation (#60) — `clerkClient()` and
+  // `organizations.createOrganizationInvitation`, plus the pending-invitation
+  // read that keeps a second invitation from being issued. It earns a line on
+  // the *writing* side of the argument the entries above make: MICS declares
+  // `org:user:invite` and no create permission (§21.3), so this is the only
+  // place in the codebase that can bring a person into a municipality at all,
+  // and one file is what makes that checkable rather than believed.
+  "src/modules/users/clerk-invitations.ts",
 ];
 
 /** Ways a session token gets parsed by hand instead of verified by the SDK. */
@@ -90,13 +98,17 @@ const files = sourceFiles(SOURCE_ROOT).map((file) => ({
 }));
 
 describe("Clerk's server SDK", () => {
-  it("is imported only where session resolution, the proxy and the webhook need it", () => {
-    const importers = files
-      .filter(({ source }) => /from "@clerk\/nextjs\/(?:server|webhooks)"/.test(source))
-      .map(({ path }) => path);
+  it(
+    "is imported only where session resolution, the proxy, the webhook, the " +
+      "mirror read and the invitation need it",
+    () => {
+      const importers = files
+        .filter(({ source }) => /from "@clerk\/nextjs\/(?:server|webhooks)"/.test(source))
+        .map(({ path }) => path);
 
-    expect(importers.sort()).toEqual([...CLERK_SERVER_IMPORTERS].sort());
-  });
+      expect(importers.sort()).toEqual([...CLERK_SERVER_IMPORTERS].sort());
+    },
+  );
 });
 
 describe("nothing parses the session token", () => {

@@ -1,0 +1,191 @@
+import { readFileSync, readdirSync } from "node:fs";
+import { join, relative } from "node:path";
+
+import { describe, expect, it } from "vitest";
+
+/**
+ * #60's structural criterion, which no type can express: **MICS never creates
+ * a user** (PRD §56.1, §21.3).
+ *
+ * §21.3 declares `org:user:invite` and deliberately no `org:user:create`. That
+ * is only a real constraint if there is no other way in, so the two ways in
+ * are pinned here:
+ *
+ * - Clerk's own user-creation endpoints, which would make an account without
+ *   the invitee ever setting a credential — the one property §56.1 asks for.
+ * - The mirror's writers, which would make a `users` row without a signed
+ *   membership delivery behind it. #58's webhook is the mirror's only writer,
+ *   and a route that wrote a row directly could invent a membership, a role,
+ *   and — with `barangay_id` in reach — the scope this ticket exists to prove
+ *   is absent (§16.3, §22.1, CODING_STANDARDS 1.4).
+ *
+ * Asserted over the whole of `src/` rather than over a list of allowed
+ * callers, so a route, a page or a shared module added in a later phase is
+ * covered the day it lands (CODING_STANDARDS 8.5). This is the same shape
+ * `tests/unit/mirror-reconciliation-boundary.test.ts` uses, and for the same
+ * reason: `src/app` alone would not be enough, because a `src/lib` or
+ * `src/modules` file re-exported into a request path reaches a session without
+ * any file under `src/app` naming it.
+ */
+
+/**
+ * Ways Clerk's SDK brings a user into existence, by the method name each one
+ * is called by.
+ *
+ * Names rather than import specifiers, because the SDK arrives as one client
+ * object: `clerkClient()` is legitimately imported by the seams
+ * `tests/unit/clerk-sdk-boundary.test.ts` lists, and what must be absent is
+ * the call rather than the import.
+ *
+ * `createOrganizationInvitation` is deliberately not among them. It is the one
+ * §56.1 asks for, and it is why this file is a list of everything *else*.
+ */
+const USER_CREATING_CALLS = [
+  "createUser",
+  "createSignInToken",
+  // Clerk's *application* invitation, which invites somebody to the instance
+  // rather than to an organization. It would create an account with no
+  // municipality behind it, which is a member of nothing and a tenant of
+  // nobody (§16, §20.1).
+  "invitations.createInvitation",
+  "users.createUser",
+];
+
+/**
+ * The mirror's row writers, none of which has a caller outside the users
+ * module.
+ *
+ * `applyMembershipEvent` and `recordUnmirroredEvent` are checked separately
+ * below: both are the webhook route's, because both are what one delivery
+ * comes to, and each has exactly one legitimate caller rather than none.
+ */
+const MIRROR_WRITERS = [
+  "upsertMirroredMembership",
+  "convergeMirroredMembership",
+  "closeOutMirroredMembership",
+];
+
+/**
+ * The mirror's storage, which those writers live in.
+ *
+ * The absolute specifier only. A relative `"./repository"` is every module's
+ * own repository, so pinning it would be asserting something about
+ * `@/modules/barangays` — the reach that matters is a file outside
+ * `src/modules/users` naming the users' one.
+ */
+const MIRROR_REPOSITORY_SPECIFIER = '"@/modules/users/repository"';
+
+/** The files that may reach the mirror's storage: the module's own. */
+const USERS_MODULE_PREFIX = "src/modules/users/";
+
+/** The one route allowed to apply a membership delivery to the mirror (#58, §16.3). */
+const WEBHOOK_ROUTE = "src/app/api/webhooks/clerk/route.ts";
+
+function sourceFiles(directory: string): string[] {
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(directory, entry.name);
+
+    if (entry.isDirectory()) {
+      return sourceFiles(path);
+    }
+
+    return /\.tsx?$/.test(entry.name) ? [path] : [];
+  });
+}
+
+const files = sourceFiles(join(process.cwd(), "src")).map((file) => ({
+  path: relative(process.cwd(), file),
+  source: readFileSync(file, "utf8"),
+}));
+
+describe("no route creates a user", () => {
+  it("finds the files to check, so an empty glob cannot pass this file", () => {
+    expect(files.length).toBeGreaterThan(50);
+  });
+
+  it.each(USER_CREATING_CALLS)("does not call %s anywhere in src/", (call) => {
+    const callers = files
+      .filter(({ source }) => source.includes(`${call}(`))
+      .map(({ path }) => path);
+
+    expect(callers).toEqual([]);
+  });
+
+  /**
+   * The invitation seam is the one file that may add a person to a
+   * municipality, and it must not be able to record the result itself: a seam
+   * holding both the invitation and a mirror write could produce a `users` row
+   * for a membership that does not exist yet, which is the state §56.1's whole
+   * consequence — a role and no barangay — depends on not being fabricated.
+   */
+  it("issues an invitation from a seam that can write no row", () => {
+    const seam = files.find(
+      ({ path }) => path === "src/modules/users/clerk-invitations.ts",
+    );
+
+    expect(seam).toBeDefined();
+    expect(seam!.source).not.toMatch(/from "@\/db\//);
+    expect(seam!.source).not.toMatch(/from "\.\/repository"/);
+    expect(seam!.source).toContain("createOrganizationInvitation");
+  });
+});
+
+describe("the mirror's only writer", () => {
+  it.each(MIRROR_WRITERS)("keeps %s inside the users module", (writer) => {
+    const importers = files
+      .filter(
+        ({ path, source }) =>
+          !path.startsWith(USERS_MODULE_PREFIX) && new RegExp(`\\b${writer}\\b`).test(source),
+      )
+      .map(({ path }) => path);
+
+    expect(importers).toEqual([]);
+  });
+
+  it("keeps the mirror's storage unreachable outside it", () => {
+    const importers = files
+      .filter(
+        ({ path, source }) =>
+          !path.startsWith(USERS_MODULE_PREFIX) &&
+          source.includes(MIRROR_REPOSITORY_SPECIFIER),
+      )
+      .map(({ path }) => path);
+
+    expect(importers).toEqual([]);
+  });
+
+  /**
+   * `applyMembershipEvent` has exactly one caller, and it is the route that
+   * has a Svix signature to show for it (§16.3). A second caller would be a
+   * mirror write with nothing verifying the membership behind it, whatever
+   * permission gated the route.
+   */
+  it.each(["applyMembershipEvent", "recordUnmirroredEvent"])(
+    "reaches %s from the webhook route and from nowhere else",
+    (writer) => {
+      const callers = files
+        .filter(
+          ({ path, source }) =>
+            !path.startsWith(USERS_MODULE_PREFIX) && source.includes(writer),
+        )
+        .map(({ path }) => path);
+
+      expect(callers).toEqual([WEBHOOK_ROUTE]);
+    },
+  );
+
+  /**
+   * The invitation route's own reach, stated rather than left to the checks
+   * above: it is the route this ticket adds, and the acceptance criterion is
+   * about *routes*, so the one that could most plausibly grow a mirror write
+   * is named.
+   */
+  it("is not reachable from the invitation route", () => {
+    const route = files.find(
+      ({ path }) => path === "src/app/api/users/invitations/route.ts",
+    );
+
+    expect(route).toBeDefined();
+    expect(route!.source).not.toMatch(/applyMembershipEvent|Mirror|users\/repository/);
+  });
+});
