@@ -90,7 +90,12 @@ export function tenantOwnedOrGlobal(
  *
  * A row whose `barangay_id` is null therefore belongs to the municipality and
  * not to any barangay, and a barangay-scoped actor does not see it — the same
- * reading `scopeAllowsBarangay` takes of a nullable comparison.
+ * reading `scopeAllowsBarangay` takes of a nullable comparison. It is the
+ * *barangay* branch the two share: a municipality-wide scope reaches that row
+ * here, because no barangay predicate is added, and `scopeAllowsBarangay` says
+ * so too (#63). The two are one rule written twice, and
+ * `tests/integration/authorization-matrix.test.ts` compares their answers so
+ * they cannot drift apart again.
  */
 export function actorScoped(
   context: ScopedRequestContext,

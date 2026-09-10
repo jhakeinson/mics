@@ -42,12 +42,22 @@ import { CORRELATION_HEADER } from "@/lib/logging/correlation";
  * forged organization claim has to meet the real code that re-scopes it, or
  * the row of the matrix that says so proves nothing.
  *
- * Residents are Phase 6, so "reads their own barangay's rows" is asserted over
- * the two barangay-scoped surfaces that exist today — the audit trail (§46) and
- * the staff list (§56). The row of §78 that reads "municipal employee → modify
- * resident ✗" is asserted where it is decidable now: the permission is absent
- * from the role, so it never reaches a session and no handler written in Phase
- * 6 can find it there.
+ * Residents are Phase 6, and that shapes two rows rather than being an excuse
+ * for them. "Reads their own barangay's rows" is asserted over the two
+ * barangay-scoped surfaces that exist today — the audit trail (§46) and the
+ * staff list (§56) — which a barangay *administrator* reaches and a barangay
+ * *employee* reaches neither of: §21.3 grants the employee only resident,
+ * duplicate and report permissions, none of which names a surface this phase
+ * ships. That is a fact about Phase 5 and not a missing cell, and it is
+ * asserted as one below rather than left as a column of refusals a reader has
+ * to explain to themselves. The same goes for "municipal employee → modify
+ * resident ✗": the permission is absent from the role, so it never reaches a
+ * session and no handler written in Phase 6 can find it there.
+ *
+ * Barangay-scoped *writes* are therefore asserted nowhere, because there are
+ * none to assert: every write surface the phase ships belongs to the
+ * municipality (§55, §56). Phase 6's resident routes are where that row of §78
+ * becomes checkable, and this file is where the case for it belongs.
  */
 
 const request = vi.hoisted(() => ({
@@ -168,7 +178,10 @@ const { SCOPE_KEY_PARAM } = await import("@/lib/api/scope-key");
 const { ROLE_PERMISSION_MATRIX } = await import("@/lib/authorization/role-matrix");
 const { ORGANIZATION_ROLES, resolveScope, scopeAllowsBarangay } =
   await import("@/lib/auth/scope");
+const { requireMunicipalityWideScope } = await import("@/lib/auth/tenant-request-context");
 type MaybeScope = import("@/lib/auth/scope").MaybeScope;
+type ScopedRequestContext = import("@/lib/auth/tenant-request-context").ScopedRequestContext;
+type TenantRequestContext = import("@/lib/auth/tenant-request-context").TenantRequestContext;
 const { writeAuditLog } = await import("@/modules/audit");
 const { AUDIT_HISTORY_FLAG } = await import("@/modules/reports");
 const { uuidV7 } = await import("@/lib/utils/uuid");
@@ -623,8 +636,10 @@ const EXPECTED: Grid = {
     unassignedBarangayEmployee: 403,
   },
   // Membership is the municipality's to grant (§56), so all three writes are
-  // the administrator's and every barangay-scoped actor meets both halves of
-  // the refusal: the permission and `requireMunicipalityWideScope`.
+  // the administrator's. §21.3 gives no other role `org:user:update`,
+  // `deactivate` or `invite`, so — as with the barangay roster — the refusal
+  // these cells record is the permission's and the scope check behind it is
+  // the second lock.
   userAssign: {
     municipalAdmin: 200,
     municipalEmployee: 403,
@@ -649,9 +664,14 @@ const EXPECTED: Grid = {
     unassignedBarangayAdmin: 403,
     unassignedBarangayEmployee: 403,
   },
-  // §55's roster is the municipality's own record: a barangay is not any single
-  // barangay's row, so there is no `barangay_id` to narrow by and a
-  // barangay-scoped actor is refused rather than served their own.
+  // §55's roster is the municipality's own record, and every one of these
+  // refusals is the *permission's*: §21.3 grants no barangay permission to
+  // anybody but `municipal_admin`, so `requirePermission` refuses the other
+  // five before the scope check is reached. Recorded that way round
+  // deliberately — the authorizer also calls `requireMunicipalityWideScope`,
+  // and it would be easy to read these cells as proof of it. They are not,
+  // and no role §21.2 declares can prove it through a real session: see
+  // "the second lock nothing in §21.3 can turn" below.
   barangayList: {
     municipalAdmin: 200,
     municipalEmployee: 403,
@@ -684,6 +704,8 @@ const EXPECTED: Grid = {
     unassignedBarangayAdmin: 403,
     unassignedBarangayEmployee: 403,
   },
+  // §17's branding, and the same reading as the barangay roster above: the
+  // refusal is `org:branding:read` missing, not the scope.
   brandingRead: {
     municipalAdmin: 200,
     municipalEmployee: 403,
@@ -718,6 +740,9 @@ type Cell = {
  * added above is a case immediately and a cell left out of `EXPECTED` is a
  * failure rather than a silence.
  */
+/** One of the grid's actors by key, so a case names a row rather than restating it. */
+const actorNamed = (key: string): Actor => ACTORS.find((actor) => actor.key === key)!;
+
 const CELLS: readonly Cell[] = SURFACES.flatMap((surface) =>
   ACTORS.map((actor) => ({
     name: `${surface.description} — ${actor.description}`,
@@ -953,7 +978,7 @@ async function answer(response: Response) {
 
 describe("a barangay-scoped actor reaching outside their barangay (§15, §22)", () => {
   it("is answered byte-identically to an id that exists nowhere", async () => {
-    await signInAs(ACTORS.find((actor) => actor.key === "barangayAdmin")!, "/api/audit-logs");
+    await signInAs(actorNamed("barangayAdmin"), "/api/audit-logs");
 
     // Two requests differing only in the id: one names a row that genuinely
     // exists, in this municipality, in the barangay next door; the other names
@@ -969,7 +994,7 @@ describe("a barangay-scoped actor reaching outside their barangay (§15, §22)",
   });
 
   it("is answered byte-identically for a row belonging to no barangay", async () => {
-    await signInAs(ACTORS.find((actor) => actor.key === "barangayAdmin")!, "/api/audit-logs");
+    await signInAs(actorNamed("barangayAdmin"), "/api/audit-logs");
 
     // A null `barangay_id` is the municipality's own row, not everybody's
     // (CODING_STANDARDS 1.4). It is refused exactly as the neighbour's row is,
@@ -980,7 +1005,7 @@ describe("a barangay-scoped actor reaching outside their barangay (§15, §22)",
   });
 
   it("sees only its own barangay's rows in the list, and no others (§61)", async () => {
-    await signInAs(ACTORS.find((actor) => actor.key === "barangayAdmin")!, "/api/audit-logs");
+    await signInAs(actorNamed("barangayAdmin"), "/api/audit-logs");
 
     const response = await AUDIT_LIST(new Request(await readUrl("/api/audit-logs")));
     const body = (await response.json()) as { data?: { entries?: { id: string }[] } };
@@ -1046,7 +1071,7 @@ describe("the pure predicate against the query's (#63)", () => {
 
 describe("a municipal employee (§78: reads across, writes nowhere)", () => {
   it("reads every barangay's rows in the municipality", async () => {
-    await signInAs(ACTORS.find((actor) => actor.key === "municipalEmployee")!, "/api/audit-logs");
+    await signInAs(actorNamed("municipalEmployee"), "/api/audit-logs");
 
     const response = await AUDIT_LIST(new Request(await readUrl("/api/audit-logs")));
     const body = (await response.json()) as { data?: { entries?: { id: string }[] } };
@@ -1084,6 +1109,49 @@ describe("a municipal employee (§78: reads across, writes nowhere)", () => {
   });
 });
 
+describe("a barangay employee, in a phase with no residents (§21.3)", () => {
+  it("holds no permission naming any surface this phase ships", () => {
+    // The whole `barangayEmployee` column of the grid is `403`, and this is
+    // why: not an oversight in the matrix, and not a role that may do nothing —
+    // every grant it holds is over records Phase 6 introduces.
+    const held = ROLE_PERMISSION_MATRIX["org:barangay_employee"];
+
+    expect(held.length).toBeGreaterThan(0);
+    expect(
+      held.filter((permission) =>
+        SURFACES.some((surface) => surface.permission === permission),
+      ),
+    ).toEqual([]);
+    // And what it does hold is the resident work §78's "Barangay 1 user →
+    // Barangay 1 resident ✓" is about, waiting for the routes to exist.
+    expect(new Set<string>(held).has("org:resident:create")).toBe(true);
+  });
+
+  it("is refused every surface, and its administrator is not", async () => {
+    // Stated as a difference so the column is legible: the two roles differ
+    // only in §21.3's grants, and the administrator's extra grants are exactly
+    // what turns three of the cells.
+    const served: Record<string, string[]> = { barangayEmployee: [], barangayAdmin: [] };
+
+    for (const key of ["barangayEmployee", "barangayAdmin"]) {
+      for (const surface of SURFACES) {
+        await signInAs(actorNamed(key), surface.path);
+
+        if ((await surface.call(SAN_ROQUE_HOST)).status < 400) {
+          served[key]!.push(surface.key);
+        }
+
+        await rebuildBarangays();
+        await rebuildAuditTrail();
+        await mirrorTargetUser();
+      }
+    }
+
+    expect(served.barangayEmployee).toEqual([]);
+    expect(served.barangayAdmin).toEqual(["auditList", "auditOwnBarangayRow", "userList"]);
+  });
+});
+
 describe("a barangay-scoped role with no barangay assigned (§56.1, CODING_STANDARDS 1.4)", () => {
   /**
    * Asserted across surfaces rather than on one, which is the point of the row:
@@ -1093,7 +1161,7 @@ describe("a barangay-scoped role with no barangay assigned (§56.1, CODING_STAND
    * surface that answers such an actor is a named failure.
    */
   it("is refused by every tenant-owned surface alike", async () => {
-    const actor = ACTORS.find((a) => a.key === "unassignedBarangayAdmin")!;
+    const actor = actorNamed("unassignedBarangayAdmin");
     const statuses: Record<string, number> = {};
 
     for (const surface of SURFACES) {
@@ -1110,24 +1178,90 @@ describe("a barangay-scoped role with no barangay assigned (§56.1, CODING_STAND
     expect(Object.entries(statuses).filter(([, status]) => status < 400)).toEqual([]);
   });
 
-  it("holds the permission it is refused under, so the refusal is the scope's", async () => {
-    // Otherwise the row would pass for the wrong reason: an actor refused for
-    // want of `org:audit:read` proves nothing about an absent scope.
-    const actor = ACTORS.find((a) => a.key === "unassignedBarangayAdmin")!;
+  /**
+   * The loop above is honest about *what* the answers are and weak about *why*:
+   * on nine of the fourteen surfaces a barangay administrator holds no
+   * permission either, so the refusal would be the same with a barangay
+   * assigned. A row that passes for that reason proves nothing about scope.
+   *
+   * So the claim is made again on the two surfaces where the permission *is*
+   * held — §46's trail and §56's staff list, the two barangay-scoped reads the
+   * phase ships — and made as a difference: the same actor, the same claim, the
+   * same permissions, with and without `users.barangay_id`. That is more than
+   * one surface and more than one authorizer, which is what makes "no access" a
+   * property of the absent scope rather than of `requireAuditReader`.
+   */
+  it.each([
+    {
+      name: "the audit trail (§46)",
+      permission: "org:audit:read",
+      call: async () => AUDIT_LIST(new Request(await readUrl("/api/audit-logs"))),
+    },
+    {
+      name: "the staff list (§56)",
+      permission: "org:user:read",
+      call: async () => USER_LIST(new Request(await readUrl("/api/users"))),
+    },
+  ])("is refused $name while holding the permission it is refused under", async (surface) => {
+    const actor = actorNamed("unassignedBarangayAdmin");
 
-    expect(new Set<string>(ROLE_PERMISSION_MATRIX[actor.role]).has("org:audit:read")).toBe(true);
+    // Without this the case would be about a missing permission and would say
+    // nothing at all about scope.
+    expect(new Set<string>(ROLE_PERMISSION_MATRIX[actor.role]).has(surface.permission)).toBe(true);
 
     await signInAs(actor, "/api/audit-logs");
-
-    const response = await AUDIT_LIST(new Request(await readUrl("/api/audit-logs")));
-
-    expect(response.status).toBe(403);
+    expect((await surface.call()).status).toBe(403);
 
     // The same actor with a barangay assigned is served, so the only difference
     // between the two runs is `users.barangay_id`.
     await signInAs({ ...actor, barangay: "own" }, "/api/audit-logs");
+    expect((await surface.call()).status).toBe(200);
+  });
+});
 
-    expect((await AUDIT_LIST(new Request(await readUrl("/api/audit-logs")))).status).toBe(200);
+describe("the second lock nothing in §21.3 can turn", () => {
+  /**
+   * `requireMunicipalityWideScope` is the scope half of the municipality-wide
+   * surfaces, and no role §21.2 declares can reach it: a barangay-scoped actor
+   * holds none of the permissions those surfaces check, so `requirePermission`
+   * refuses first and the cells in the grid above record *that* (§21.3,
+   * CODING_STANDARDS 1.3).
+   *
+   * Which is exactly why it is worth asserting directly. The pairing is
+   * belt-and-braces on purpose — either lock alone would be one check, and 1.3
+   * asks for both — and a lock nothing currently turns is a lock nobody would
+   * notice had broken. It is pure, so it is asserted on a context rather than
+   * through a session: inventing a Clerk membership holding
+   * `org:barangay:read` with a barangay scope would be testing a user the
+   * instance cannot produce.
+   */
+  const contextWith = (scope: ScopedRequestContext["scope"]): TenantRequestContext => ({
+    municipalityId: sanRoqueId,
+    clerkUserId: ACTOR_USER,
+    organizationId: SAN_ROQUE_ORG,
+    actorId: null,
+    actorRole: "org:barangay_admin",
+    permissions: [...ROLE_PERMISSION_MATRIX["org:municipal_admin"]],
+    scope,
+    correlationId: CORRELATION_ID,
+    ipAddress: null,
+    userAgent: null,
+  });
+
+  it("refuses a barangay-scoped actor a municipality-wide row, permission or no permission", () => {
+    expect(() =>
+      requireMunicipalityWideScope(contextWith({ kind: "BARANGAY", barangayId: fixture.barangayOne })),
+    ).toThrow();
+
+    // And serves the municipality-wide one, so the refusal is the scope kind
+    // and not the function refusing everybody.
+    expect(requireMunicipalityWideScope(contextWith({ kind: "MUNICIPALITY" })).scope).toEqual({
+      kind: "MUNICIPALITY",
+    });
+  });
+
+  it("refuses an absent scope before it asks which kind it is", () => {
+    expect(() => requireMunicipalityWideScope(contextWith(null as never))).toThrow();
   });
 });
 
@@ -1212,7 +1346,7 @@ describe("the organization claim against the hostname (§20.1, CODING_STANDARDS 
 
 describe("Municipality A's user against Municipality B's API data (§79)", () => {
   it("reaches none of it, and is told what an id naming nothing is told", async () => {
-    await signInAs(ACTORS.find((actor) => actor.key === "municipalAdmin")!, "/api/audit-logs");
+    await signInAs(actorNamed("municipalAdmin"), "/api/audit-logs");
 
     // An id that genuinely exists, in the other municipality. The tenant
     // predicate is part of the lookup, so there is no check that refuses it by
@@ -1263,7 +1397,7 @@ describe("an organization permission against a platform-scoped operation (§21.4
     // `super_admin` metadata cannot rescue a request being served inside a
     // tenant, because the organization context is what §21.4 refuses.
     clerk.publicMetadata = { micsPlatformRole: "super_admin" };
-    await signInAs(ACTORS.find((actor) => actor.key === "municipalAdmin")!, "/api/municipalities");
+    await signInAs(actorNamed("municipalAdmin"), "/api/municipalities");
 
     expect(
       (await PLATFORM_MUNICIPALITIES(new Request(await readUrl("/api/municipalities")))).status,
@@ -1276,7 +1410,7 @@ describe("§60's tenant-aware uniqueness, at the route seam", () => {
     BARANGAY_CREATE(json(host, "/api/barangays", "POST", body));
 
   it("refuses a second barangay of the same name inside one municipality", async () => {
-    await signInAs(ACTORS.find((actor) => actor.key === "municipalAdmin")!, "/api/barangays");
+    await signInAs(actorNamed("municipalAdmin"), "/api/barangays");
 
     const first = await create(SAN_ROQUE_HOST, { name: "Mabini", psgcCode: "0484822991" });
     const second = await create(SAN_ROQUE_HOST, { name: "Mabini", psgcCode: "0484822992" });
@@ -1294,7 +1428,7 @@ describe("§60's tenant-aware uniqueness, at the route seam", () => {
   });
 
   it("lets the same name exist in two municipalities at once", async () => {
-    await signInAs(ACTORS.find((actor) => actor.key === "municipalAdmin")!, "/api/barangays");
+    await signInAs(actorNamed("municipalAdmin"), "/api/barangays");
     const inSanRoque = await create(SAN_ROQUE_HOST, { name: "Mabini", psgcCode: "0484822991" });
 
     beginRequest(EXAMPLE_CITY_HOST, "/api/barangays");
