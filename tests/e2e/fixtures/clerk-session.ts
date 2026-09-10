@@ -5,6 +5,8 @@ import type { BrowserContext, Page } from "@playwright/test";
 
 import { computeScopeKey, SCOPE_KEY_PARAM } from "../../../src/lib/api/scope-key";
 
+import { usersWithEmail } from "./clerk-cli";
+
 /**
  * Signing a browser in without a human, and the reason the suite can stay
  * secretless anyway.
@@ -32,19 +34,34 @@ const run = promisify(execFile);
 /**
  * What a run needs to know before it can drive an authenticated journey.
  *
- * Ids and hostnames rather than a secret: the impersonation ticket is minted
- * by the CLI at test time, so nothing here is a credential
- * (CODING_STANDARDS 3.3). The two hostnames are named rather than derived
- * because which municipality a run may switch a capability on for is a
- * property of that environment's data, not of the code.
+ * An address and two hostnames rather than a secret: the impersonation ticket
+ * is minted by the CLI at test time, so nothing here is a credential
+ * (CODING_STANDARDS 3.3). All three name that environment's *data* rather than
+ * anything about the code — which municipality a run may switch a capability on
+ * for, and which account it drives as — so all three are variables and none has
+ * a default.
  */
 export type ClerkSessionConfig = {
   /**
-   * The user to impersonate. It must be a `super_admin` (§21.1) so the run can
-   * drive §36's administration API, and a `municipal_admin` of both
-   * municipalities below so it can read their surfaces as an ordinary member.
+   * How the run names the administrator it drives as — an email address, or a
+   * `user_…` id.
+   *
+   * That user must be a `super_admin` (§21.1) so the run can drive §36's
+   * administration API, and a `municipal_admin` of both municipalities below so
+   * it can read their surfaces as an ordinary member. It is a *persistent*
+   * fixture account and not one the run creates: the person the run creates is
+   * the invitee, whose address is minted per run and whose id is looked up from
+   * it (`./clerk-invitation.ts`).
+   *
+   * An address is preferred to an id, and `actorUserId` resolves one to the
+   * other. A Clerk id is minted by the instance, so it changes whenever the
+   * development instance is rebuilt or the fixture account is recreated — and a
+   * stale id fails *mid-journey*, as a session refusal that reads like an
+   * application bug. An address is chosen by whoever made the account, so it
+   * survives that, and a lookup that finds nobody can say so before the browser
+   * opens. An id is still accepted, for a run that would rather name one.
    */
-  readonly userId: string;
+  readonly actor: string;
   /** The municipality the run switches the capability on for. */
   readonly enabledHostname: string;
   /** The municipality it stays off for, which is the other half of §79. */
@@ -60,20 +77,29 @@ export type ClerkSessionConfig = {
  * All or nothing: a partially configured run would sign in and then fail on a
  * hostname it was never told about, which reads as a broken application rather
  * than as an unconfigured harness.
+ *
+ * Synchronous, deliberately, because `test.skip` is decided when the file is
+ * loaded: a run that cannot reach Clerk has to be *absent* rather than failing,
+ * and asking Clerk who the actor is would make that decision await a network
+ * call. So the address is carried unresolved and `actorUserId` resolves it at
+ * sign-in.
+ *
+ * `E2E_CLERK_USER_EMAIL` wins over `E2E_CLERK_USER_ID` when both are set. The
+ * id is still read, so an existing `.env` keeps working.
  */
 export function clerkSessionConfig(
   env: Partial<Record<string, string>>,
 ): ClerkSessionConfig | null {
-  const userId = env.E2E_CLERK_USER_ID;
+  const actor = env.E2E_CLERK_USER_EMAIL || env.E2E_CLERK_USER_ID;
   const enabledHostname = env.E2E_ENABLED_TENANT_HOSTNAME;
   const disabledHostname = env.E2E_DISABLED_TENANT_HOSTNAME;
 
-  if (!userId || !enabledHostname || !disabledHostname) {
+  if (!actor || !enabledHostname || !disabledHostname) {
     return null;
   }
 
   return {
-    userId,
+    actor,
     enabledHostname,
     disabledHostname,
     // The server's own default when the variable is unset (`src/lib/env.ts`),
@@ -83,12 +109,80 @@ export function clerkSessionConfig(
 }
 
 /**
+ * Clerk's own prefix for a user id, which is what tells an id from an address.
+ *
+ * A prefix test rather than an `@` test: `user_…` is Clerk's documented shape,
+ * and anything else is handed to the lookup, which reports what it could not
+ * find. A typo'd address therefore fails as "no such user" rather than as a
+ * malformed impersonation.
+ */
+const USER_ID_PREFIX = "user_";
+
+/** Resolved once per process: the same actor signs in several times per run. */
+const resolvedActors = new Map<string, Promise<string>>();
+
+/**
+ * The Clerk user id behind `actor`, resolving an address if that is what it is.
+ *
+ * Memoized, because a journey signs in on every origin it visits
+ * (`signIn` explains why) and the answer cannot change during a run.
+ *
+ * Both failures are stated in the harness's own terms rather than left to
+ * surface later as a refused session: nobody with that address, and more than
+ * one. The second matters because impersonating an arbitrary one of two
+ * accounts would make the run's authority depend on Clerk's ordering.
+ */
+export async function actorUserId(actor: string): Promise<string> {
+  if (actor.startsWith(USER_ID_PREFIX)) {
+    return actor;
+  }
+
+  const cached = resolvedActors.get(actor);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const resolving = (async () => {
+    const found = await usersWithEmail(actor);
+
+    if (found.length === 0) {
+      throw new Error(
+        `No Clerk development-instance user has the address ${actor} ` +
+          `(E2E_CLERK_USER_EMAIL). Create the fixture account, or point the ` +
+          `variable at an existing super_admin who is a municipal_admin of ` +
+          `both E2E_ENABLED_TENANT_HOSTNAME and E2E_DISABLED_TENANT_HOSTNAME.`,
+      );
+    }
+
+    if (found.length > 1) {
+      throw new Error(
+        `${found.length} Clerk users share the address ${actor} ` +
+          `(E2E_CLERK_USER_EMAIL), so the run cannot tell which one it is ` +
+          `meant to be: ${found.map((user) => user.id).join(", ")}.`,
+      );
+    }
+
+    return found[0]!.id;
+  })();
+
+  // Cached before it settles, so two concurrent sign-ins make one lookup; a
+  // rejection is cached with it, which is right — the address does not become
+  // resolvable by being asked twice.
+  resolvedActors.set(actor, resolving);
+
+  return resolving;
+}
+
+/**
  * A fresh actor token's ticket.
  *
  * Minted per sign-in rather than once per run: a ticket is consumed when it is
  * accepted, and two origins are two sign-ins.
  */
-export async function impersonationTicket(userId: string): Promise<string> {
+export async function impersonationTicket(actor: string): Promise<string> {
+  const userId = await actorUserId(actor);
+
   const { stdout } = await run("clerk", [
     "impersonate",
     userId,
@@ -131,9 +225,13 @@ function findTicket(stdout: string): string | null {
  * `localhost` are different hosts, and the hostname is the tenant
  * (CODING_STANDARDS 1.1), so browsing two municipalities is two sign-ins by
  * construction rather than by accident.
+ *
+ * `actor` is an address or an id, whichever the caller holds: the run's own
+ * administrator comes from the environment as an address, and the invitee is an
+ * id the harness has just looked up.
  */
-export async function signIn(page: Page, userId: string): Promise<void> {
-  const ticket = await impersonationTicket(userId);
+export async function signIn(page: Page, actor: string): Promise<void> {
+  const ticket = await impersonationTicket(actor);
 
   await page.goto(`/sign-in?__clerk_ticket=${ticket}`);
   // The ticket is exchanged by ClerkJS after it loads, so the session exists
