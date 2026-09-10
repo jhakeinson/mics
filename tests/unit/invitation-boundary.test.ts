@@ -78,6 +78,17 @@ const MIRROR_REPOSITORY_SPECIFIER = '"@/modules/users/repository"';
 /** The files that may reach the mirror's storage: the module's own. */
 const USERS_MODULE_PREFIX = "src/modules/users/";
 
+/**
+ * The specifiers a file imports for their *values*, with `import type`
+ * declarations dropped. Type-only imports are erased at compile time, so they
+ * cannot reach anything at runtime.
+ */
+function valueImportsOf(source: string): string[] {
+  return [...source.matchAll(/import\s+(type\s+)?[^;]*?from\s+("[^"]+")/g)]
+    .filter(([, typeOnly]) => typeOnly === undefined)
+    .map(([, , specifier]) => specifier);
+}
+
 /** The one route allowed to apply a membership delivery to the mirror (#58, §16.3). */
 const WEBHOOK_ROUTE = "src/app/api/webhooks/clerk/route.ts";
 
@@ -142,16 +153,34 @@ describe("the mirror's only writer", () => {
     expect(importers).toEqual([]);
   });
 
+  /**
+   * Value imports only. What this pin defends is that nothing outside the
+   * module can *write* a mirror row, and an `import type` is erased before
+   * anything runs — it carries no function to call. #61's
+   * `src/app/api/users/payload.ts` is the case that made the distinction
+   * necessary: it takes `MunicipalityUser` from the narrow file rather than
+   * the barrel precisely so the database client cannot follow a later value
+   * import into a `"use client"` bundle (CODING_STANDARDS 6.6), so the broad
+   * form of this assertion punished the safer of the two spellings.
+   */
   it("keeps the mirror's storage unreachable outside it", () => {
     const importers = files
       .filter(
         ({ path, source }) =>
           !path.startsWith(USERS_MODULE_PREFIX) &&
-          source.includes(MIRROR_REPOSITORY_SPECIFIER),
+          valueImportsOf(source).includes(MIRROR_REPOSITORY_SPECIFIER),
       )
       .map(({ path }) => path);
 
     expect(importers).toEqual([]);
+  });
+
+  it("still refuses a value import of the mirror's storage", () => {
+    const valueImport = `import { listMunicipalityUsers } from ${MIRROR_REPOSITORY_SPECIFIER};`;
+    const typeImport = `import type { MunicipalityUser } from ${MIRROR_REPOSITORY_SPECIFIER};`;
+
+    expect(valueImportsOf(valueImport)).toContain(MIRROR_REPOSITORY_SPECIFIER);
+    expect(valueImportsOf(typeImport)).not.toContain(MIRROR_REPOSITORY_SPECIFIER);
   });
 
   /**
