@@ -332,11 +332,21 @@ async function signIn(options: {
 const asSanRoqueAdmin = (permissions?: string[]) =>
   signIn({ host: SAN_ROQUE_HOST, organizationId: SAN_ROQUE_ORG, permissions });
 
+/**
+ * The `Host` header is set, and that is load-bearing rather than tidy.
+ *
+ * `tenantOrigin` reads the headers, because `request.url` names the host the
+ * *server* is listening on rather than the one the request arrived on. A
+ * `Request` built from a URL alone carries no `Host` at all, so a harness that
+ * left it out would be asserting against a request no deployment produces —
+ * which is how the redirect in the invitation came to be wrong in a build
+ * whose tests were green (#65).
+ */
 const invite = (body: unknown, host = SAN_ROQUE_HOST) =>
   INVITE(
     new Request(`http://${host}/api/users/invitations`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", host },
       body: JSON.stringify(body),
     }),
   );
@@ -450,8 +460,41 @@ describe("inviting a colleague instead of creating one (§56.1)", () => {
     expect(pendingFor(SAN_ROQUE_ORG)[0]).toMatchObject({
       emailAddress: INVITEE,
       role: BARANGAY_ADMIN,
-      // Their own municipality's portal, not the platform's hostname (§56.1).
-      redirectUrl: `http://${SAN_ROQUE_HOST}`,
+      // Their own municipality's sign-up page, not the platform's hostname
+      // (§56.1), on the port and scheme the request actually arrived on. The
+      // link is the whole of the invitation as far as the invitee is
+      // concerned: one naming an origin nothing serves, or a page that mounts
+      // no sign-up form, is an invitation that cannot be accepted (#65).
+      redirectUrl: `http://${SAN_ROQUE_HOST}/sign-up`,
+    });
+  });
+
+  /**
+   * The deployed shape of the same answer: TLS is terminated at the proxy, so
+   * the connection this process sees is plaintext however the visitor reached
+   * it, and `x-forwarded-proto` is the only thing that knows better.
+   */
+  it("sends the invitee to https when a proxy says the visitor used it", async () => {
+    await asSanRoqueAdmin();
+
+    const response = await INVITE(
+      new Request("http://localhost:3000/api/users/invitations", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          // What Vercel sends: the deployment's own host, and the tenant's
+          // as the forwarded one.
+          host: "mics-abc123.vercel.app",
+          "x-forwarded-host": "sanroque.localhost",
+          "x-forwarded-proto": "https",
+        },
+        body: JSON.stringify(inviteInput()),
+      }),
+    );
+
+    expect(response.status).toBe(201);
+    expect(pendingFor(SAN_ROQUE_ORG)[0]).toMatchObject({
+      redirectUrl: "https://sanroque.localhost/sign-up",
     });
   });
 
@@ -571,7 +614,7 @@ describe("the closed role list at the boundary (§21.2, CODING_STANDARDS 2.4)", 
     const response = await INVITE(
       new Request(`http://${SAN_ROQUE_HOST}/api/users/invitations`, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": "application/json", host: SAN_ROQUE_HOST },
         body: "{",
       }),
     );

@@ -64,6 +64,7 @@ const SAN_ROQUE_BARANGAY = "0192f0e1-4c2a-7f3b-8a11-0000000000a1";
 const CORRELATION_ID = "3f2504e0-4f89-41d3-9a0c-0305e82c3341";
 
 const READ = "org:user:read";
+const INVITE = "org:user:invite";
 const UPDATE = "org:user:update";
 const DEACTIVATE = "org:user:deactivate";
 
@@ -162,7 +163,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   reads.length = 0;
 
-  signedInWith([READ, UPDATE, DEACTIVATE]);
+  signedInWith([READ, INVITE, UPDATE, DEACTIVATE]);
 });
 
 describe("a municipal administrator", () => {
@@ -234,6 +235,12 @@ describe("a municipal administrator", () => {
     expect(rendered).toContain("Next");
   });
 
+  it("offers §56.1's invitation as a control rather than as an API call (#65)", async () => {
+    const rendered = await markup();
+
+    expect(rendered).toContain("Invite a colleague");
+  });
+
   it("drives both writes, in both directions", async () => {
     const rendered = await markup();
 
@@ -279,6 +286,10 @@ describe("a municipal administrator", () => {
     expect(rendered).toContain("The users could not be loaded. Please try again.");
     expect(rendered).toContain(CORRELATION_ID);
     expect(rendered).not.toContain("Set role and barangay");
+    // The invitation is the screen's action rather than the list's, so it
+    // survives a failed read: an administrator can still bring a colleague in
+    // when the roster would not load.
+    expect(rendered).toContain("Invite a colleague");
   });
 });
 
@@ -290,6 +301,10 @@ describe("an actor who may see the staff list but not change it", () => {
     const rendered = await markup();
 
     expect(rendered).toContain("Barangay Admin");
+    // Membership is the municipality's to grant (§56): §21.3 gives them
+    // `org:user:read` and not `org:user:invite`, so the invite control is
+    // absent rather than rendered and refused.
+    expect(rendered).not.toContain("Invite a colleague");
     expect(rendered).not.toContain("Set role and barangay");
     expect(rendered).not.toContain("Deactivate");
     expect(rendered).not.toContain("Reactivate");
@@ -312,6 +327,22 @@ describe("an actor who may see the staff list but not change it", () => {
 
     expect(rendered).toContain("Set role and barangay");
     expect(rendered).not.toContain("Deactivate");
+    // `org:user:invite` is its own grant in §21.3 and neither of the others
+    // implies it (#65).
+    expect(rendered).not.toContain("Invite a colleague");
+  });
+
+  it("keeps the invite control from a municipality-wide actor without the grant", async () => {
+    signedInWith([READ, INVITE], { kind: "BARANGAY", barangayId: SAN_ROQUE_BARANGAY });
+
+    const rendered = await markup();
+
+    // Both halves of the pair, and this is the half a permission check alone
+    // would miss: a membership belongs to the municipality and to no barangay,
+    // so `requireUserInviter` refuses a barangay-scoped actor on the scope even
+    // holding the permission (§22.1, CODING_STANDARDS 1.3, 1.4).
+    expect(rendered).toContain("Barangay Admin");
+    expect(rendered).not.toContain("Invite a colleague");
   });
 });
 
