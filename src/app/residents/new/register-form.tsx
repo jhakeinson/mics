@@ -25,9 +25,10 @@ import {
   ResidentFieldInputs,
   fieldMessages,
   reportWriteFailure,
+  submittedValues,
   type ResidentFieldErrors,
   type ResidentFormValues,
-} from "./resident-fields";
+} from "../resident-fields";
 
 /**
  * §45's form: identity, address and optional contact, then the resident's own
@@ -49,23 +50,6 @@ import {
  * they will quote on paper (ADR-0003, §43).
  */
 
-/**
- * The form's strings as the contract's values.
- *
- * Every input is a string because that is what an `<input>` holds; the
- * contract turns the blank ones into `null` and refuses the required ones. The
- * two selects are sent as `undefined` when untouched rather than as `""`, so
- * the refusal a clerk sees is "choose a sex" rather than "expected MALE,
- * received empty string".
- */
-function submitted(values: ResidentFormValues): Record<string, unknown> {
-  return {
-    ...values,
-    sex: values.sex === "" ? undefined : values.sex,
-    civilStatus: values.civilStatus === "" ? undefined : values.civilStatus,
-  };
-}
-
 export function RegisterResidentForm() {
   const router = useRouter();
   const [values, setValues] = useState<ResidentFormValues>(EMPTY_RESIDENT_VALUES);
@@ -75,7 +59,7 @@ export function RegisterResidentForm() {
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
 
-    const parsed = registerResidentInput.safeParse(submitted(values));
+    const parsed = registerResidentInput.safeParse(submittedValues(values));
 
     if (!parsed.success) {
       setErrors(fieldMessages(parsed.error));

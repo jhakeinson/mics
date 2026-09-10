@@ -165,11 +165,73 @@ export const registerResidentInput = z.object({
 export type RegisterResidentInput = z.infer<typeof registerResidentInput>;
 
 /**
+ * The same §39 details as a **patch**, for #74's correction or move.
+ *
+ * `registerResidentInput.partial()` and not a second schema written beside it,
+ * which is the one thing this file must not grow: every rule an edit is
+ * checked against — the trimming, the bounds, the emptied-to-`null`
+ * normalization, the calendar refusal of a future birth, the digit and the
+ * address checks — is the rule registration is checked against, because it is
+ * literally the same object. A duplicated validator is the failure #74 names
+ * as most likely, and it would show up as a form that accepts on edit what it
+ * refuses on registration.
+ *
+ * **Partial means unchanged, never cleared.** A key the caller did not send is
+ * absent from the parsed output, and Drizzle reads an absent key as *not
+ * supplied* — so the column keeps its value. Clearing an optional detail is
+ * `null`, or the `""` an emptied input sends, which `optionalDetail`
+ * normalizes to the same `null`. The two are distinguishable here precisely
+ * because JSON has no `undefined` to confuse them with.
+ *
+ * **`residentCode`, `municipalityId` and `barangayId` are unreachable through
+ * this, and by the same construction as on registration**: the object has no
+ * such keys, so zod strips them from the body before anything downstream sees
+ * one. The code is immutable by ADR-0003, and the other two are the
+ * hostname-resolved tenant and the record's own barangay rather than anything
+ * a caller names (§14, §22.1, CODING_STANDARDS 1.1). A body carrying all three
+ * parses to a patch that mentions none of them — and, if it mentions nothing
+ * else, to the empty one the refusal below is for.
+ *
+ * The empty patch is refused rather than answered with an unchanged row. An
+ * update that changes nothing would still stamp `updated_at`, still write an
+ * audit row and still flush the tenant's cache, so answering `200` would be
+ * the system reporting an edit that did not happen. The message carries no
+ * field path, because no input is to blame — it reaches the caller as §85's
+ * plain `VALIDATION_FAILED` rather than as a message against an input, which
+ * is what `ApiErrorPayload.fieldErrors` being absent means.
+ */
+export const updateResidentInput = registerResidentInput
+  .partial()
+  .refine((patch) => Object.keys(patch).length > 0, {
+    message: "Change at least one detail before saving.",
+  });
+
+export type UpdateResidentInput = z.infer<typeof updateResidentInput>;
+
+/**
+ * The identity fields `normalized_name` is built from (ADR-0007), named here
+ * beside the contract they are keys of.
+ *
+ * Declared rather than inferred, and used by the repository to decide whether
+ * a patch touched the name at all. `satisfies` ties it to the contract, so a
+ * fifth identity part added to §39 is a compile error here rather than a
+ * silently un-renormalized column — which would be a resident who is correct
+ * on their own page and unfindable by §51's search.
+ */
+export const RESIDENT_NAME_FIELDS = [
+  "firstName",
+  "middleName",
+  "lastName",
+  "suffix",
+] as const satisfies readonly (keyof RegisterResidentInput)[];
+
+/**
  * §39's fields in the order the form shows them, grouped as §39 groups them.
  *
  * Declared here beside the schema so a field added to §39 appears on the form
  * by being added once, and so the form cannot offer an input the contract
- * would reject. Iterated by `src/app/residents/new/resident-fields.tsx`.
+ * would reject. Iterated by `src/app/residents/resident-fields.tsx`, which
+ * both the registration form and #74's edit form render.
  */
 export const RESIDENT_IDENTITY_FIELDS = [
   "firstName",

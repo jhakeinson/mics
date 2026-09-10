@@ -5,12 +5,14 @@ import {
   isResidentField,
   registerResidentInput,
   RESIDENT_FIELDS,
+  RESIDENT_NAME_FIELDS,
+  updateResidentInput,
 } from "@/modules/residents/contract";
 import type { ResidentRecord } from "@/modules/residents/repository";
 
 /**
- * The registration contract and the payload, at the seam where both are pure
- * (PRD §39, §85, CODING_STANDARDS 2.4, 8.1).
+ * The resident contracts and the payload, at the seam where all three are
+ * pure (PRD §39, §85, CODING_STANDARDS 2.4, 8.1).
  *
  * The contract's most important property is negative — there is no field for a
  * municipality or a barangay — and it is asserted first, because it is the one
@@ -18,6 +20,13 @@ import type { ResidentRecord } from "@/modules/residents/repository";
  * (§14, §22.1, CODING_STANDARDS 1.1). The route's own refusal of a
  * cross-barangay write is `tests/integration/resident-registration.test.ts`'s;
  * this is the structural half.
+ *
+ * #74's edit contract is the same object partialised, and the cases for it
+ * below are deliberately narrow: everything the registration contract
+ * enforces is enforced by construction, so re-asserting it would be testing
+ * `.partial()`. What is tested is what partialising *changes* — what an
+ * absent key means, what an empty patch does, and that the three immutable
+ * columns are no more reachable than they were.
  */
 
 /** The five §39 requires, and nothing else. */
@@ -169,6 +178,112 @@ describe("the registration contract", () => {
     expect(isResidentField("firstName")).toBe(true);
     expect(isResidentField("barangayId")).toBe(false);
     expect(isResidentField("residentCode")).toBe(false);
+  });
+});
+
+describe("the edit contract, as the patch it is (#74)", () => {
+  it("leaves a field the caller did not send out of the parsed patch", () => {
+    const parsed = updateResidentInput.parse({ street: "Mabini Street" });
+
+    // Not `{ street, firstName: undefined, … }`: the keys are absent, which
+    // is what Drizzle reads as *not supplied* and therefore what makes the
+    // untouched columns keep their values.
+    expect(Object.keys(parsed)).toEqual(["street"]);
+  });
+
+  it("refuses an empty patch rather than describing an unchanged row", () => {
+    const refused = updateResidentInput.safeParse({});
+
+    expect(refused.success).toBe(false);
+    // No field path: no input is to blame, so it reaches a caller as §85's
+    // plain message rather than as a message against an input.
+    expect(refused.error?.issues[0]?.path).toEqual([]);
+  });
+
+  it("refuses a body naming only the three columns it cannot change", () => {
+    // zod strips them, so what is left is the empty patch — which is the
+    // same refusal, and the reason `resident_code`, `municipality_id` and
+    // `barangay_id` need no rule of their own anywhere downstream
+    // (ADR-0003, §14, §22.1).
+    const refused = updateResidentInput.safeParse({
+      residentCode: "RES-000999",
+      municipalityId: "0192f0e1-4c2a-7f3b-8a11-000000000001",
+      barangayId: "0192f0e1-4c2a-7f3b-8a11-000000000002",
+    });
+
+    expect(refused.success).toBe(false);
+  });
+
+  it("strips them from a patch that does change something", () => {
+    const parsed = updateResidentInput.parse({
+      street: "Mabini Street",
+      residentCode: "RES-000999",
+      municipalityId: "0192f0e1-4c2a-7f3b-8a11-000000000001",
+      barangayId: "0192f0e1-4c2a-7f3b-8a11-000000000002",
+      status: "ARCHIVED",
+    });
+
+    expect(Object.keys(parsed)).toEqual(["street"]);
+    expect(JSON.stringify(parsed)).not.toContain("RES-000999");
+    // §47's archival is Phase 7's and is not something an edit does.
+    expect(JSON.stringify(parsed)).not.toContain("ARCHIVED");
+  });
+
+  it("distinguishes clearing an optional detail from leaving it alone", () => {
+    // Both spellings of "there is none" the browser can send, and both land
+    // on the column's one spelling of it.
+    expect(updateResidentInput.parse({ middleName: null })).toEqual({
+      middleName: null,
+    });
+    expect(updateResidentInput.parse({ middleName: "" })).toEqual({
+      middleName: null,
+    });
+    // Whereas not mentioning it is not a clear.
+    expect(updateResidentInput.parse({ street: "Mabini Street" })).not.toHaveProperty(
+      "middleName",
+    );
+  });
+
+  it("holds a required field to the same rule registration holds it to", () => {
+    // Optional to *send*, not optional to blank: §39 requires a last name of
+    // every resident, and an edit is not a way around that.
+    const refused = updateResidentInput.safeParse({ lastName: "  " });
+
+    expect(refused.success).toBe(false);
+    expect(refused.error?.issues[0]?.path).toEqual(["lastName"]);
+    expect(refused.error?.issues[0]?.message).toBe(
+      // Word for word the registration message, because it is the same
+      // schema rather than a second one written to match.
+      registerResidentInput.safeParse({ ...MINIMAL, lastName: "  " }).error?.issues[0]
+        ?.message,
+    );
+  });
+
+  it("refuses a corrected date of birth the registration would refuse", () => {
+    expect(updateResidentInput.safeParse({ dateOfBirth: "2025-02-30" }).success).toBe(
+      false,
+    );
+    expect(updateResidentInput.safeParse({ dateOfBirth: "3000-01-01" }).success).toBe(
+      false,
+    );
+    expect(updateResidentInput.safeParse({ dateOfBirth: "1990-01-16" }).success).toBe(
+      true,
+    );
+  });
+
+  it("names the identity fields the normalized name is rebuilt from", () => {
+    // The list the repository asks "did this patch touch the name" with. A
+    // fifth part added to §39 and forgotten here would leave a resident
+    // correct on their own page and unfindable by §51's search.
+    expect([...RESIDENT_NAME_FIELDS]).toEqual([
+      "firstName",
+      "middleName",
+      "lastName",
+      "suffix",
+    ]);
+    for (const field of RESIDENT_NAME_FIELDS) {
+      expect(RESIDENT_FIELDS).toContain(field);
+    }
   });
 });
 

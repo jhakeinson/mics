@@ -1,11 +1,8 @@
 import type { SchemaDatabase } from "@/db/client";
 import type { BarangayScopedRequestContext } from "@/lib/auth/tenant-request-context";
-import {
-  buildAuditDiff,
-  writeAuditLog,
-  type AuditRecord,
-} from "@/modules/audit";
+import { buildAuditDiff, writeAuditLog } from "@/modules/audit";
 
+import { auditableResident } from "./auditable";
 import type { RegisterResidentInput } from "./contract";
 import { allocateResidentCode, insertResident, type ResidentRecord } from "./repository";
 
@@ -36,55 +33,6 @@ export const RESIDENT_ENTITY_TYPE = "resident";
 
 /** §37's event name for the write below. */
 export const RESIDENT_REGISTERED = "resident.created";
-
-/**
- * What §46 records about a registration.
- *
- * The identity, the address and the classification inputs — the things a
- * later reader needs to answer "what was filed, and by whom". `id`,
- * `municipality_id` and `barangay_id` are absent because the audit row already
- * carries all three in its own columns, and the timestamps are absent because
- * they are the row's own record of the write rather than anybody's change.
- *
- * **The mobile number's value is deliberately absent, and its presence is
- * not**, which is the one non-obvious entry here. §73 asks for data
- * minimization and least-privilege access, and #73 requires the number to be
- * on the wire only for a caller holding `org:resident:update` — but the audit
- * trail is a *different* surface with a different grant (`org:audit:read`),
- * held by a municipal employee who is explicitly not entitled to the number.
- * Copying it into `new_values` would hand it to them through a side door and
- * defeat the rule at the surface that enforces it.
- *
- * Recording nothing at all would go too far the other way: §46 and #7's story
- * 21 want every change attributable, and a contact detail that appeared with
- * nobody accountable for it is exactly what the trail is for. So
- * `mobileNumberRecorded` travels — whether this registration captured a
- * number, and not which one. It is a derived fact rather than the column, and
- * the name says so. Phase 6's edit slice inherits the same shape: an auditor
- * can see that somebody set or cleared a resident's contact number and who,
- * and reads the number itself from the record, behind the permission that
- * governs it.
- */
-function auditableValues(record: ResidentRecord): AuditRecord {
-  return {
-    residentCode: record.residentCode,
-    firstName: record.firstName,
-    middleName: record.middleName,
-    lastName: record.lastName,
-    suffix: record.suffix,
-    dateOfBirth: record.dateOfBirth,
-    sex: record.sex,
-    civilStatus: record.civilStatus,
-    citizenship: record.citizenship,
-    purokSitio: record.purokSitio,
-    houseNumber: record.houseNumber,
-    street: record.street,
-    additionalAddress: record.additionalAddress,
-    email: record.email,
-    mobileNumberRecorded: record.mobileNumber !== null,
-    status: record.status,
-  };
-}
 
 /**
  * Registers a resident in the actor's own barangay, and records it (§45,
@@ -123,7 +71,7 @@ export async function registerResident(
       // be once Phase 7 lets a municipal administrator archive across them.
       barangayId: created.barangayId,
       action: RESIDENT_REGISTERED,
-      diff: buildAuditDiff(null, auditableValues(created)),
+      diff: buildAuditDiff(null, auditableResident(created)),
     });
 
     return created;

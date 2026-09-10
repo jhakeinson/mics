@@ -1,5 +1,8 @@
+import Link from "next/link";
+
 import type { ResidentPayload } from "@/app/api/residents/payload";
 import { Badge } from "@/components/ui/badge";
+import { buttonVariants } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -127,7 +130,26 @@ function fullName(resident: ResidentPayload): string {
     .join(" ");
 }
 
-export function ResidentDetail({ resident }: { resident: ResidentPayload }) {
+export function ResidentDetail({
+  resident,
+  /**
+   * Whether to offer #74's edit surface — the page's answer to §21.3's
+   * `org:resident:update`, passed in rather than read here.
+   *
+   * A prop and not a permission check, for the reason this component has no
+   * lookups at all: the decision belongs to `../access.ts`, which takes it
+   * from the route's own authorizer, and a copy here would be the copy that
+   * drifts and offers a link to a form every save is refused on
+   * (CODING_STANDARDS 1.3, 1.6). Absent rather than disabled when false: a
+   * greyed-out button says a capability is being withheld, and for a
+   * municipal employee consolidating across barangays there is nothing being
+   * withheld — editing is not their job (§78).
+   */
+  mayEdit,
+}: {
+  resident: ResidentPayload;
+  mayEdit: boolean;
+}) {
   return (
     <>
       <header className="flex flex-col gap-3">
@@ -136,6 +158,14 @@ export function ResidentDetail({ resident }: { resident: ResidentPayload }) {
             {fullName(resident)}
           </h1>
           <Badge variant="secondary">{RESIDENT_STATUS_LABELS[resident.status]}</Badge>
+          {mayEdit ? (
+            <Link
+              href={`/residents/${resident.id}/edit`}
+              className={`${buttonVariants({ variant: "outline", size: "sm" })} ml-auto`}
+            >
+              Edit resident
+            </Link>
+          ) : null}
         </div>
         <p className="text-muted-foreground">
           {/*

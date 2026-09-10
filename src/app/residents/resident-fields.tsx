@@ -2,6 +2,7 @@
 
 import type { ZodError } from "zod";
 
+import type { ResidentPayload } from "@/app/api/residents/payload";
 import { reportWriteFailure as reportFieldedFailure } from "@/components/failure/field-errors";
 import {
   Field,
@@ -24,25 +25,30 @@ import {
   isResidentField,
   RESIDENT_ADDRESS_FIELDS,
   RESIDENT_CONTACT_FIELDS,
+  RESIDENT_FIELDS,
   RESIDENT_IDENTITY_FIELDS,
   RESIDENT_SEXES,
   type ResidentField,
 } from "@/modules/residents/contract";
 
-import { CIVIL_STATUS_LABELS, SEX_LABELS } from "../labels";
+import { CIVIL_STATUS_LABELS, SEX_LABELS } from "./labels";
 
 /**
  * §39's fields as inputs, in the three groups §39 itself uses.
  *
- * A file of its own rather than inline in the form, because Phase 6's edit
- * slice asks for the same fields in the same order and a second copy would be
- * the copy that drifts from the contract — the groups below are iterated from
- * `@/modules/residents/contract`, so a field added to §39 is added once.
+ * A file of its own, one level above both forms that render it, because
+ * registration (#73) and editing (#74) ask for the same fields in the same
+ * order and a second copy would be the copy that drifts from the contract —
+ * the groups below are iterated from `@/modules/residents/contract`, so a
+ * field added to §39 is added once and appears on both.
  *
  * There is no barangay input and no municipality input, and that is not an
- * omission: the contract has no field for either, so there is nothing here to
- * render (§14, §22.1). What the form shows instead is a statement of where the
- * record will be filed — see `./register-form.tsx`.
+ * omission: neither contract has a field for either, so there is nothing here
+ * to render (§14, §22.1). Nor is there one for `residentCode`, which is
+ * immutable after allocation (ADR-0003) — an edit form built from these groups
+ * cannot offer any of the three, because the groups are the contract's own
+ * field list. What the registration form shows instead is a statement of where
+ * the record will be filed — see `./new/register-form.tsx`.
  *
  * Built with shadcn's `field`, not `form`: the registry's `form` entry is an
  * empty deprecation stub and Phase 1 committed `field` in its place
@@ -161,6 +167,104 @@ export const EMPTY_RESIDENT_VALUES: ResidentFormValues = {
   mobileNumber: "",
   email: "",
 };
+
+/**
+ * One resident's record as this form's strings — the edit form's starting
+ * point, and the value its patch is computed against (#74).
+ *
+ * `null` becomes `""` because that is what an empty `<input>` holds, and the
+ * contract turns it back into `null` on the way out. The round trip is
+ * therefore lossless in the only direction that matters: a field left alone
+ * compares equal to where it started and is not in the patch at all, so an
+ * absent optional detail is not resent as a clear.
+ *
+ * `mobileNumber` is read defensively because the payload's key is *optional*:
+ * a caller without `org:resident:update` is served a record with no such
+ * field (§51, §73). Such a caller cannot reach the edit form — the same
+ * permission gates both — so this is the case that should not arise, spelled
+ * as an empty input rather than as `undefined` reaching a controlled
+ * component.
+ *
+ * `residentCode`, `barangayId` and `barangayName` are not here, and there is
+ * nowhere for them to go: the type is keyed by `ResidentField`, which is the
+ * contract's field list.
+ */
+export function residentFormValues(
+  resident: ResidentPayload,
+): ResidentFormValues {
+  const text = (value: string | null | undefined) => value ?? "";
+
+  return {
+    firstName: resident.firstName,
+    middleName: text(resident.middleName),
+    lastName: resident.lastName,
+    suffix: text(resident.suffix),
+    dateOfBirth: resident.dateOfBirth,
+    sex: resident.sex,
+    civilStatus: resident.civilStatus,
+    citizenship: text(resident.citizenship),
+    purokSitio: text(resident.purokSitio),
+    houseNumber: text(resident.houseNumber),
+    street: text(resident.street),
+    additionalAddress: text(resident.additionalAddress),
+    mobileNumber: text(resident.mobileNumber),
+    email: text(resident.email),
+  };
+}
+
+/**
+ * The form's strings as the contract's values.
+ *
+ * Every input is a string because that is what an `<input>` holds; the
+ * contract turns the blank ones into `null` and refuses the required ones. The
+ * two selects are sent as `undefined` when untouched rather than as `""`, so
+ * the refusal a clerk sees is "choose a sex" rather than "expected MALE,
+ * received empty string".
+ *
+ * Shared by both forms, and taking a partial set so the edit form can hand it
+ * the changed fields only: a patch that never mentions `sex` must not acquire
+ * the key by passing through here (#74).
+ */
+export function submittedValues(
+  values: Partial<ResidentFormValues>,
+): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(values).map(([field, value]) => [
+      field,
+      // Only the selects can hold the empty string as "untouched"; for a text
+      // input `""` is a cleared field, which the contract reads as `null`.
+      value === "" && (field === "sex" || field === "civilStatus") ? undefined : value,
+    ]),
+  );
+}
+
+/**
+ * The fields a clerk actually changed, as the patch body #74's endpoint takes.
+ *
+ * Computed in the browser rather than by sending the whole form back, because
+ * `PATCH` means *a field the caller did not send is unchanged* and a form that
+ * resent every field would make that guarantee do no work — every edit's audit
+ * row would then have to be filtered server-side to avoid naming fields
+ * nobody touched, and a field the form had failed to render would arrive as a
+ * clear.
+ *
+ * String comparison against the values the form started with, which is exactly
+ * what a person means by "changed": typing over a value and typing it back is
+ * not an edit. An empty object is a real answer and the caller's to handle —
+ * the route refuses one too (§85), but a request nobody needed to make is
+ * better not made.
+ */
+export function changedResidentFields(
+  initial: ResidentFormValues,
+  current: ResidentFormValues,
+): Partial<ResidentFormValues> {
+  return Object.fromEntries(
+    RESIDENT_FIELDS.filter((field) => current[field] !== initial[field]).map((field) => [
+      field,
+      current[field],
+    ]),
+  );
+}
 
 export type ResidentFieldErrors = Partial<ResidentFormValues>;
 
