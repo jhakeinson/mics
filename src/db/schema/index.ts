@@ -8,5 +8,6 @@ export * from "./municipality-branding";
 export * from "./municipality-domains";
 export * from "./pending-invitations";
 export * from "./processed-webhook-events";
+export * from "./residents";
 export * from "./system-settings";
 export * from "./users";

@@ -122,3 +122,76 @@ export function requireMunicipalityWideScope(
 
   return scoped;
 }
+
+/**
+ * A tenant request context whose actor is scoped to one named barangay — the
+ * type a *write* against a barangay-owned row takes (§22.1,
+ * CODING_STANDARDS 1.3).
+ *
+ * The narrowing that `requireMunicipalityWideScope` is the mirror of, and it
+ * exists for the opposite need. A read can be municipality-wide because
+ * `actorScoped` knows what "every barangay of this tenant" filters to. A write
+ * cannot: registering a resident has to name exactly one barangay, and the
+ * only honest source for it is the actor's own scope, because the request body
+ * deliberately has no field for one (§14, CODING_STANDARDS 1.1). Narrowing the
+ * type here means a repository insert cannot be reached without a barangay to
+ * file the row in.
+ */
+export type BarangayScopedRequestContext = TenantRequestContext & {
+  readonly scope: Extract<Scope, { readonly kind: "BARANGAY" }>;
+};
+
+/**
+ * Whether this actor's scope names a single barangay — the question, for the
+ * surface that has a second answer to give.
+ *
+ * A page renders something else rather than refusing (§63), so it needs the
+ * predicate rather than the throw; and it needs *this* predicate rather than
+ * its own copy of `scope?.kind === "BARANGAY"`, because the copy is what
+ * drifts from the route's rule and offers a form whose every submission the
+ * route refuses (CODING_STANDARDS 1.3, 1.6). `requireBarangayScope` below is
+ * the same question with the refusal attached.
+ */
+/**
+ * The context a barangay-owned write needs, or the refusal for an actor whose
+ * scope names no single barangay (§22.1, CODING_STANDARDS 1.3).
+ *
+ * A municipality-wide actor is refused rather than asked which barangay they
+ * meant. Asking would mean a barangay id in the request, and a barangay id in
+ * the request is the thing §14 and CODING_STANDARDS 1.1 rule out: whatever
+ * check surrounded it, the record's unit would be a value the caller chose. So
+ * the write is a barangay's own, and a municipality-wide role consolidates
+ * across barangays rather than writing into one — which is §78's "municipal
+ * employee → reads every barangay, mutates none".
+ *
+ * `FORBIDDEN`, not `NOT_FOUND`: the actor is a member of this municipality and
+ * already knows it exists, so refusing them discloses nothing about another
+ * tenant (CODING_STANDARDS 7.2). An absent scope — a barangay role with no
+ * barangay assigned yet (§56.1) — is refused by `requireScope` before this,
+ * and denies rather than widens (1.4).
+ */
+export function isBarangayScoped(
+  context: RequestContext,
+): context is BarangayScopedRequestContext {
+  return (
+    isTenantRequestContext(context) && context.scope?.kind === "BARANGAY"
+  );
+}
+
+export function requireBarangayScope(
+  context: TenantRequestContext,
+): BarangayScopedRequestContext {
+  const scoped = requireScope(context);
+
+  if (!isBarangayScoped(scoped)) {
+    throw new AppError("FORBIDDEN", {
+      detail: "A municipality-wide actor has no single barangay to write into",
+      logFields: {
+        refusalReason: "SCOPE_NOT_BARANGAY",
+        actorRole: scoped.actorRole,
+      },
+    });
+  }
+
+  return { ...scoped, scope: scoped.scope };
+}

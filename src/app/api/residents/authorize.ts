@@ -1,0 +1,151 @@
+import type { RequestContext } from "@/lib/auth/request-context";
+import {
+  isBarangayScoped,
+  requireBarangayScope,
+  requireScope,
+  requireTenant,
+  type BarangayScopedRequestContext,
+  type ScopedRequestContext,
+} from "@/lib/auth/tenant-request-context";
+import { hasPermission, requirePermission } from "@/lib/authorization/permissions";
+import { requireFeature } from "@/modules/feature-flags";
+import { RESIDENT_REGISTRY_FLAG } from "@/modules/residents";
+
+/**
+ * What the resident handlers require of a caller, in §62's and §33's order, so
+ * the read and the write cannot drift into requiring different things of the
+ * same records (PRD §38, §21.3, §33; #73).
+ *
+ * Four checks, in this order and no other:
+ *
+ * 1. **A tenant.** The hostname's, and the only municipality any of these
+ *    handlers can reach (§14, CODING_STANDARDS 1.1).
+ * 2. **A permission** — *may this actor do this at all* (§21.3).
+ * 3. **A scope** — *to which rows* (§22.1). CODING_STANDARDS 1.3 requires both,
+ *    and the two differ between the read and the write here in a way that is
+ *    the whole point of §22: a read may be municipality-wide, a registration
+ *    may not.
+ * 4. **The capability**, last (§33, ADR-0013). An actor who does not hold the
+ *    permission is refused whether `resident_registry` is on or off, which is
+ *    what proves the flag granted nothing — turning it on leaves every refusal
+ *    above it exactly as it was (CODING_STANDARDS 1.5).
+ *
+ * The permission is checked before any id or body is looked at, deliberately:
+ * an actor who may not touch residents is refused whatever they named, so the
+ * refusal cannot be used to probe which residents exist
+ * (CODING_STANDARDS 7.2).
+ *
+ * Both functions are async because the gate reads §29's rows. Every path into
+ * the registry awaits one of them, which is what keeps the gate on all of them
+ * rather than on the one somebody remembered.
+ */
+
+/**
+ * Reading a resident: §21.3's `org:resident:read`, with whatever scope the
+ * actor has.
+ *
+ * `requireScope` and not `requireBarangayScope`, because a municipality-wide
+ * reader is exactly §78's "municipal employee → reads every barangay, mutates
+ * none": the scope travels on the returned context and the repository turns it
+ * into a predicate, so a barangay actor sees their own barangay's residents
+ * and a municipal one sees the tenant's (§61, CODING_STANDARDS 1.2). An absent
+ * scope — a barangay role with no barangay assigned yet (§56.1) — reaches no
+ * rows and is refused here rather than silently matching everything (1.4).
+ */
+export async function requireResidentReader(
+  context: RequestContext,
+): Promise<ScopedRequestContext> {
+  const tenant = requireTenant(context);
+
+  requirePermission(tenant, "org:resident:read");
+
+  const scoped = requireScope(tenant);
+
+  await requireFeature(tenant, RESIDENT_REGISTRY_FLAG);
+
+  return scoped;
+}
+
+/**
+ * Registering one: §21.3's `org:resident:create`, and a scope that names a
+ * single barangay.
+ *
+ * The permission alone refuses a municipal employee, who holds none of §21.3's
+ * four resident writes — §78's "mutates none" is a property of the matrix in
+ * `src/lib/authorization/role-matrix.ts`, and this handler needs no case for
+ * it.
+ *
+ * `requireBarangayScope` is the second half, and it refuses something the
+ * permission does not: a municipality-wide actor who *does* hold
+ * `org:resident:create` — today, a municipal administrator, who holds every
+ * organization permission by definition. That is not an oversight in the
+ * matrix and not a rule invented here; it falls out of #73's own contract.
+ * The request body has no field for a barangay, so the only honest source for
+ * one is the actor's scope, and an actor whose scope is the whole municipality
+ * names none. Adding a barangay to the body to let them choose is precisely
+ * what §14 and CODING_STANDARDS 1.1 rule out, and picking one for them would
+ * be filing a resident somewhere nobody chose. So registration is a barangay's
+ * own act, and a municipality-wide role consolidates across barangays instead.
+ */
+export async function requireResidentRegistrar(
+  context: RequestContext,
+): Promise<BarangayScopedRequestContext> {
+  const tenant = requireTenant(context);
+
+  requirePermission(tenant, "org:resident:create");
+
+  const scoped = requireBarangayScope(tenant);
+
+  await requireFeature(tenant, RESIDENT_REGISTRY_FLAG);
+
+  return scoped;
+}
+
+/**
+ * Whether this caller may see a resident's mobile number (§51's "mobile number
+ * where permitted", §73's data minimization; #73).
+ *
+ * `org:resident:update` is the grant, and the reasoning is §21.3's own shape
+ * rather than an analogy: the roles that hold it are the ones that maintain a
+ * resident's record — the barangay's own staff and the municipal administrator
+ * — and the role that does not is the municipal employee, who reads every
+ * barangay for consolidation and has no reason to hold a contact detail.
+ * There is no `org:resident:contact:read` in §21.3 to use instead, and
+ * inventing one would put a permission in the code that Clerk does not grant,
+ * which `permissionsForRole` and `pnpm clerk:roles:check` would then disagree
+ * about.
+ *
+ * A boolean rather than a refusal, because the caller has a second answer: the
+ * payload simply omits the field. Omits, and does not blank — a `null` would
+ * say "this resident has no number", which is a different and false statement
+ * (#73).
+ */
+export function maySeeMobileNumber(context: RequestContext): boolean {
+  return hasPermission(context, "org:resident:update");
+}
+
+/**
+ * The read's pairing as a question rather than a refusal, for the pages that
+ * have a second answer to give.
+ *
+ * Not the whole of `requireResidentReader`: this answers only *may they read a
+ * resident*, and says nothing about whether the capability exists here, which
+ * is the gate's question and a different one (§33). Hiding on the strength of
+ * it is a UX decision either way — the route handler is the enforcement
+ * (CODING_STANDARDS 1.6).
+ */
+export function mayReadResidents(context: RequestContext): boolean {
+  return hasPermission(context, "org:resident:read") && context.scope !== null;
+}
+
+/**
+ * The write's pairing, likewise — including the barangay scope, because a page
+ * that checked the permission and forgot the scope would offer a municipal
+ * administrator a registration form whose every submission the route refuses
+ * (§22.1, CODING_STANDARDS 1.3, 1.4).
+ */
+export function mayRegisterResidents(context: RequestContext): boolean {
+  return (
+    hasPermission(context, "org:resident:create") && isBarangayScoped(context)
+  );
+}
