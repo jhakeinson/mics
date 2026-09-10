@@ -27,6 +27,54 @@ describe("mapErrorToContract", () => {
     expect(JSON.stringify(mapped.body)).not.toContain("row version");
   });
 
+  it("carries the thrower's field-level answer, beside the code's message (§85)", () => {
+    // The one thing a throw site writes rather than `ERROR_MESSAGES` owning,
+    // and only because a code cannot know which input to blame: §60's
+    // duplicate barangay name is refused with a correction on the field, so a
+    // form can attach it (#57).
+    const mapped = map(
+      new AppError("VALIDATION_FAILED", {
+        detail: "barangays_municipality_id_name_key",
+        fieldErrors: { name: "This municipality already has a barangay with this name." },
+      }),
+    );
+
+    expect(mapped.status).toBe(422);
+    expect(mapped.body.error.fieldErrors).toEqual({
+      name: "This municipality already has a barangay with this name.",
+    });
+    // The code's own message is still there, for a caller that recognises no
+    // field name in it.
+    expect(mapped.body.error.message).toBe(ERROR_MESSAGES.VALIDATION_FAILED);
+    // The log names the inputs, not the copy: the messages are on the wire
+    // already.
+    expect(mapped.log.fields).toMatchObject({ invalidPaths: ["name"] });
+    // And the technical detail still never reaches the caller
+    // (CODING_STANDARDS 7.1).
+    expect(JSON.stringify(mapped.body)).not.toContain("barangays_municipality_id_name_key");
+  });
+
+  it("omits the key entirely when the failure blamed no field", () => {
+    // Absent rather than empty, so a caller cannot read "this was about a
+    // field" out of a failure that was not.
+    expect(map(new AppError("FORBIDDEN")).body.error).not.toHaveProperty("fieldErrors");
+    expect(map(new Error("boom")).body.error).not.toHaveProperty("fieldErrors");
+  });
+
+  it("does not publish a zod failure's own messages as field answers", () => {
+    // A schema message is authored against a schema and may quote the value
+    // that failed it, which is resident data (PRD §73) — and the browser
+    // parses the same contract, so it already has whatever it could know. The
+    // paths go to the log and nothing else.
+    const mapped = map(
+      z.object({ name: z.string() }).safeParse({ name: 42 }).error!,
+    );
+
+    expect(mapped.status).toBe(422);
+    expect(mapped.body.error).not.toHaveProperty("fieldErrors");
+    expect(mapped.log.fields).toMatchObject({ invalidPaths: ["name"] });
+  });
+
   it("does not tell a caller apart a missing record from a disabled feature", () => {
     // PRD §33: the wording must not disclose which of the two it hit.
     expect(map(new AppError("FEATURE_DISABLED")).body.error.message).toBe(

@@ -26,6 +26,16 @@ export type SessionRefusalReason =
   /** A tenant hostname the actor holds no membership of (§15, §20.1). */
   | "NOT_A_MEMBER"
   /**
+   * Clerk asserts the membership and the mirror has no row for it (§16.2).
+   *
+   * A member whose `organizationMembership.created` has not landed yet has no
+   * `users` row, and therefore no actor to name in an audit entry (§46) and no
+   * barangay to scope by (§22.1). Refused rather than served with both guessed:
+   * inventing an actor or widening a barangay role to the whole municipality
+   * would be inventing authority (CODING_STANDARDS 1.4).
+   */
+  | "NOT_MIRRORED"
+  /**
    * The municipality resolved but carries no `clerk_org_id`, so there is
    * nothing to reconcile against. A half-provisioned tenant (ADR-0005), not a
    * decision about the actor.
@@ -35,7 +45,7 @@ export type SessionRefusalReason =
 /**
  * How each refusal is reported.
  *
- * The four tenant refusals share `NOT_FOUND` — status, message and all — so
+ * The five tenant refusals share `NOT_FOUND` — status, message and all — so
  * "that municipality is not one of yours" and "no such municipality" are
  * indistinguishable on the wire (§15, CODING_STANDARDS 7.2). The other two are
  * statements about the caller's own session and disclose nothing about
@@ -49,6 +59,7 @@ export const REFUSAL_CODES: Record<SessionRefusalReason, ErrorCode> = {
   NO_TENANT: "NOT_FOUND",
   NO_ACTIVE_ORGANIZATION: "NOT_FOUND",
   NOT_A_MEMBER: "NOT_FOUND",
+  NOT_MIRRORED: "NOT_FOUND",
   TENANT_NOT_PROVISIONED: "NOT_FOUND",
 };
 

@@ -3,7 +3,14 @@ import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { SchemaDatabase } from "@/db/client";
-import { auditLogs, featureFlags, municipalities, systemSettings } from "@/db/schema";
+import {
+  auditLogs,
+  barangays,
+  featureFlags,
+  municipalities,
+  systemSettings,
+  users,
+} from "@/db/schema";
 import type { ScopedRequestContext } from "@/lib/auth/tenant-request-context";
 import { CORRELATION_HEADER } from "@/lib/logging/correlation";
 import { TENANT_HEADERS } from "@/lib/tenant/headers";
@@ -95,6 +102,7 @@ const { currentScopeKey } = await import("@/lib/api/server-fetch");
 const { SCOPE_KEY_PARAM, computeScopeKey } = await import("@/lib/api/scope-key");
 const { GET: listRoute } = await import("@/app/api/audit-logs/route");
 const { GET: readRoute } = await import("@/app/api/audit-logs/[id]/route");
+const { mirrorMembership } = await import("../helpers/mirror");
 
 const db: SchemaDatabase = appDb;
 
@@ -106,8 +114,16 @@ const SAN_ROQUE_HOST = "sanroque.localhost:3000";
 const EXAMPLE_CITY_HOST = "examplecity.localhost:3000";
 const PLATFORM_HOST = "localhost:3000";
 
-const BARANGAY_ONE = "0192f0e1-4c2a-7f3b-8a11-000000000001";
-const BARANGAY_TWO = "0192f0e1-4c2a-7f3b-8a11-000000000002";
+/**
+ * Two of San Roque's seeded barangays (§55), read in `beforeAll`.
+ *
+ * Real rows rather than the invented ids this file used before #59:
+ * `users.barangay_id` is a foreign key, so a mirrored assignment has to name a
+ * barangay that exists — and an assignment is now the only way an actor holds a
+ * `BARANGAY` scope at all.
+ */
+let barangayOne = "";
+let barangayTwo = "";
 
 /** A well-formed id that names no row in any municipality. */
 const NOWHERE_ID = uuidV7();
@@ -121,6 +137,7 @@ let exampleCityId = "";
 const rows = {
   sanRoqueMunicipality: "",
   sanRoqueBarangayOne: "",
+  sanRoqueBarangayTwo: "",
   exampleCity: "",
 };
 
@@ -159,23 +176,51 @@ function beginRequest(host: string, inbound: Record<string, string> = {}): Heade
   return headers;
 }
 
-function signIn(session: {
+/**
+ * The Clerk session, and the mirror rows behind it (§16.2).
+ *
+ * Both together: since #59 a tenant request needs the `users` row that names
+ * its actor and carries its barangay, and one signed in without the other is
+ * refused as `NOT_MIRRORED`. By default the mirror agrees with the claim.
+ */
+async function signIn(session: {
   userId: string;
   orgId?: string;
   orgRole?: string;
   orgPermissions?: string[];
-}): void {
+  mirrored?: {
+    clerkOrgId: string;
+    role?: string;
+    barangayId?: string | null;
+    status?: "ACTIVE" | "INACTIVE";
+  }[];
+}): Promise<void> {
   clerk.session = {
     userId: session.userId,
     orgId: session.orgId,
     orgRole: session.orgRole,
     orgPermissions: session.orgPermissions,
   };
+
+  const mirrored =
+    session.mirrored ??
+    (session.orgId ? [{ clerkOrgId: session.orgId, role: session.orgRole }] : []);
+
+  for (const row of mirrored) {
+    await mirrorMembership(db, {
+      municipalityId: row.clerkOrgId === SAN_ROQUE_ORG ? sanRoqueId : exampleCityId,
+      clerkOrgId: row.clerkOrgId,
+      clerkUserId: session.userId,
+      role: row.role ?? "org:municipal_employee",
+      barangayId: row.barangayId ?? null,
+      status: row.status ?? "ACTIVE",
+    });
+  }
 }
 
 /** A San Roque municipal employee who may read the audit trail. */
-function signInAsSanRoqueReader(): void {
-  signIn({
+async function signInAsSanRoqueReader(): Promise<void> {
+  await signIn({
     userId: "user_2local",
     orgId: SAN_ROQUE_ORG,
     orgRole: "org:municipal_employee",
@@ -276,6 +321,15 @@ beforeAll(async () => {
     }),
   );
 
+  const seededBarangays = await db
+    .select({ id: barangays.id })
+    .from(barangays)
+    .where(eq(barangays.municipalityId, sanRoqueId))
+    .orderBy(barangays.name)
+    .limit(2);
+
+  [barangayOne, barangayTwo] = seededBarangays.map((row) => row.id) as [string, string];
+
   // Written through the real writer, so the rows the denials are run against
   // are the rows the application produces (§46).
   const write = (municipalityId: string, action: string, barangayId: string | null) =>
@@ -291,7 +345,8 @@ beforeAll(async () => {
     );
 
   rows.sanRoqueMunicipality = (await write(sanRoqueId, "municipality.updated", null)).id;
-  rows.sanRoqueBarangayOne = (await write(sanRoqueId, "barangay.updated", BARANGAY_ONE)).id;
+  rows.sanRoqueBarangayOne = (await write(sanRoqueId, "barangay.updated", barangayOne)).id;
+  rows.sanRoqueBarangayTwo = (await write(sanRoqueId, "barangay.updated", barangayTwo)).id;
   rows.exampleCity = (await write(exampleCityId, "municipality.updated", null)).id;
 });
 
@@ -301,6 +356,9 @@ beforeEach(async () => {
   clerk.session = { userId: null, orgId: undefined, orgRole: undefined, orgPermissions: undefined };
   clerk.publicMetadata = {};
   clerk.memberships = [];
+
+  // The mirror is per-case: `signIn` writes the rows a case needs.
+  await db.delete(users);
 
   // The seed leaves `clerk_org_id` null; §20's reconciliation needs one.
   await Promise.all(
@@ -324,20 +382,20 @@ afterAll(async () => {
 describe("a member reading their own municipality's audit trail", () => {
   it("is served it, and only it", async () => {
     beginRequest(SAN_ROQUE_HOST);
-    signInAsSanRoqueReader();
+    await signInAsSanRoqueReader();
 
     const response = await listAt();
     const body = await bodyOf(response);
 
     expect(response.status).toBe(200);
     expect(body.data?.entries?.map((entry) => entry.id).sort()).toEqual(
-      [rows.sanRoqueMunicipality, rows.sanRoqueBarangayOne].sort(),
+      [rows.sanRoqueMunicipality, rows.sanRoqueBarangayOne, rows.sanRoqueBarangayTwo].sort(),
     );
   });
 
   it("reads one of its own records by id", async () => {
     beginRequest(SAN_ROQUE_HOST);
-    signInAsSanRoqueReader();
+    await signInAsSanRoqueReader();
 
     const response = await readAt(rows.sanRoqueMunicipality);
 
@@ -349,7 +407,7 @@ describe("a member reading their own municipality's audit trail", () => {
 describe("the same user on the other municipality's hostname (§78, §79)", () => {
   it("is refused the list, everything else identical", async () => {
     beginRequest(EXAMPLE_CITY_HOST);
-    signInAsSanRoqueReader();
+    await signInAsSanRoqueReader();
     clerk.memberships = [
       { organization: { id: SAN_ROQUE_ORG }, role: "org:municipal_employee", permissions: AUDIT_READER },
     ];
@@ -365,7 +423,7 @@ describe("the same user on the other municipality's hostname (§78, §79)", () =
 
   it("is refused a record of their own municipality, requested on the other's hostname", async () => {
     beginRequest(EXAMPLE_CITY_HOST);
-    signInAsSanRoqueReader();
+    await signInAsSanRoqueReader();
     clerk.memberships = [
       { organization: { id: SAN_ROQUE_ORG }, role: "org:municipal_employee", permissions: AUDIT_READER },
     ];
@@ -378,7 +436,7 @@ describe("an id belonging to the other municipality (§79)", () => {
   /** The same request twice, differing only in which id it asks for. */
   async function answerFor(id: string) {
     beginRequest(SAN_ROQUE_HOST);
-    signInAsSanRoqueReader();
+    await signInAsSanRoqueReader();
 
     return answer(await readAt(id));
   }
@@ -414,7 +472,7 @@ describe("an id belonging to the other municipality (§79)", () => {
 describe("a municipality id the client supplies (§14, §80, CODING_STANDARDS 1.1)", () => {
   async function cleanAnswer() {
     beginRequest(SAN_ROQUE_HOST);
-    signInAsSanRoqueReader();
+    await signInAsSanRoqueReader();
 
     return answer(await listAt());
   }
@@ -423,7 +481,7 @@ describe("a municipality id the client supplies (§14, §80, CODING_STANDARDS 1.
     const clean = await cleanAnswer();
 
     beginRequest(SAN_ROQUE_HOST);
-    signInAsSanRoqueReader();
+    await signInAsSanRoqueReader();
 
     expect(await answer(await listAt(`?municipalityId=${exampleCityId}`))).toEqual(clean);
   });
@@ -432,7 +490,7 @@ describe("a municipality id the client supplies (§14, §80, CODING_STANDARDS 1.
     const clean = await cleanAnswer();
 
     beginRequest(SAN_ROQUE_HOST);
-    signInAsSanRoqueReader();
+    await signInAsSanRoqueReader();
 
     // The method is POST only because a GET may carry no body — Next would
     // refuse this request before the handler in production, since the route
@@ -461,7 +519,7 @@ describe("a municipality id the client supplies (§14, §80, CODING_STANDARDS 1.
       [TENANT_HEADERS.slug]: "examplecity",
       [TENANT_HEADERS.domainKind]: "CUSTOM_DOMAIN",
     });
-    signInAsSanRoqueReader();
+    await signInAsSanRoqueReader();
 
     // Not merely "not the spoofed value": the headers the handler sees are the
     // ones the same request without the injection produced, header for header.
@@ -474,7 +532,7 @@ describe("a municipality id the client supplies (§14, §80, CODING_STANDARDS 1.
 
   it("does not fetch the other municipality's record even when both are supplied", async () => {
     beginRequest(SAN_ROQUE_HOST, { [TENANT_HEADERS.slug]: "examplecity" });
-    signInAsSanRoqueReader();
+    await signInAsSanRoqueReader();
 
     const response = await readAt(rows.exampleCity, `?municipalityId=${exampleCityId}`);
 
@@ -490,20 +548,19 @@ describe("the tenant predicate, applied inside the repository (§61, CODING_STAN
     });
 
     expect(entries.map((entry) => entry.id).sort()).toEqual(
-      [rows.sanRoqueMunicipality, rows.sanRoqueBarangayOne].sort(),
+      [rows.sanRoqueMunicipality, rows.sanRoqueBarangayOne, rows.sanRoqueBarangayTwo].sort(),
     );
   });
 
   /**
-   * §78's "Barangay 1 user → Barangay 1 resident ✓ / Barangay 2 ✗", proven
-   * here rather than at the route seam because no production path yields a
-   * `BARANGAY` scope yet: the assignment lives in the `users` mirror, which is
-   * Phase 5 (§22.1, §56.1). What Phase 2 can reach at the seam is the
-   * unassigned role, and that case is in the matrix below.
+   * §78's "Barangay 1 user → Barangay 1 resident ✓ / Barangay 2 ✗", against the
+   * repository directly. The same rule at the route seam, with the scope coming
+   * from a real mirror assignment rather than from a hand-built context, is in
+   * the matrix below (§22.1, §56.1).
    */
   it("narrows further by barangay when the actor's scope names one (§22, §61)", async () => {
     const inBarangayOne = await listAuditLogs(
-      contextFor(sanRoqueId, { kind: "BARANGAY", barangayId: BARANGAY_ONE }),
+      contextFor(sanRoqueId, { kind: "BARANGAY", barangayId: barangayOne }),
       db,
       { limit: 50, offset: 0 },
     );
@@ -513,12 +570,12 @@ describe("the tenant predicate, applied inside the repository (§61, CODING_STAN
     expect(inBarangayOne.map((entry) => entry.id)).toEqual([rows.sanRoqueBarangayOne]);
 
     const inBarangayTwo = await listAuditLogs(
-      contextFor(sanRoqueId, { kind: "BARANGAY", barangayId: BARANGAY_TWO }),
+      contextFor(sanRoqueId, { kind: "BARANGAY", barangayId: barangayTwo }),
       db,
       { limit: 50, offset: 0 },
     );
 
-    expect(inBarangayTwo).toEqual([]);
+    expect(inBarangayTwo.map((entry) => entry.id)).toEqual([rows.sanRoqueBarangayTwo]);
   });
 
   it("does not reach another municipality's row through a barangay scope either", async () => {
@@ -541,7 +598,7 @@ describe("the tenant predicate, applied inside the repository (§61, CODING_STAN
 describe("§78's authorization matrix, at the route seam", () => {
   it("refuses a member of the municipality who does not hold org:audit:read", async () => {
     beginRequest(SAN_ROQUE_HOST);
-    signIn({
+    await signIn({
       userId: "user_2local",
       orgId: SAN_ROQUE_ORG,
       orgRole: "org:municipal_employee",
@@ -556,7 +613,7 @@ describe("§78's authorization matrix, at the route seam", () => {
 
   it("gives a barangay role with no barangay assigned no access, not all access (§56.1)", async () => {
     beginRequest(SAN_ROQUE_HOST);
-    signIn({
+    await signIn({
       userId: "user_2barangay",
       orgId: SAN_ROQUE_ORG,
       orgRole: "org:barangay_employee",
@@ -574,11 +631,15 @@ describe("§78's authorization matrix, at the route seam", () => {
 
   it("re-scopes a multi-organization user to the hostname, not to their active organization", async () => {
     beginRequest(SAN_ROQUE_HOST);
-    signIn({
+    await signIn({
       userId: "user_2consultant",
       orgId: EXAMPLE_CITY_ORG,
       orgRole: "org:municipal_admin",
       orgPermissions: AUDIT_READER,
+      mirrored: [
+        { clerkOrgId: EXAMPLE_CITY_ORG, role: "org:municipal_admin" },
+        { clerkOrgId: SAN_ROQUE_ORG, role: "org:municipal_employee" },
+      ],
     });
     clerk.memberships = [
       { organization: { id: EXAMPLE_CITY_ORG }, role: "org:municipal_admin", permissions: AUDIT_READER },
@@ -600,7 +661,7 @@ describe("§78's authorization matrix, at the route seam", () => {
     // organization the actor never belonged to. The claim is not the
     // authority: the hostname's municipality is, and membership of it is
     // re-read (§20.1, CODING_STANDARDS 1.7).
-    signIn({
+    await signIn({
       userId: "user_2local",
       orgId: "org_2forged",
       orgRole: "org:municipal_admin",
@@ -616,17 +677,77 @@ describe("§78's authorization matrix, at the route seam", () => {
 
   it("refuses a session with no active organization on a tenant hostname (§20)", async () => {
     beginRequest(SAN_ROQUE_HOST);
-    signIn({ userId: "user_2local" });
+    await signIn({ userId: "user_2local" });
 
     expect((await listAt()).status).toBe(404);
   });
 
   it("refuses an account deactivated in MICS, token still valid (§16.5)", async () => {
     beginRequest(SAN_ROQUE_HOST);
-    signInAsSanRoqueReader();
-    clerk.publicMetadata = { micsStatus: "INACTIVE" };
+    await signInAsSanRoqueReader();
+
+    // Nothing about the session changes: the column does, and `users.status` is
+    // the immediate authority (§56.2, CODING_STANDARDS 1.8).
+    await db
+      .update(users)
+      .set({ status: "INACTIVE" })
+      .where(eq(users.clerkUserId, "user_2local"));
 
     expect((await listAt()).status).toBe(403);
+  });
+
+  it("refuses a member Clerk asserts and the mirror has never heard of (§16.3)", async () => {
+    beginRequest(SAN_ROQUE_HOST);
+    await signIn({
+      userId: "user_2newhire",
+      orgId: SAN_ROQUE_ORG,
+      orgRole: "org:municipal_employee",
+      orgPermissions: AUDIT_READER,
+      mirrored: [],
+    });
+
+    // The same `NOT_FOUND` a non-member gets: the webhook not having landed is
+    // no more disclosable than the municipality not existing (§15).
+    const response = await listAt();
+
+    expect(response.status).toBe(404);
+    expect(await response.text()).not.toContain(rows.sanRoqueMunicipality);
+  });
+
+  it("narrows a barangay-assigned actor to their own barangay's rows (§22.1, §61)", async () => {
+    beginRequest(SAN_ROQUE_HOST);
+    await signIn({
+      userId: "user_2barangay",
+      orgId: SAN_ROQUE_ORG,
+      orgRole: "org:barangay_employee",
+      orgPermissions: AUDIT_READER,
+      mirrored: [
+        {
+          clerkOrgId: SAN_ROQUE_ORG,
+          role: "org:barangay_employee",
+          barangayId: barangayOne,
+        },
+      ],
+    });
+
+    const response = await listAt();
+    const text = await response.text();
+    const body = JSON.parse(text) as ApiBody;
+
+    // Through `actorScoped` and nothing else: the route asks the repository for
+    // the tenant's audit trail, and the barangay predicate is the scope the
+    // mirror gave the context — there is no second filter at the call site
+    // (CODING_STANDARDS 1.2, 1.3).
+    expect(response.status).toBe(200);
+    expect(body.data?.entries?.map((entry) => entry.id)).toEqual([rows.sanRoqueBarangayOne]);
+
+    // The other barangay's row is not in the page, and not readable by id
+    // either — the predicate is part of the lookup, not a check after it (§79).
+    expect(text).not.toContain(rows.sanRoqueBarangayTwo);
+    expect((await readAt(rows.sanRoqueBarangayTwo)).status).toBe(404);
+    // Nor is the municipality-level row: a null `barangay_id` is not
+    // everybody's row (CODING_STANDARDS 1.4).
+    expect((await readAt(rows.sanRoqueMunicipality)).status).toBe(404);
   });
 
   it("refuses an unauthenticated caller on every hostname alike", async () => {
@@ -639,7 +760,7 @@ describe("§78's authorization matrix, at the route seam", () => {
 
   it("refuses a tenant-owned route on the platform's own hostname (§20.2)", async () => {
     beginRequest(PLATFORM_HOST);
-    signIn({ userId: "user_2super" });
+    await signIn({ userId: "user_2super" });
 
     // A resolved context with no tenant reaches no tenant's rows: the platform
     // hostname is not a municipality, and a tenant-owned read has nothing to
@@ -673,7 +794,7 @@ describe("ADR-0004's scope key, at the route seam", () => {
 
   it("refuses a read that carries none, so no scope-blind entry can be cached", async () => {
     beginRequest(SAN_ROQUE_HOST);
-    signInAsSanRoqueReader();
+    await signInAsSanRoqueReader();
 
     const response = await listWith(null);
 
@@ -683,7 +804,7 @@ describe("ADR-0004's scope key, at the route seam", () => {
 
   it("refuses a key belonging to another municipality's actor", async () => {
     beginRequest(SAN_ROQUE_HOST);
-    signInAsSanRoqueReader();
+    await signInAsSanRoqueReader();
 
     // A key the same role would hold in Example City — the borrowed key the
     // ADR exists to make worthless.
@@ -699,11 +820,11 @@ describe("ADR-0004's scope key, at the route seam", () => {
 
   it("answers a borrowed key exactly as it answers an absent one", async () => {
     beginRequest(SAN_ROQUE_HOST);
-    signInAsSanRoqueReader();
+    await signInAsSanRoqueReader();
     const absent = await answerOf(await listWith(null));
 
     beginRequest(SAN_ROQUE_HOST);
-    signInAsSanRoqueReader();
+    await signInAsSanRoqueReader();
     const borrowed = await answerOf(
       await listWith(
         computeScopeKey({
@@ -730,9 +851,9 @@ describe("ADR-0004's scope key, at the route seam", () => {
   });
 
   it("differs between two scopes of the same municipality", async () => {
-    // The barangay role holds no barangay in Phase 2 (§56.1), which is a
-    // different scope from the municipal reader's and therefore a different
-    // key — the two cannot land on one cache entry.
+    // A barangay role with no barangay assigned (§56.1) is a different scope
+    // from the municipal reader's and therefore a different key — the two
+    // cannot land on one cache entry.
     const municipal = computeScopeKey({
       municipalityId: sanRoqueId,
       actorRole: "org:municipal_employee",

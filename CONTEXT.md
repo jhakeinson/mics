@@ -46,6 +46,13 @@ lowercased, tokens sorted. The single form both search and duplicate detection
 compare against.
 _Avoid_: Slug, canonical name, search key
 
+**Role Permission Matrix**:
+Which of §21.3's permissions each of §21.2's four organization roles holds.
+Declared in `@/lib/authorization/role-matrix`, and the Clerk instance is
+reconciled to it rather than being the authority for it (ADR-0014). Answers
+only *may this role act at all*; the rows it may act on are its **scope**.
+_Avoid_: Role definition, permission set, ACL, role hierarchy
+
 **Platform Scope**:
 The reach of `super_admin`: operations that belong to the platform rather than
 to any one tenant (PRD §21.4). Verified against Clerk user metadata on every
@@ -115,3 +122,70 @@ administrator rather than by the platform, and audited as any other flag change
 is (§37). Distinct from a *rollout*, which is the platform's decision about
 which tenants a capability reaches.
 _Avoid_: Opt-in, subscription, tenant rollout, enablement
+
+**Users Mirror**:
+The `users` table — MICS's own copy of Clerk organization membership, plus the
+`barangay_id` Clerk has no field for (§16.2, §22.1). A **read model**: it
+answers *who are this tenant's users*, *which barangay is this one scoped to*,
+*what role did this actor hold at the time* and *is this account still active*
+(§56.2), and it is never consulted for a permission decision, which comes from
+the session claims (§16.1). Session resolution reads the current actor's own
+rows once per request, which is where a `Request Context` gets its `actorId`,
+its `actorRole` and its barangay scope.
+
+Its writers are the membership webhook, the mirror reconciliation
+(`pnpm db:mirror:reconcile`, #62) and §56's management surface — which writes
+the two columns that are MICS's own, `barangay_id` (§22.1) and `status`
+(§56.2), and mirrors the role it has just asked Clerk to change.
+_Avoid_: User table (understates that it is a copy), user cache, member
+directory
+
+**Membership Delivery**:
+One Svix call from Clerk carrying one `organizationMembership.*` event. The
+*delivery* is what is made idempotent — its `svix-id` is the ledger's key —
+while the *event* is what is ordered, by Clerk's own `updated_at`. Delivery is
+at-least-once and unordered, so the two hazards have two separate answers
+(ADR-0005).
+_Avoid_: Webhook (ambiguous between the endpoint, the delivery and the event),
+message
+
+**Webhook Ledger**:
+`processed_webhook_events`, the record of which Svix message ids have been
+applied. Claimed in the same transaction as the mirror write, so a redelivery
+finds the id present and does nothing, and a failed write leaves no id behind
+to suppress the retry (§84).
+_Avoid_: Idempotency table, dedupe table, event log (that is the audit trail)
+
+**Organization Invitation**:
+The only way a person comes to exist in MICS (§56.1). A municipal
+administrator holding `org:user:invite` asks Clerk to invite an email address
+to the municipality's Organization with one of §21.2's roles; the invitee sets
+their own credentials, and the membership webhook writes their mirror row when
+they accept. Clerk's *application* invitation is a different object — it
+invites somebody to the instance rather than to an Organization — and MICS
+issues none. Two properties are load-bearing: the accept link never leaves the
+server, so the invitee is the one who joins; and the new member arrives with a
+role and **no barangay**, which is an absent scope and therefore no access
+(CODING_STANDARDS 1.4).
+_Avoid_: User creation (MICS creates none), account, signup, membership (that
+is what an accepted invitation becomes)
+
+**Scope Assignment**:
+Setting a user's role and barangay as §56.1's one operation — the role in Clerk,
+the barangay in MICS, presented to the administrator as a single action. It is
+what turns a newly accepted member into a working one: until a barangay is
+assigned, a barangay-scoped role resolves to no access rather than to all of it,
+and clearing it returns them to none (§22.1, §56.1). Both halves are always
+stated, so there is no reading under which an unsent barangay might mean *leave
+it* (ADR-0016).
+_Avoid_: Role change (names one half), barangay transfer, scope grant
+(a scope is not a permission)
+
+**Membership Revocation**:
+The Clerk half of §56.2's deactivation. Distinct from the deactivation itself,
+which is `users.status` and is what actually closes the account on the next
+request (§16.5) — the revocation is the convergence, it is attempted after the
+closure has committed, and its failure is reported rather than allowed to reopen
+the account (ADR-0016).
+_Avoid_: Deletion (nothing is deleted), removal, offboarding
+

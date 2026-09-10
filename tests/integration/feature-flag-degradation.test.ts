@@ -85,6 +85,7 @@ const { currentScopeKey } = await import("@/lib/api/server-fetch");
 const { SCOPE_KEY_PARAM } = await import("@/lib/api/scope-key");
 const { featureFlagRowCache } = await import("@/modules/feature-flags/source");
 const { GET } = await import("@/app/api/feature-flags/route");
+const { mirrorMembership } = await import("../helpers/mirror");
 
 const CORRELATION_ID = "3f2504e0-4f89-41d3-9a0c-0305e82c3339";
 
@@ -105,7 +106,7 @@ type ApiBody = {
   error?: { code: string; message: string; correlationId: string };
 };
 
-function signIn(): void {
+async function signIn(): Promise<void> {
   const raw = new Headers({
     host: SAN_ROQUE_HOST,
     "user-agent": "vitest",
@@ -125,6 +126,15 @@ function signIn(): void {
     orgRole: MUNICIPAL_ADMIN,
     orgPermissions: [],
   };
+
+  // The mirror row behind the membership Clerk asserts: session resolution
+  // names its actor from `users`, and a tenant request with no row is refused
+  // before this surface (§16.2, #59).
+  await mirrorMembership(db, {
+    clerkOrgId: SAN_ROQUE_ORG,
+    clerkUserId: "user_2admin",
+    role: MUNICIPAL_ADMIN,
+  });
 }
 
 async function read(): Promise<Response> {
@@ -207,7 +217,7 @@ afterAll(async () => {
 
 describe("the flag store is unavailable (§35, ADR-0010)", () => {
   it("answers the request instead of failing it", async () => {
-    signIn();
+    await signIn();
 
     const response = await withStoreUnavailable(read);
 
@@ -227,7 +237,7 @@ describe("the flag store is unavailable (§35, ADR-0010)", () => {
       config: { defaultView: "table" } as never,
     });
 
-    signIn();
+    await signIn();
 
     const body = (await (await withStoreUnavailable(read)).json()) as ApiBody;
     const flags = body.data?.flags ?? [];
@@ -239,7 +249,7 @@ describe("the flag store is unavailable (§35, ADR-0010)", () => {
   });
 
   it("logs the failure once for the whole request, with its technical detail", async () => {
-    signIn();
+    await signIn();
 
     await withStoreUnavailable(read);
 
@@ -265,10 +275,10 @@ describe("the flag store is unavailable (§35, ADR-0010)", () => {
       enabled: true,
     });
 
-    signIn();
+    await signIn();
     await withStoreUnavailable(read);
 
-    signIn();
+    await signIn();
     const recovered = (await (await read()).json()) as ApiBody;
 
     // The capability comes back with the store, and the failure was logged

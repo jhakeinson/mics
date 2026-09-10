@@ -15,11 +15,14 @@ const db = testDb();
  */
 const MIGRATED_TABLES = [
   "audit_logs",
+  "barangays",
   "feature_flags",
   "municipalities",
   "municipality_branding",
   "municipality_domains",
+  "processed_webhook_events",
   "system_settings",
+  "users",
 ];
 
 /** Drizzle's own ledger of what it has applied. */

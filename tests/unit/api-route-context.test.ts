@@ -19,8 +19,24 @@ import { ERROR_MESSAGES } from "@/lib/errors/codes";
 
 const API_ROOT = join(process.cwd(), "src/app/api");
 
-/** Routes allowed to answer without a session. Empty, and adding to it is a decision. */
-const UNAUTHENTICATED_ROUTES: readonly string[] = [];
+/**
+ * Routes allowed to answer without a session, and adding to it is a decision.
+ *
+ * One entry, and #58's: Clerk calls the webhook, so there is no session and no
+ * hostname to resolve a tenant from, and the Svix signature over the raw body is
+ * the whole authorization instead (§16.3). It is written with its own
+ * deliberately named wrapper — `clerkWebhookRoute` — which keeps §85's error
+ * contract and §86's correlation id and skips only the context resolution it
+ * cannot satisfy.
+ *
+ * The exemption is not a free pass: `SIGNATURE_GATED_ROUTES` below asserts that
+ * each listed route still refuses a request that proves nothing, so a route
+ * added here to make this file pass would have to actually be gated by
+ * something (CODING_STANDARDS 8.5).
+ */
+const UNAUTHENTICATED_ROUTES: readonly string[] = [
+  "src/app/api/webhooks/clerk/route.ts",
+];
 
 const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] as const;
 
@@ -47,10 +63,17 @@ vi.mock("next/headers", () => ({
   headers: () => Promise.resolve(new Headers()),
 }));
 
-// The unit project loads no environment on purpose; this stands in for the one
-// variable the logging path behind a refusal reads.
+// The unit project loads no environment on purpose; this stands in for the two
+// variables the paths below read — the logging one behind a refusal, and the
+// webhook signing secret, without which the signature check could not report an
+// unsigned request as unauthenticated rather than as a misconfiguration.
 vi.mock("@/lib/env", () => ({
-  serverEnv: () => ({ LOG_LEVEL: "silent" }),
+  serverEnv: () => ({
+    LOG_LEVEL: "silent",
+    // Assembled for the reason the integration suite gives: the value is
+    // invented here, but a `whsec_`-prefixed literal is what a scanner matches.
+    CLERK_WEBHOOK_SIGNING_SECRET: `whsec_${Buffer.from("test-secret-not-a-real-one").toString("base64")}`,
+  }),
 }));
 
 /**
@@ -112,4 +135,41 @@ describe("every API route handler", () => {
       vi.restoreAllMocks();
     },
   );
+});
+
+/**
+ * The other half of the exemption above: a route that answers without a session
+ * still answers to *something*.
+ *
+ * Asserted here rather than in the webhook's own suite because this is the file
+ * that grants the exemption. A future route added to `UNAUTHENTICATED_ROUTES`
+ * has to be gated too, and an unsigned request is the request every such gate
+ * must refuse.
+ */
+describe("a route exempt from the context check", () => {
+  it.each(UNAUTHENTICATED_ROUTES)("%s refuses a request that proves nothing", async (file) => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const route = (await import(join(process.cwd(), file))) as Record<string, unknown>;
+    const handlers = HTTP_METHODS.filter((method) => typeof route[method] === "function");
+
+    expect(handlers.length).toBeGreaterThan(0);
+
+    for (const method of handlers) {
+      const handler = route[method] as (request: Request) => Promise<Response>;
+      const response = await handler(
+        new Request("http://localhost:3000/api/probe", {
+          method,
+          ...(method === "GET" || method === "HEAD" ? {} : { body: "{}" }),
+        }),
+      );
+
+      expect(response.status).toBe(401);
+      expect(await response.json()).toMatchObject({
+        error: { code: "UNAUTHENTICATED", message: ERROR_MESSAGES.UNAUTHENTICATED },
+      });
+    }
+
+    vi.restoreAllMocks();
+  });
 });

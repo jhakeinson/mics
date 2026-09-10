@@ -76,6 +76,7 @@ const { SCOPE_KEY_PARAM } = await import("@/lib/api/scope-key");
 const { currentScopeKey } = await import("@/lib/api/server-fetch");
 const { GET: LIST } = await import("@/app/api/municipalities/route");
 const { POST: ASSIGN } = await import("@/app/api/municipalities/[id]/domains/route");
+const { mirrorMembership } = await import("../helpers/mirror");
 
 const CORRELATION_ID = "8c7a2f16-3d5e-4a7b-9c1d-2e3f4a5b6c7d";
 const PLATFORM_HOST = "localhost:3000";
@@ -467,6 +468,15 @@ describe("who may reach the operation (§21.4, CODING_STANDARDS 8.2)", () => {
       .update(municipalities)
       .set({ clerkOrgId: "org_2sanroque" })
       .where(eq(municipalities.id, id));
+
+    // The mirror row behind the membership Clerk asserts: without one, session
+    // resolution refuses before §21.4's platform check is reached, and this
+    // case is about the platform check (§16.2, #59).
+    await mirrorMembership(db, {
+      clerkOrgId: "org_2sanroque",
+      clerkUserId: "user_2admin",
+      role: "org:municipal_admin",
+    });
     // The tenant the request is served as, so the session reconciles (§20) and
     // the refusal below is §21.4's rather than a hostname that resolved to
     // nothing.

@@ -17,6 +17,10 @@ const TENANT_REASONS = [
   "NO_TENANT",
   "NO_ACTIVE_ORGANIZATION",
   "NOT_A_MEMBER",
+  // Clerk asserts the membership and the mirror has no row for it yet (§16.3).
+  // A statement about our own webhook lag, so it must read on the wire exactly
+  // like "no such municipality".
+  "NOT_MIRRORED",
   "TENANT_NOT_PROVISIONED",
 ] as const;
 

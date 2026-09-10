@@ -61,6 +61,11 @@ export function flagEvaluationContext(
   return {
     targetingKey: context.clerkUserId,
     municipalityId: context.municipalityId,
+    // The *mirrored* role since #59, not the session's claim (§16.2). Right for
+    // §27's targeting for the same reason it is right for §46: targeting asks
+    // who someone is, not what they may do, and a flag is never a permission
+    // (CODING_STANDARDS 1.5) — so a role the webhook has not mirrored yet
+    // narrows a capability late rather than granting access early.
     role: context.actorRole,
     environment,
   };

@@ -36,9 +36,16 @@ export type RequestContext = {
 
   /**
    * The mirrored application user (§16.2) and the role held *at the time*
-   * (§46). `actorId` is null for the whole of Phase 2: the mirror is Phase 5,
-   * and an audit row would rather say nothing than point at a row that does
-   * not exist.
+   * (§46), both read from the actor's `users` row.
+   *
+   * Null together, and only where there is no membership to mirror: the
+   * platform's own hostname (§20.2). A tenant request whose actor has no mirror
+   * row is refused rather than served with these guessed.
+   *
+   * `actorRole` is the mirrored role and not the session's claim, so a later
+   * role change does not rewrite what an audit row says the actor was. It is a
+   * read model: it names the actor for §56's listing and for §46, and never
+   * decides a permission — `permissions` below does that (§16.1, §16.2).
    */
   readonly actorId: string | null;
   readonly actorRole: string | null;
@@ -47,8 +54,8 @@ export type RequestContext = {
    * Clerk's organization permissions for the reconciled organization (§21.3).
    * They answer *may this user do this at all*; `scope` answers *to which
    * rows*, and CODING_STANDARDS 1.3 requires both. Read directly rather than
-   * through a helper: the check a mutation makes is Phase 5's, and inventing
-   * its shape now would be guessing.
+   * through a helper: the check a mutation makes belongs to the surface that
+   * makes it, and inventing a shared shape for it would be guessing.
    */
   readonly permissions: readonly string[];
 

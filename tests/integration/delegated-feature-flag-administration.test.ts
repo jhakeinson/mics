@@ -118,6 +118,7 @@ const { featureFlagRowCache } = await import("@/modules/feature-flags/source");
 const { GET: SETTINGS } = await import("@/app/api/feature-flags/settings/route");
 const { PUT: ADOPT } = await import("@/app/api/feature-flags/settings/[key]/route");
 const { GET: TENANT_FLAGS } = await import("@/app/api/feature-flags/route");
+const { mirrorMembership } = await import("../helpers/mirror");
 
 const CORRELATION_ID = "5c1a1f26-6a0f-4d69-9f6a-3f4c1f2d5e07";
 
@@ -186,14 +187,14 @@ function beginRequest(host: string, path: string, inbound: Record<string, string
  * — which is the only way a delegated request exists (§14,
  * CODING_STANDARDS 1.1).
  */
-function signIn(options: {
+async function signIn(options: {
   host: string;
   organizationId: string;
   path?: string;
   role?: string;
   permissions?: string[];
   inbound?: Record<string, string>;
-}): void {
+}): Promise<void> {
   beginRequest(options.host, options.path ?? "/api/feature-flags/settings", options.inbound);
   clerk.session = {
     userId: "user_2admin",
@@ -202,11 +203,20 @@ function signIn(options: {
     orgPermissions: options.permissions ?? [READ, UPDATE],
   };
   clerk.publicMetadata = {};
+
+  // The mirror row behind the membership Clerk asserts: session resolution
+  // names its actor from `users`, and a tenant request with no row is refused
+  // before this surface (§16.2, #59).
+  await mirrorMembership(db, {
+    clerkOrgId: options.organizationId,
+    clerkUserId: "user_2admin",
+    role: options.role ?? MUNICIPAL_ADMIN,
+  });
 }
 
 /** San Roque's own administrator, holding both of §21.3's flag grants. */
-function asSanRoqueAdmin(permissions: string[] = [READ, UPDATE]): void {
-  signIn({ host: SAN_ROQUE_HOST, organizationId: SAN_ROQUE_ORG, permissions });
+async function asSanRoqueAdmin(permissions: string[] = [READ, UPDATE]): Promise<void> {
+  await signIn({ host: SAN_ROQUE_HOST, organizationId: SAN_ROQUE_ORG, permissions });
 }
 
 /**
@@ -251,7 +261,7 @@ async function evaluatedFlags(
   host: string,
   organizationId: string,
 ): Promise<Record<string, boolean>> {
-  signIn({ host, organizationId, path: "/api/feature-flags", permissions: [] });
+  await signIn({ host, organizationId, path: "/api/feature-flags", permissions: [] });
 
   const response = await TENANT_FLAGS(new Request(await readUrl("/api/feature-flags")));
   const body = (await response.json()) as { data?: { flags: { key: string; enabled: boolean }[] } };
@@ -341,7 +351,7 @@ afterAll(async () => {
 
 describe("reading what a municipality may adopt (§36)", () => {
   it("lists the delegable flags and nothing else", async () => {
-    asSanRoqueAdmin();
+    await asSanRoqueAdmin();
 
     const flags = await settingsFlags();
 
@@ -355,7 +365,7 @@ describe("reading what a municipality may adopt (§36)", () => {
       .insert(featureFlags)
       .values({ key: DELEGABLE, municipalityId: sanRoqueId, environment: ENVIRONMENT, enabled: true });
 
-    asSanRoqueAdmin();
+    await asSanRoqueAdmin();
 
     const flags = await settingsFlags();
 
@@ -370,12 +380,12 @@ describe("reading what a municipality may adopt (§36)", () => {
       .insert(featureFlags)
       .values({ key: DELEGABLE, municipalityId: sanRoqueId, environment: ENVIRONMENT, enabled: true });
 
-    asSanRoqueAdmin();
+    await asSanRoqueAdmin();
     expect((await settingsFlags())[DELEGABLE]).toMatchObject({ enabled: true, overridden: true });
 
     // The same actor, the same grants, the other hostname — which is the only
     // difference between the two requests (§14, CODING_STANDARDS 1.1).
-    signIn({ host: EXAMPLE_CITY_HOST, organizationId: EXAMPLE_CITY_ORG });
+    await signIn({ host: EXAMPLE_CITY_HOST, organizationId: EXAMPLE_CITY_ORG });
     expect((await settingsFlags())[DELEGABLE]).toMatchObject({
       enabled: false,
       overridden: false,
@@ -390,7 +400,7 @@ describe("reading what a municipality may adopt (§36)", () => {
     // all; a barangay-scoped actor is refused before a list is built, which
     // the denial case below asserts. Between the two, no role sees the key.
     for (const role of [MUNICIPAL_ADMIN, MUNICIPAL_EMPLOYEE]) {
-      signIn({ host: SAN_ROQUE_HOST, organizationId: SAN_ROQUE_ORG, role });
+      await signIn({ host: SAN_ROQUE_HOST, organizationId: SAN_ROQUE_ORG, role });
 
       const keys = Object.keys(await settingsFlags());
 
@@ -412,7 +422,7 @@ describe("reading what a municipality may adopt (§36)", () => {
 
 describe("adopting a capability (§36, §37)", () => {
   it("writes the municipality's own row and audits it", async () => {
-    asSanRoqueAdmin();
+    await asSanRoqueAdmin();
 
     const response = await adopt(DELEGABLE, { enabled: true });
     const { data } = (await response.json()) as WriteBody;
@@ -447,7 +457,7 @@ describe("adopting a capability (§36, §37)", () => {
   });
 
   it("records the transition when the row already exists (§37)", async () => {
-    asSanRoqueAdmin();
+    await asSanRoqueAdmin();
 
     await adopt(DELEGABLE, { enabled: true });
     await adopt(DELEGABLE, { enabled: true });
@@ -464,7 +474,7 @@ describe("adopting a capability (§36, §37)", () => {
   });
 
   it("moves the capability the tenant's own staff evaluate (§34)", async () => {
-    asSanRoqueAdmin();
+    await asSanRoqueAdmin();
 
     await adopt(DELEGABLE, { enabled: true });
 
@@ -480,7 +490,7 @@ describe("adopting a capability (§36, §37)", () => {
   });
 
   it("leaves the platform-wide default alone", async () => {
-    asSanRoqueAdmin();
+    await asSanRoqueAdmin();
 
     await adopt(DELEGABLE, { enabled: true });
 
@@ -491,7 +501,7 @@ describe("adopting a capability (§36, §37)", () => {
   });
 
   it("takes the flag change down with a failed audit row (§84)", async () => {
-    asSanRoqueAdmin();
+    await asSanRoqueAdmin();
     audit.failWith = new Error("audit unavailable");
 
     await expect(adopt(DELEGABLE, { enabled: true })).resolves.toMatchObject({ status: 500 });
@@ -503,7 +513,7 @@ describe("adopting a capability (§36, §37)", () => {
 
 describe("what a delegated caller may not do (CODING_STANDARDS 8.2)", () => {
   it("refuses a platform-controlled flag, and says nothing about it", async () => {
-    asSanRoqueAdmin();
+    await asSanRoqueAdmin();
 
     const refused = await adopt(PLATFORM_CONTROLLED, { enabled: true });
     const declared = (await refused.json()) as ErrorBody;
@@ -523,7 +533,7 @@ describe("what a delegated caller may not do (CODING_STANDARDS 8.2)", () => {
 
   it("refuses a caller without org:feature_flag:update", async () => {
     // The read grant on its own reaches no write: §21.3 separates them.
-    asSanRoqueAdmin([READ]);
+    await asSanRoqueAdmin([READ]);
 
     const response = await adopt(DELEGABLE, { enabled: true });
 
@@ -533,13 +543,13 @@ describe("what a delegated caller may not do (CODING_STANDARDS 8.2)", () => {
   });
 
   it("refuses a caller without org:feature_flag:read", async () => {
-    asSanRoqueAdmin([UPDATE]);
+    await asSanRoqueAdmin([UPDATE]);
 
     expect((await readSettings()).status).toBe(403);
   });
 
   it("refuses a caller holding no flag grant at all, whatever key they name", async () => {
-    asSanRoqueAdmin([]);
+    await asSanRoqueAdmin([]);
 
     // Authorization comes before the key is looked at, so a caller who may not
     // write is refused identically for a delegable flag and for a
@@ -553,7 +563,7 @@ describe("what a delegated caller may not do (CODING_STANDARDS 8.2)", () => {
     // A flag row for a municipality carries no `barangay_id`, so a
     // barangay-scoped actor reaches none of them — and until Phase 5 assigns a
     // barangay the scope is absent, which denies rather than widens.
-    signIn({ host: SAN_ROQUE_HOST, organizationId: SAN_ROQUE_ORG, role: BARANGAY_ADMIN });
+    await signIn({ host: SAN_ROQUE_HOST, organizationId: SAN_ROQUE_ORG, role: BARANGAY_ADMIN });
 
     expect((await readSettings()).status).toBe(403);
     expect((await adopt(DELEGABLE, { enabled: true })).status).toBe(403);
@@ -561,7 +571,7 @@ describe("what a delegated caller may not do (CODING_STANDARDS 8.2)", () => {
   });
 
   it("writes its own row when the request names another municipality", async () => {
-    asSanRoqueAdmin();
+    await asSanRoqueAdmin();
 
     // A `municipalityId` in the body is untrusted input and not a tenant
     // (CODING_STANDARDS 1.1). Nothing reads it, so the caller is not refused
@@ -584,7 +594,7 @@ describe("what a delegated caller may not do (CODING_STANDARDS 8.2)", () => {
     // Example City's, and §20's reconciliation resolves against the hostname
     // rather than the token (CODING_STANDARDS 1.7). They hold no membership
     // there, so they are refused — and nothing is written for either tenant.
-    signIn({ host: EXAMPLE_CITY_HOST, organizationId: SAN_ROQUE_ORG });
+    await signIn({ host: EXAMPLE_CITY_HOST, organizationId: SAN_ROQUE_ORG });
     clerk.memberships = [];
 
     const read = await readSettings();
@@ -598,7 +608,7 @@ describe("what a delegated caller may not do (CODING_STANDARDS 8.2)", () => {
   });
 
   it("ignores a tenant header and a query parameter naming another municipality", async () => {
-    signIn({
+    await signIn({
       host: SAN_ROQUE_HOST,
       organizationId: SAN_ROQUE_ORG,
       // The header the proxy sets for itself, arriving from outside: deleted
@@ -631,14 +641,14 @@ describe("what a delegated caller may not do (CODING_STANDARDS 8.2)", () => {
     // §21.4's surface is `/api/platform/feature-flags`; this one is a tenant's,
     // and a hostname with no tenant is refused as a missing record would be
     // (§15, CODING_STANDARDS 7.2).
-    signIn({ host: PLATFORM_HOST, organizationId: SAN_ROQUE_ORG });
+    await signIn({ host: PLATFORM_HOST, organizationId: SAN_ROQUE_ORG });
 
     expect((await readSettings()).status).toBe(404);
     expect((await adopt(DELEGABLE, { enabled: true }, PLATFORM_HOST)).status).toBe(404);
   });
 
   it("refuses a body that changes nothing", async () => {
-    asSanRoqueAdmin();
+    await asSanRoqueAdmin();
 
     // `VALIDATION_FAILED`, the contract's own code (§85): the route exists and
     // the body said nothing to record (§46).
@@ -670,7 +680,7 @@ describe("making a flag delegable (§36)", () => {
   });
 
   it("is refused and hidden while the registry says it is not", async () => {
-    asSanRoqueAdmin();
+    await asSanRoqueAdmin();
 
     expect(Object.keys(await settingsFlags())).not.toContain("new_dashboard");
     expect((await adopt("new_dashboard", { enabled: true })).status).toBe(404);
@@ -679,7 +689,7 @@ describe("making a flag delegable (§36)", () => {
   it("appears and becomes writable with no route change", async () => {
     definition().delegable = true;
 
-    asSanRoqueAdmin();
+    await asSanRoqueAdmin();
 
     const response = await adopt("new_dashboard", { enabled: true });
     const { data } = (await response.json()) as WriteBody;

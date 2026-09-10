@@ -95,6 +95,7 @@ const { resolveTenant } = await import("@/modules/tenants/resolution");
 const { POST } = await import("@/app/api/municipalities/route");
 const { PATCH } = await import("@/app/api/municipalities/[id]/route");
 const { POST: ARCHIVE } = await import("@/app/api/municipalities/[id]/archive/route");
+const { mirrorMembership } = await import("../helpers/mirror");
 
 const CORRELATION_ID = "5f2504e0-4f89-41d3-9a0c-0305e82c3355";
 const PLATFORM_HOST = "localhost:3000";
@@ -538,6 +539,15 @@ describe("who may reach either operation (§21.4, CODING_STANDARDS 8.2)", () => 
       .update(municipalities)
       .set({ clerkOrgId: "org_2sanroque" })
       .where(eq(municipalities.psgcCode, "0484822000"));
+
+    // The mirror row behind the membership Clerk asserts: without one, session
+    // resolution refuses before §21.4's platform check is reached, and this
+    // case is about the platform check (§16.2, #59).
+    await mirrorMembership(db, {
+      clerkOrgId: "org_2sanroque",
+      clerkUserId: "user_2admin",
+      role: "org:municipal_admin",
+    });
 
     return bacoor;
   }

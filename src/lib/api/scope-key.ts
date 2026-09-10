@@ -34,7 +34,10 @@ export const SCOPE_KEY_PARAM = "scopeKey";
  * to. `permissions` is in there as well as `actorRole` — the role carries them
  * today (§21.2, §21.3), but the check a handler makes is against the
  * permission, and the hash has to cover what the answer depends on rather than
- * what it currently correlates with.
+ * what it currently correlates with. Since #59 `actorRole` is the mirrored role
+ * and `permissions` the session's claim; the two can disagree while a webhook
+ * is in flight, and covering both is what keeps the key honest about the answer
+ * rather than about either source.
  *
  * Picked from `RequestContext` so the field names cannot drift from the
  * context's. Nothing makes adding a *new* context field a compile error here,

@@ -30,6 +30,7 @@ Clerk B2B (Organizations) · Neon Postgres · Drizzle · OpenFeature · Vitest �
 
 ```bash
 pnpm dev
+pnpm webhooks           # Clerk deliveries -> local /api/webhooks/clerk
 pnpm build
 pnpm lint
 pnpm typecheck          # runs `next typegen` first; route types are generated
@@ -49,7 +50,35 @@ pnpm db:migrate         # applies src/db/migrations over DATABASE_URL_UNPOOLED
 pnpm db:test:migrate    # the same, resolved through .env.test first
 pnpm db:seed            # idempotent; re-run it freely
 pnpm db:extensions      # pg_trgm + unaccent on a fresh Neon branch
+
+pnpm db:mirror:check --municipality <id>      # report the users mirror's drift from Clerk
+pnpm db:mirror:reconcile --municipality <id>  # converge it; --all for every municipality
+
+pnpm clerk:roles:check  # report drift between the Clerk dev instance and §21.3's matrix
+pnpm clerk:roles:apply  # reconcile it; idempotent
 ```
+
+`db:mirror:*` is the repair for a period of webhook loss (#62, §16.3): the
+users mirror's only writer is the membership webhook, so an outage or a signing
+secret rotated at the wrong moment leaves it quietly behind Clerk. `check`
+writes nothing; `reconcile` is the same plan, applied. Both exit `2` on a
+refusal and `1` while a human still has something to do — drift a `check` did
+not write, or a notice neither run can repair. It converges only on what Clerk owns — the membership and the role —
+and never clears `users.barangay_id` (§22.1) or returns a MICS-deactivated user
+to active (§56.2); a municipality with no `clerk_org_id` is refused rather than
+guessed at. It is not reachable as a route handler, and
+`tests/unit/mirror-reconciliation-boundary.test.ts` keeps it that way.
+
+**Running the dev server for anything that touches a membership means running
+`pnpm webhooks` beside it.** The users mirror's only writer is
+`/api/webhooks/clerk`, and Clerk cannot reach `localhost`, so without the relay
+an invitation is accepted, the membership appears in Clerk, and the mirror never
+learns — silently, with nothing reporting an error. Invitations, role changes,
+barangay assignment, deactivation and reactivation all need it; pages, styling,
+barangays and flags do not. `docs/runbooks/local-webhooks.md` is the runbook:
+the one-time Svix endpoint, why the relay token must be pinned, how to tell a
+bad signature from an absent secret, and how to repair a mirror that drifted
+while the relay was down.
 
 An empty database reaches a working local state with `pnpm db:migrate && pnpm
 db:seed`. The test database gets there on its own: `tests/global-setup.ts`
@@ -113,6 +142,12 @@ neonctl projects list
 neonctl branches list --project-id <id>
 neonctl connection-string <branch> --project-id <id>
 ```
+
+The role-to-permission matrix (§21.3) is declared in
+`src/lib/authorization/role-matrix.ts` and the dev instance is reconciled to it
+by `pnpm clerk:roles:apply` (ADR-0014). The dashboard is not the authority for
+it; that file is. `pnpm clerk:roles:check` reports drift and exits non-zero.
+The script refuses any instance but `dev` — §Phase 12 owns production.
 
 Both CLIs act on real hosted state. `clerk` defaults to whichever instance the
 linked app resolves to, so pass `--instance dev` explicitly rather than trusting

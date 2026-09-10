@@ -1,13 +1,8 @@
-import { headers as inboundHeaders } from "next/headers";
-
 import type { RequestContext } from "@/lib/auth/request-context";
-import { mapErrorToContract } from "@/lib/errors/map";
-import { readParentCorrelationId } from "@/lib/logging/correlation";
-import { correlationId, requestLogger } from "@/lib/logging/server";
 import { sessionRefusalError } from "@/lib/auth/refusal";
 import { resolveRequestContext } from "@/modules/auth";
 
-import { apiFailure } from "./response";
+import { reportFailure } from "./failure";
 import { scopeKeyRefusalError, verifyScopeKey } from "./scope-key";
 
 /**
@@ -29,8 +24,10 @@ import { scopeKeyRefusalError, verifyScopeKey } from "./scope-key";
  *
  * A route that must answer without a session — the Clerk webhook, which
  * verifies a Svix signature instead (§16.3) — is not written with this wrapper
- * and needs its own, deliberately named one. There is no such route yet, and
- * `tests/unit/api-route-context.test.ts` fails if one appears without it.
+ * and has its own, deliberately named one: `clerkWebhookRoute` in
+ * `./webhook-route`. It is the only such route, it is listed in
+ * `tests/unit/api-route-context.test.ts`, and that test fails if a second one
+ * appears without the same deliberate diff.
  *
  * Third, a read cannot be answered without ADR-0004's scope key. It is
  * recomputed here from the resolved context — the hostname's tenant and the
@@ -69,25 +66,7 @@ export function apiRoute<Args extends unknown[]>(
 
       return await handler(resolution.context, request, ...args);
     } catch (thrown) {
-      // The id is read from the headers rather than from the context: the
-      // failure being reported may be the refusal that means there is no
-      // context, and every failure has to carry the id (§86).
-      const mapped = mapErrorToContract(thrown, await correlationId());
-      const logger = await requestLogger();
-      // Present only when this request is a server component's self-call; it
-      // is what joins this line to the render that provoked it (PRD §86).
-      const parentCorrelationId = readParentCorrelationId(await inboundHeaders());
-
-      logger[mapped.log.level](mapped.log.message, {
-        ...mapped.log.fields,
-        ...(parentCorrelationId === undefined ? {} : { parentCorrelationId }),
-        method: request.method,
-        // The pathname only: a query string can carry a search term, which is
-        // resident data (PRD §73).
-        path: new URL(request.url).pathname,
-      });
-
-      return apiFailure(mapped);
+      return reportFailure(thrown, request);
     }
   };
 }

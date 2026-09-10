@@ -4,6 +4,7 @@ import { afterAll, beforeEach, expect, it } from "vitest";
 import {
   type NewMunicipality,
   auditLogs,
+  barangays,
   municipalities,
   municipalityDomains,
 } from "@/db/schema";
@@ -244,6 +245,108 @@ it("indexes audit rows by municipality and by entity (§83)", async () => {
 
   expect(definitions).toContain("audit_logs_municipality_id_created_at_idx");
   expect(definitions).toContain("audit_logs_entity_idx");
+});
+
+it("declares PRD §55's barangay columns in snake_case (4.1)", async () => {
+  const columns = await columnsOf("barangays");
+
+  expect(columns.rows.map((row) => row.column_name)).toEqual([
+    "address",
+    "contact_information",
+    "created_at",
+    "id",
+    "municipality_id",
+    "name",
+    "psgc_code",
+    "status",
+    "updated_at",
+  ]);
+});
+
+it("indexes barangays by municipality id (§83)", async () => {
+  const indexes = await indexesOf("barangays");
+
+  expect(indexes.rows.map((row) => row.indexdef).join("\n")).toContain(
+    "barangays_municipality_id_idx",
+  );
+});
+
+it("accepts one barangay name in two municipalities (§60)", async () => {
+  // The constraint that makes a second tenant's setup possible at all:
+  // "Barangay 1" is a name almost every municipality in the country uses, so a
+  // table-wide unique index would refuse the second one.
+  const first = await insertMunicipality();
+  const second = await insertMunicipality({ name: "City of Example" });
+
+  await db.insert(barangays).values({ municipalityId: first.id, name: "Barangay 1" });
+
+  await expect(
+    db.insert(barangays).values({ municipalityId: second.id, name: "Barangay 1" }),
+  ).resolves.toBeDefined();
+});
+
+it("refuses a second barangay of the same name inside one municipality (§60)", async () => {
+  const municipality = await insertMunicipality();
+
+  await db.insert(barangays).values({ municipalityId: municipality.id, name: "Poblacion" });
+
+  await expect(
+    db.insert(barangays).values({ municipalityId: municipality.id, name: "Poblacion" }),
+  ).rejects.toThrow();
+});
+
+it("scopes the barangay PSGC code to the municipality too (§60)", async () => {
+  // Scoped rather than platform-wide, so refusing it never has to describe
+  // another tenant's rows (CODING_STANDARDS 7.2) — the reasoning is on the
+  // constraint. What it still catches is the same code twice in one roster.
+  const first = await insertMunicipality();
+  const second = await insertMunicipality({ name: "City of Example" });
+
+  await db
+    .insert(barangays)
+    .values({ municipalityId: first.id, name: "Barangay 1", psgcCode: "0484822001" });
+
+  await expect(
+    db
+      .insert(barangays)
+      .values({ municipalityId: second.id, name: "Barangay 1", psgcCode: "0484822001" }),
+  ).resolves.toBeDefined();
+
+  await expect(
+    db
+      .insert(barangays)
+      .values({ municipalityId: first.id, name: "Poblacion", psgcCode: "0484822001" }),
+  ).rejects.toThrow();
+});
+
+it("leaves the barangays with no confirmed code unconstrained (§55)", async () => {
+  // Nulls are distinct in Postgres, so a municipality may hold several units
+  // whose PSGC code has not been confirmed yet.
+  const municipality = await insertMunicipality();
+
+  await db.insert(barangays).values({ municipalityId: municipality.id, name: "Barangay 1" });
+
+  await expect(
+    db.insert(barangays).values({ municipalityId: municipality.id, name: "Poblacion" }),
+  ).resolves.toBeDefined();
+});
+
+it("starts a barangay accepting records, and rejects a state outside §55's set", async () => {
+  const municipality = await insertMunicipality();
+
+  const [barangay] = await db
+    .insert(barangays)
+    .values({ municipalityId: municipality.id, name: "San Isidro" })
+    .returning();
+
+  expect(barangay!.status).toBe("ACTIVE");
+
+  await expect(
+    db.execute(
+      sql`insert into ${barangays} (id, municipality_id, name, status)
+          values (${uuidV7()}, ${municipality.id}, 'Nowhere', 'ARCHIVED')`,
+    ),
+  ).rejects.toThrow();
 });
 
 it("declares §19's branding columns", async () => {

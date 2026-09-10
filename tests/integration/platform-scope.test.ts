@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 import type { SchemaDatabase } from "@/db/client";
 import type { PlatformContext } from "@/lib/api/platform-route";
-import { auditLogs, municipalities, systemSettings } from "@/db/schema";
+import { auditLogs, municipalities, systemSettings, users } from "@/db/schema";
 import { ERROR_MESSAGES } from "@/lib/errors/codes";
 import { CORRELATION_HEADER } from "@/lib/logging/correlation";
 
@@ -92,8 +92,8 @@ const { apiSuccess } = await import("@/lib/api/response");
 const { platformRoute } = await import("@/lib/api/platform-route");
 const { currentScopeKey } = await import("@/lib/api/server-fetch");
 const { SCOPE_KEY_PARAM } = await import("@/lib/api/scope-key");
-const { ACCOUNT_STATUS_METADATA_KEY, PLATFORM_ROLE_METADATA_KEY, SUPER_ADMIN_ROLE } =
-  await import("@/modules/auth");
+const { PLATFORM_ROLE_METADATA_KEY, SUPER_ADMIN_ROLE } = await import("@/modules/auth");
+const { mirrorMembership } = await import("../helpers/mirror");
 
 const db: SchemaDatabase = appDb;
 
@@ -171,18 +171,38 @@ function beginRequest(host: string): void {
   });
 }
 
-function signIn(session: {
+/**
+ * The Clerk session, and the mirror row behind any organization it names.
+ *
+ * §21.1's grant is user metadata and needs no membership, so a platform-only
+ * actor has no mirror row and needs none (§20.2). An actor whose session names
+ * an organization gets one, because a *tenant* request without it is refused
+ * before the platform check this file is about is ever reached
+ * (`NOT_MIRRORED`).
+ */
+async function signIn(session: {
   userId: string;
   orgId?: string;
   orgRole?: string;
   orgPermissions?: string[];
-}): void {
+  status?: "ACTIVE" | "INACTIVE";
+}): Promise<void> {
   clerk.session = {
     userId: session.userId,
     orgId: session.orgId,
     orgRole: session.orgRole,
     orgPermissions: session.orgPermissions,
   };
+
+  if (session.orgId) {
+    await mirrorMembership(db, {
+      municipalityId: session.orgId === SAN_ROQUE_ORG ? sanRoqueId : exampleCityId,
+      clerkOrgId: session.orgId,
+      clerkUserId: session.userId,
+      role: session.orgRole ?? "org:municipal_employee",
+      status: session.status ?? "ACTIVE",
+    });
+  }
 }
 
 /** Grants the §21.1 platform role in Clerk user metadata. */
@@ -243,6 +263,8 @@ beforeEach(async () => {
   clerk.memberships = [];
   clerk.calls = { auth: 0, getUser: 0, membershipList: 0 };
 
+  await db.delete(users);
+
   // The seed leaves `clerk_org_id` null; §20 needs one on both rows.
   await Promise.all(
     [
@@ -265,7 +287,7 @@ afterAll(async () => {
 describe("a super_admin on the platform domain (§20.2, §21.4)", () => {
   it("reaches a platform-scoped route with no active organization at all", async () => {
     beginRequest(PLATFORM_HOST);
-    signIn({ userId: "user_2super" });
+    await signIn({ userId: "user_2super" });
     grantSuperAdmin();
 
     const response = await get();
@@ -283,7 +305,7 @@ describe("a super_admin on the platform domain (§20.2, §21.4)", () => {
 
   it("is handed no organization permissions and no scope to act on", async () => {
     beginRequest(PLATFORM_HOST);
-    signIn({ userId: "user_2super" });
+    await signIn({ userId: "user_2super" });
     grantSuperAdmin();
 
     await get();
@@ -297,7 +319,7 @@ describe("a super_admin on the platform domain (§20.2, §21.4)", () => {
 
   it("is refused on a tenant hostname, where the request is a tenant's (§20.2)", async () => {
     beginRequest(SAN_ROQUE_HOST);
-    signIn({
+    await signIn({
       userId: "user_2super",
       orgId: SAN_ROQUE_ORG,
       orgRole: "org:municipal_admin",
@@ -316,9 +338,9 @@ describe("a super_admin on the platform domain (§20.2, §21.4)", () => {
 
 describe("an organization member", () => {
   /** The most privileged member of `organizationId` there can be, on its own hostname. */
-  function municipalAdminOf(organizationId: string, host: string): void {
+  async function municipalAdminOf(organizationId: string, host: string): Promise<void> {
     beginRequest(host);
-    signIn({
+    await signIn({
       userId: "user_2admin",
       orgId: organizationId,
       orgRole: "org:municipal_admin",
@@ -327,7 +349,7 @@ describe("an organization member", () => {
   }
 
   it("is refused however privileged it is inside its municipality (§21.4)", async () => {
-    municipalAdminOf(SAN_ROQUE_ORG, SAN_ROQUE_HOST);
+    await municipalAdminOf(SAN_ROQUE_ORG, SAN_ROQUE_HOST);
 
     const response = await get();
     const body = (await response.json()) as ErrorBody;
@@ -348,7 +370,7 @@ describe("an organization member", () => {
       [SAN_ROQUE_ORG, SAN_ROQUE_HOST],
       [EXAMPLE_CITY_ORG, EXAMPLE_CITY_HOST],
     ]) {
-      municipalAdminOf(organizationId!, host!);
+      await municipalAdminOf(organizationId!, host!);
 
       const response = await get();
 
@@ -367,7 +389,7 @@ describe("an organization member", () => {
 
   it("is refused on the platform domain too, where it carries no organization", async () => {
     beginRequest(PLATFORM_HOST);
-    signIn({
+    await signIn({
       userId: "user_2admin",
       orgId: SAN_ROQUE_ORG,
       orgRole: "org:municipal_admin",
@@ -384,7 +406,7 @@ describe("an organization member", () => {
 
   it("gains nothing from the same-named organization permission (§21.4)", async () => {
     beginRequest(PLATFORM_HOST);
-    signIn({
+    await signIn({
       userId: "user_2admin",
       orgId: SAN_ROQUE_ORG,
       orgRole: "org:municipal_admin",
@@ -399,7 +421,7 @@ describe("an organization member", () => {
 
   it("cannot promote itself with a metadata value of its own choosing", async () => {
     beginRequest(PLATFORM_HOST);
-    signIn({ userId: "user_2admin" });
+    await signIn({ userId: "user_2admin" });
 
     for (const value of [true, "SUPER_ADMIN", "org:super_admin", { role: "super_admin" }]) {
       clerk.publicMetadata = { [PLATFORM_ROLE_METADATA_KEY]: value };
@@ -414,7 +436,7 @@ describe("an organization member", () => {
     const lines: string[] = [];
     vi.spyOn(console, "log").mockImplementation((line: string) => void lines.push(line));
 
-    municipalAdminOf(SAN_ROQUE_ORG, SAN_ROQUE_HOST);
+    await municipalAdminOf(SAN_ROQUE_ORG, SAN_ROQUE_HOST);
     await get();
 
     const logged = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
@@ -431,7 +453,7 @@ describe("an organization member", () => {
 describe("the grant itself (§21.1)", () => {
   it("is re-read from Clerk on every call, not carried from an earlier one", async () => {
     beginRequest(PLATFORM_HOST);
-    signIn({ userId: "user_2super" });
+    await signIn({ userId: "user_2super" });
     grantSuperAdmin();
 
     expect((await get()).status).toBe(200);
@@ -447,26 +469,31 @@ describe("the grant itself (§21.1)", () => {
 
   it("costs a Clerk read per platform call, on top of the once-per-request resolution", async () => {
     beginRequest(PLATFORM_HOST);
-    signIn({ userId: "user_2super" });
+    await signIn({ userId: "user_2super" });
     grantSuperAdmin();
 
     await get();
     await get();
 
-    // One `auth()` and one account-status read for the request (ADR-0002),
-    // and one grant read for each of the two calls — the cost §21.1 asks for.
+    // One `auth()` for the request (ADR-0002) — the status now comes from the
+    // mirror, not from Clerk — and one grant read for each of the two calls,
+    // which is the cost §21.1 asks for.
     expect(clerk.calls.auth).toBe(1);
-    expect(clerk.calls.getUser).toBe(3);
+    expect(clerk.calls.getUser).toBe(2);
   });
 
   it("does not survive the account being deactivated (§16.5)", async () => {
     beginRequest(PLATFORM_HOST);
-    signIn({ userId: "user_2super" });
+    // A super administrator who is also a member of a municipality, closed out
+    // there: the status is `users.status` now (§56.2), and it is checked before
+    // the hostname, so it refuses the platform hostname too.
+    await signIn({
+      userId: "user_2super",
+      orgId: SAN_ROQUE_ORG,
+      orgRole: "org:municipal_admin",
+      status: "INACTIVE",
+    });
     grantSuperAdmin();
-    clerk.publicMetadata = {
-      ...clerk.publicMetadata,
-      [ACCOUNT_STATUS_METADATA_KEY]: "INACTIVE",
-    };
 
     expect((await get()).status).toBe(403);
     expect(reached).toEqual([]);

@@ -5,11 +5,13 @@ import { FEATURE_FLAGS, FEATURE_FLAG_KEYS } from "@/lib/feature-flags/registry";
 
 import type { SchemaDatabase } from "./client";
 import {
+  type NewBarangay,
   type NewFeatureFlag,
   type NewMunicipality,
   type NewMunicipalityBranding,
   type NewMunicipalityDomain,
   type NewSystemSetting,
+  barangays,
   featureFlags,
   municipalities,
   municipalityBranding,
@@ -82,6 +84,78 @@ type DemoMunicipality = {
   domain: Omit<NewMunicipalityDomain, "municipalityId">;
   branding?: Omit<NewMunicipalityBranding, "municipalityId">;
 };
+
+/**
+ * The barangays every demo municipality gets (§55) — the same names in each,
+ * which is the whole point.
+ *
+ * "Barangay 1" and "Poblacion" are names almost every municipality in the
+ * country uses, so seeding them into all three tenants is what makes §60's
+ * constraint demonstrable rather than asserted: the same name coexists across
+ * municipalities, and only a second one *inside* a municipality is refused. A
+ * fixture that gave each tenant distinct names would pass identically under a
+ * table-wide unique index, which is the bug §60 exists to prevent (ADR-0015).
+ *
+ * One of them is seeded `INACTIVE`, because a merged or renamed unit that still
+ * holds its history is a state the platform has to serve and not a gap in the
+ * fixture (§47) — a roster with no deactivated row cannot show that
+ * deactivation retains anything.
+ */
+const DEMO_BARANGAYS: readonly {
+  readonly name: string;
+  /**
+   * The last three digits of the barangay's PSGC code. A barangay's national
+   * code is its municipality's with these in place of its trailing zeroes, so
+   * deriving it gives every demo barangay a distinct code — across
+   * municipalities as well as within one, which the table does not require but
+   * real PSGC codes have — without a table of literals to keep in step.
+   */
+  readonly psgcSuffix: string;
+  readonly status?: NewBarangay["status"];
+  readonly address: string;
+  readonly contactInformation: string;
+}[] = [
+  {
+    name: "Barangay 1",
+    psgcSuffix: "001",
+    address: "Barangay Hall, Rizal Street",
+    contactInformation: "barangay1@example.gov.ph",
+  },
+  {
+    name: "Poblacion",
+    psgcSuffix: "002",
+    address: "Barangay Hall, Municipal Plaza",
+    contactInformation: "poblacion@example.gov.ph",
+  },
+  {
+    name: "San Isidro",
+    psgcSuffix: "003",
+    address: "Barangay Hall, San Isidro Road",
+    contactInformation: "sanisidro@example.gov.ph",
+  },
+  {
+    name: "Bagong Silang",
+    psgcSuffix: "004",
+    // Merged into Poblacion: it accepts no new records, and every record
+    // already attributed to it stays where it is (§47).
+    status: "INACTIVE",
+    address: "Barangay Hall, Bagong Silang",
+    contactInformation: "bagongsilang@example.gov.ph",
+  },
+];
+
+/** How many barangay rows the seed writes per municipality. */
+export const DEMO_BARANGAY_COUNT = DEMO_BARANGAYS.length;
+
+/** One municipality's barangays, each PSGC code built from the municipality's own. */
+export function demoBarangays(
+  municipalityPsgcCode: string,
+): Omit<NewBarangay, "municipalityId">[] {
+  return DEMO_BARANGAYS.map(({ psgcSuffix, ...barangay }) => ({
+    ...barangay,
+    psgcCode: `${municipalityPsgcCode.slice(0, -psgcSuffix.length)}${psgcSuffix}`,
+  }));
+}
 
 /**
  * Three demo tenants, so local work can prove isolation rather than assume it:
@@ -216,6 +290,7 @@ export type SeedResult = {
   municipalities: SeedCounts;
   municipalityDomains: SeedCounts;
   municipalityBranding: SeedCounts;
+  barangays: SeedCounts;
 };
 
 /**
@@ -227,6 +302,8 @@ type DemoMunicipalityCounts = {
   municipality: boolean;
   domain: boolean;
   branding: boolean | null;
+  /** One flag per barangay, because they are counted as rows and not as a tenant. */
+  barangays: boolean[];
 };
 
 function tally(inserted: readonly boolean[]): SeedCounts {
@@ -348,10 +425,39 @@ async function seedDemoMunicipality(
         .returning({ id: municipalityBranding.id })
     : undefined;
 
+  /**
+   * `onConflictDoNothing` with no target, unlike every other insert in this
+   * file, and the difference matters: the table has two unique constraints and
+   * either can be the one a re-run meets. An administrator who renamed a demo
+   * barangay leaves a row that no longer matches on `(municipality_id, name)`
+   * but still holds its `psgc_code` — targeting one constraint would make the
+   * other a unique violation, and `pnpm db:seed` would stop being re-runnable
+   * against exactly the database somebody had been working in. Untargeted, the
+   * row is left alone whichever of its two identities matched, and no duplicate
+   * appears either way.
+   *
+   * Nothing about an existing row is re-asserted, including its status: a
+   * barangay an administrator reactivated must not be pushed back to `INACTIVE`
+   * by a re-seed, for the reason the feature-flag defaults are left alone.
+   */
+  const insertedBarangays = await tx
+    .insert(barangays)
+    .values(
+      demoBarangays(demo.municipality.psgcCode).map((barangay) => ({
+        ...barangay,
+        municipalityId,
+      })),
+    )
+    .onConflictDoNothing()
+    .returning({ name: barangays.name });
+
+  const insertedNames = new Set(insertedBarangays.map((row) => row.name));
+
   return {
     municipality: insertedMunicipality !== undefined,
     domain: insertedDomain.length > 0,
     branding: insertedBranding === undefined ? null : insertedBranding.length > 0,
+    barangays: DEMO_BARANGAYS.map((barangay) => insertedNames.has(barangay.name)),
   };
 }
 
@@ -372,5 +478,6 @@ export async function seed(db: SchemaDatabase): Promise<SeedResult> {
     municipalityBranding: tally(
       demo.map((counts) => counts.branding).filter((counted) => counted !== null),
     ),
+    barangays: tally(demo.flatMap((counts) => counts.barangays)),
   };
 }
