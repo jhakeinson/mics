@@ -30,6 +30,7 @@ Clerk B2B (Organizations) · Neon Postgres · Drizzle · OpenFeature · Vitest �
 
 ```bash
 pnpm dev
+pnpm webhooks           # Clerk deliveries -> local /api/webhooks/clerk
 pnpm build
 pnpm lint
 pnpm typecheck          # runs `next typegen` first; route types are generated
@@ -67,6 +68,17 @@ and never clears `users.barangay_id` (§22.1) or returns a MICS-deactivated user
 to active (§56.2); a municipality with no `clerk_org_id` is refused rather than
 guessed at. It is not reachable as a route handler, and
 `tests/unit/mirror-reconciliation-boundary.test.ts` keeps it that way.
+
+**Running the dev server for anything that touches a membership means running
+`pnpm webhooks` beside it.** The users mirror's only writer is
+`/api/webhooks/clerk`, and Clerk cannot reach `localhost`, so without the relay
+an invitation is accepted, the membership appears in Clerk, and the mirror never
+learns — silently, with nothing reporting an error. Invitations, role changes,
+barangay assignment, deactivation and reactivation all need it; pages, styling,
+barangays and flags do not. `docs/runbooks/local-webhooks.md` is the runbook:
+the one-time Svix endpoint, why the relay token must be pinned, how to tell a
+bad signature from an absent secret, and how to repair a mirror that drifted
+while the relay was down.
 
 An empty database reaches a working local state with `pnpm db:migrate && pnpm
 db:seed`. The test database gets there on its own: `tests/global-setup.ts`

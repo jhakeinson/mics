@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "webhooks": "bash scripts/webhooks-listen.sh",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
