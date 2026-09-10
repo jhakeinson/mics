@@ -10,31 +10,108 @@ import { tenantOrigin } from "@/lib/tenant/origin";
  * The host in the answer is always the hostname a verified
  * `municipality_domains` row produced. What the request may contribute is the
  * scheme and the port, and only while it agrees about the host.
+ *
+ * The request arrives here as its headers rather than as its URL, and that is
+ * the fix #65 needed rather than a refactor: `request.url` names the host the
+ * *server* is listening on, so a request served as `sanroque.localhost:3000`
+ * read as `localhost:3000`, never matched, and emailed every local invitee a
+ * link to `https://sanroque.localhost` — no port, wrong scheme, nothing
+ * serving it.
  */
 
 const TENANT = "sanroque.localhost";
 const CUSTOM = "sanroque.gov.ph";
 
+/** One request's headers, in the shape a route handler is handed them. */
+function request(init: Record<string, string>): Headers {
+  return new Headers(init);
+}
+
 describe("a request that arrived on the tenant's own hostname", () => {
-  it("keeps the scheme and port it was served on, which no row records", () => {
-    expect(tenantOrigin(TENANT, "http://sanroque.localhost:3000/api/users/invitations")).toBe(
+  it("keeps the port it was served on, which no row records", () => {
+    // The regression. `next dev` on port 3000, no proxy and so no
+    // `x-forwarded-proto`: plain HTTP, on the port the invitee can actually
+    // reach.
+    expect(tenantOrigin(TENANT, request({ host: "sanroque.localhost:3000" }))).toBe(
       "http://sanroque.localhost:3000",
     );
   });
 
-  it("keeps https for a deployed tenant domain", () => {
-    expect(tenantOrigin(CUSTOM, "https://sanroque.gov.ph/api/users/invitations")).toBe(
-      "https://sanroque.gov.ph",
-    );
+  it("keeps https for a deployed tenant domain behind a proxy", () => {
+    expect(
+      tenantOrigin(
+        CUSTOM,
+        request({ "x-forwarded-host": "sanroque.gov.ph", "x-forwarded-proto": "https" }),
+      ),
+    ).toBe("https://sanroque.gov.ph");
+  });
+
+  /**
+   * `x-forwarded-host` wins over `host`, because that is the pair
+   * `inboundHostname` already resolves for the proxy and the tenant lookup —
+   * behind Vercel, `host` is the deployment's and only the forwarded one is
+   * the tenant's (CODING_STANDARDS 1.1).
+   */
+  it("prefers the forwarded host, which is the one the tenant was resolved from", () => {
+    expect(
+      tenantOrigin(
+        CUSTOM,
+        request({
+          host: "mics-abc123.vercel.app",
+          "x-forwarded-host": "sanroque.gov.ph",
+          "x-forwarded-proto": "https",
+        }),
+      ),
+    ).toBe("https://sanroque.gov.ph");
+  });
+
+  /**
+   * TLS is terminated at the proxy, so the connection this process sees is
+   * plaintext even when the visitor's was not: the header is the only honest
+   * source, and a request that crossed two proxies carries the client's first.
+   */
+  it.each([
+    ["https", "https://sanroque.gov.ph"],
+    ["https,http", "https://sanroque.gov.ph"],
+    ["HTTPS", "https://sanroque.gov.ph"],
+    ["http", "http://sanroque.gov.ph"],
+  ])("reads %o as the scheme the client spoke", (proto, expected) => {
+    expect(
+      tenantOrigin(
+        CUSTOM,
+        request({ "x-forwarded-host": "sanroque.gov.ph", "x-forwarded-proto": proto }),
+      ),
+    ).toBe(expected);
+  });
+
+  it("reads a scheme it does not recognise as no proxy at all", () => {
+    // Untrusted input like any other header: a value that is not one of the
+    // two schemes says nothing, and is not passed on into a URL somebody is
+    // emailed (CODING_STANDARDS 2.1).
+    expect(
+      tenantOrigin(
+        CUSTOM,
+        request({ "x-forwarded-host": "sanroque.gov.ph", "x-forwarded-proto": "javascript" }),
+      ),
+    ).toBe("http://sanroque.gov.ph");
+  });
+
+  it("drops the port when the request arrived on the default one", () => {
+    expect(
+      tenantOrigin(
+        CUSTOM,
+        request({ "x-forwarded-host": "sanroque.gov.ph", "x-forwarded-proto": "https" }),
+      ),
+    ).toBe("https://sanroque.gov.ph");
   });
 
   /** The comparison is `normalizeHostname`'s, so case and a trailing dot agree. */
-  it.each([
-    "http://SanRoque.localhost:3000/x",
-    "http://sanroque.localhost.:3000/x",
-  ])("matches %o the way the tenant lookup does", (url) => {
-    expect(tenantOrigin(TENANT, url)).toBe("http://sanroque.localhost:3000");
-  });
+  it.each(["SanRoque.localhost:3000", "sanroque.localhost.:3000"])(
+    "matches %o the way the tenant lookup does",
+    (host) => {
+      expect(tenantOrigin(TENANT, request({ host }))).toBe("http://sanroque.localhost:3000");
+    },
+  );
 });
 
 describe("a request that arrived somewhere else", () => {
@@ -44,23 +121,44 @@ describe("a request that arrived somewhere else", () => {
    * tenant's and the rest is the only assumption a public deployment can make.
    */
   it.each([
-    "http://attacker.example.com/api/users/invitations",
-    "http://localhost:3000/api/users/invitations",
-    "http://examplecity.localhost:3000/api/users/invitations",
-    "http://sanroque.localhost.attacker.example.com/x",
-  ])("falls back to the tenant's own https origin from %o", (url) => {
-    expect(tenantOrigin(TENANT, url)).toBe(`https://${TENANT}`);
+    "attacker.example.com",
+    "localhost:3000",
+    "examplecity.localhost:3000",
+    "sanroque.localhost.attacker.example.com",
+  ])("falls back to the tenant's own https origin from %o", (host) => {
+    expect(tenantOrigin(TENANT, request({ host }))).toBe(`https://${TENANT}`);
   });
 
-  /** A URL that does not parse is a sentinel case, not a 500 (CODING_STANDARDS 2.1). */
-  it.each(["", "not a url", "/api/users/invitations"])("falls back from %o", (url) => {
-    expect(tenantOrigin(TENANT, url)).toBe(`https://${TENANT}`);
+  /** A request with no host header at all is a sentinel case, not a 500. */
+  it("falls back when no host header names anything", () => {
+    expect(tenantOrigin(TENANT, request({}))).toBe(`https://${TENANT}`);
   });
+
+  it.each(["", "not a host", "sanroque.localhost:not-a-port"])(
+    "falls back from %o",
+    (host) => {
+      expect(tenantOrigin(TENANT, request({ host }))).toBe(`https://${TENANT}`);
+    },
+  );
 
   /** A port on the Host header cannot smuggle a different destination in. */
   it("never returns an origin whose host is not the tenant's", () => {
-    const origin = tenantOrigin(TENANT, "http://evil.test:3000/x");
+    const origin = tenantOrigin(TENANT, request({ host: "evil.test:3000" }));
 
     expect(new URL(origin).hostname).toBe(TENANT);
+  });
+
+  /**
+   * Nor can a forwarded host: it is preferred over `host` because a proxy is
+   * allowed to rewrite it, which also means a client that reached us directly
+   * can set it. Preferred is not trusted — it still has to be this tenant's.
+   */
+  it("refuses a forwarded host that is not this tenant's", () => {
+    expect(
+      tenantOrigin(
+        TENANT,
+        request({ host: "sanroque.localhost:3000", "x-forwarded-host": "evil.test" }),
+      ),
+    ).toBe(`https://${TENANT}`);
   });
 });

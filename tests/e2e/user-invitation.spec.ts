@@ -157,6 +157,30 @@ function expectGenericRefusal(surface: string, status: number, body: RefusalBody
 }
 
 /**
+ * The origin Clerk will send the invitee back to, read out of the accept
+ * ticket.
+ *
+ * The ticket is a JWT and its `rurl` claim is the `redirect_url` the route
+ * supplied, so this is the one place a test can see what an invitee would
+ * actually be sent to without opening a mailbox. Decoded rather than verified:
+ * the signature is Clerk's business, and nothing here trusts the value — it is
+ * compared against the origin the run itself is browsing.
+ */
+function redirectUrlOf(ticket: string): string {
+  const payload = ticket.split(".")[1];
+
+  if (payload === undefined) {
+    throw new Error(`the accept ticket had no payload: ${ticket.slice(0, 32)}…`);
+  }
+
+  const claims = JSON.parse(Buffer.from(payload, "base64url").toString()) as {
+    rurl?: string;
+  };
+
+  return claims.rurl ?? "";
+}
+
+/**
  * Runs a teardown step and reports rather than throws.
  *
  * A `finally` that throws replaces the failure it was cleaning up after, which
@@ -362,6 +386,15 @@ test.describe("a colleague invited by email (§56.1)", () => {
       invitation = pending[0]!;
       expect(invitation.id).toBe(issued.id);
       expect(invitation.role).toBe("org:barangay_admin");
+
+      // And the link Clerk emails lands somewhere that answers. The redirect
+      // the ticket carries is `tenantOrigin`'s, and its scheme and port come
+      // from the request's headers rather than from `request.url` — which
+      // names the host the *server* listens on, so it read `localhost:3000`
+      // for a request served as this tenant and emailed every local invitee
+      // `https://sanroque.localhost`, a URL nothing serves. Asserted on the
+      // ticket rather than by following the mail, because the mail is Clerk's.
+      expect(redirectUrlOf(invitation.ticket)).toBe(tenantBase());
 
       const accepted = await acceptInvitation(browser, invitation);
 

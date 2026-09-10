@@ -82,7 +82,7 @@ export const POST = apiRoute(async (context, request) => {
   const invitation = await inviteUser(tenant, transactionalDb(), issueOrganizationInvitation, {
     ...input,
     clerkOrgId,
-    landingUrl: tenantOrigin(municipality.hostname, request.url),
+    landingUrl: tenantOrigin(municipality.hostname, request.headers),
   });
 
   return apiSuccess<InvitationPayload>(invitationPayload(invitation), { status: 201 });

@@ -1,3 +1,4 @@
+import { inboundHostname } from "./headers";
 import { normalizeHostname } from "./hostname";
 
 /**
@@ -13,10 +14,10 @@ import { normalizeHostname } from "./hostname";
  */
 
 /**
- * `tenantHostname`'s origin, taking the scheme and the port from the request
- * only when the request already arrived on that hostname.
+ * `tenantHostname`'s origin, taking the scheme and the port from the request's
+ * headers only when the request already arrived on that hostname.
  *
- * The host is never the request's. It is the hostname `currentTenant` resolved,
+ * The host is never the client's. It is the hostname `currentTenant` resolved,
  * which came out of a verified `municipality_domains` row — so the redirect
  * target is always the tenant's own site whatever a `Host` header claimed
  * (CODING_STANDARDS 1.1, 2.3). What the request contributes is the scheme and
@@ -29,32 +30,74 @@ import { normalizeHostname } from "./hostname";
  * `https` and the default port — the only assumption a public deployment can
  * safely make.
  *
- * The origin is assembled from `tenantHostname` rather than returned as the
- * request URL's own `origin`, even on the matching path. `URL.origin` echoes
- * the host as it was written, so a `Host` of `sanroque.localhost.` — the
- * fully qualified spelling, which `normalizeHostname` matches — would come
- * back with its trailing dot and be a second spelling of the tenant's origin.
- * Composing it means there is exactly one.
+ * **Headers and not `request.url`.** This took `request.url` until #65 found
+ * the invitation emailing a dead link: Next builds that URL from the host the
+ * server is listening on rather than from the request's, so it reads
+ * `http://localhost:3000/...` on the very request that arrived on
+ * `sanroque.localhost:3000`. The host then never matched, the fallback was
+ * always taken, and every locally issued invitation pointed at
+ * `https://sanroque.localhost` — no port, wrong scheme, nothing serving it.
+ * `inboundHostname` is the header pair the proxy and the resolver already
+ * agree on, so the hostname this compares is the hostname the request was
+ * actually served as (CODING_STANDARDS 1.1).
+ *
+ * The origin is assembled from `tenantHostname` rather than echoed back from
+ * the header. A `Host` of `sanroque.localhost.` — the fully qualified
+ * spelling, which `normalizeHostname` matches — would otherwise come back with
+ * its trailing dot and be a second spelling of the tenant's origin. Composing
+ * it means there is exactly one.
  */
-const ALLOWED_SCHEMES: ReadonlySet<string> = new Set(["http:", "https:"]);
+const ALLOWED_SCHEMES: ReadonlySet<string> = new Set(["http", "https"]);
 
-export function tenantOrigin(tenantHostname: string, requestUrl: string): string {
+/**
+ * The scheme the request reached the edge on.
+ *
+ * `x-forwarded-proto` is the only honest source: TLS is terminated at the
+ * proxy, so the connection this process sees is plaintext even when the
+ * visitor's was not. Vercel sets it on every request, as does any proxy worth
+ * putting in front of an application, and it may carry a list when a request
+ * crossed more than one — the first entry is the one the client spoke.
+ *
+ * Absent, there is no proxy, which locally means `next dev` over plain HTTP —
+ * so `http` rather than `https`. That is the case that was broken: an invitee
+ * sent to `https://sanroque.localhost:3000` reaches a dev server that speaks
+ * no TLS. A deployment that terminated TLS itself and set no header would be
+ * described as `http` here and is the one configuration this gets wrong; every
+ * proxied one, which is all of ours, sets the header.
+ */
+function forwardedScheme(headers: Headers): string {
+  const declared = headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+
+  if (declared === undefined || !ALLOWED_SCHEMES.has(declared)) {
+    return "http";
+  }
+
+  return declared;
+}
+
+export function tenantOrigin(tenantHostname: string, headers: Headers): string {
   const fallback = `https://${tenantHostname}`;
+  const inbound = inboundHostname(headers);
 
-  let url: URL;
+  if (inbound === null || normalizeHostname(inbound) !== tenantHostname) {
+    return fallback;
+  }
+
+  const scheme = forwardedScheme(headers);
+
+  let port: string;
 
   try {
-    url = new URL(requestUrl);
+    // Parsed rather than split on the last colon, so a bracketed IPv6 host is
+    // read the way `normalizeHostname` reads it rather than losing its address
+    // to its own separators.
+    port = new URL(`${scheme}://${inbound}`).port;
   } catch {
-    // A request URL that does not parse is not an expected condition — Next
-    // builds it — but it is not worth a 500 either, and the fallback is a
-    // correct origin for this tenant (CODING_STANDARDS 2.1).
+    // A host header that will not parse is not an expected condition, but it
+    // is not worth a 500 either, and the fallback is a correct origin for this
+    // tenant (CODING_STANDARDS 2.1).
     return fallback;
   }
 
-  if (normalizeHostname(url.host) !== tenantHostname || !ALLOWED_SCHEMES.has(url.protocol)) {
-    return fallback;
-  }
-
-  return `${url.protocol}//${tenantHostname}${url.port ? `:${url.port}` : ""}`;
+  return `${scheme}://${tenantHostname}${port ? `:${port}` : ""}`;
 }
