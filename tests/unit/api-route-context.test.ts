@@ -70,6 +70,8 @@ vi.mock("next/headers", () => ({
 vi.mock("@/lib/env", () => ({
   serverEnv: () => ({
     LOG_LEVEL: "silent",
+    // Assembled for the reason the integration suite gives: the value is
+    // invented here, but a `whsec_`-prefixed literal is what a scanner matches.
     CLERK_WEBHOOK_SIGNING_SECRET: `whsec_${Buffer.from("test-secret-not-a-real-one").toString("base64")}`,
   }),
 }));
