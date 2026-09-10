@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 
 import type { BrowserContext, Page } from "@playwright/test";
 
-import { computeScopeKey } from "../../../src/lib/api/scope-key";
+import { computeScopeKey, SCOPE_KEY_PARAM } from "../../../src/lib/api/scope-key";
 
 /**
  * Signing a browser in without a human, and the reason the suite can stay
@@ -164,6 +164,56 @@ export function platformReadUrl(path: string): string {
   });
 
   return `${path}${path.includes("?") ? "&" : "?"}scopeKey=${key}`;
+}
+
+/**
+ * The scope key for a *tenant member's* session, taken from the application
+ * rather than recomputed (ADR-0004).
+ *
+ * `platformReadUrl` can build its own because the platform identity is all
+ * nulls (§20.2). A member's is not: the key hashes the resolved
+ * `municipalityId`, the mirrored role, the session's permissions and the
+ * scope, and a harness that assembled those itself would be a second
+ * implementation of the resolver — and the copy that drifts. §14 also means
+ * the municipality's id is not something a browser can learn, deliberately, so
+ * there is nothing to assemble it from.
+ *
+ * So the key is read off a request the application makes for itself.
+ * `/diagnostics` renders `currentScopeKey()` into its browser probe (ADR-0001's
+ * amendment: "the browser cannot derive one, so the render hands it down"), and
+ * clicking the probe sends it on a real `apiFetch`. Capturing that URL is the
+ * one way to hold the key the handler will recompute without asserting what it
+ * should be.
+ *
+ * `null` when the session resolves to nobody — an invitee whose membership has
+ * not been mirrored yet has no identity to key by, and no read of theirs will
+ * get as far as needing one.
+ */
+export async function sessionScopeKey(context: BrowserContext): Promise<string | null> {
+  const page = await context.newPage();
+
+  try {
+    await page.goto("/diagnostics");
+
+    const probe = page.getByRole("button", { name: "Succeed" });
+
+    if ((await probe.count()) === 0) {
+      // The page rendered its refusal rather than its probe, which is the
+      // unresolved case above.
+      return null;
+    }
+
+    const sent = page.waitForRequest(
+      (request) => request.url().includes("/api/diagnostics"),
+      { timeout: 30_000 },
+    );
+
+    await probe.click();
+
+    return new URL((await sent).url()).searchParams.get(SCOPE_KEY_PARAM);
+  } finally {
+    await page.close();
+  }
 }
 
 /**

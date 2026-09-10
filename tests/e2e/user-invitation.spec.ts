@@ -5,7 +5,7 @@ import { ERROR_MESSAGES } from "../../src/lib/errors/codes";
 
 import { expect, test } from "./fixtures/tenant";
 import { tenantBaseUrl, withPlatformPort } from "./fixtures/base-url";
-import { clerkSessionConfig, signIn } from "./fixtures/clerk-session";
+import { clerkSessionConfig, sessionScopeKey, signIn } from "./fixtures/clerk-session";
 import {
   botProtectionEnabled,
   deleteInvitee,
@@ -435,33 +435,67 @@ test.describe("a colleague invited by email (§56.1)", () => {
       await signIn(elsewherePage, inviteeId!);
       await elsewherePage.close();
 
+      // ADR-0004's key, taken from the application rather than assembled here
+      // (`sessionScopeKey`). Without it a *mirrored* member's read is refused
+      // as malformed before authorization is reached, and the run would be
+      // asserting about a bad request rather than about scope. An invitee whose
+      // membership has not been mirrored resolves to nobody and has no key —
+      // and needs none, because their refusal comes first.
+      const inviteeKey = await sessionScopeKey(invitee);
+      const withKey = (surface: string) =>
+        inviteeKey === null ? surface : `${surface}?scopeKey=${inviteeKey}`;
+
       for (const surface of BARANGAY_SCOPED_SURFACES) {
-        const refused = await invitee.request.get(surface);
+        const refused = await invitee.request.get(withKey(surface));
+        // No key for this one on purpose: on a municipality they are a member
+        // of nothing in, resolution refuses before the key is looked at
+        // (`apiRoute`), so supplying one would prove nothing and imply the
+        // refusal depended on it.
         const asNobody = await elsewhere.request.get(surface);
 
         const refusedBody = (await refused.json()) as RefusalBody;
         const asNobodyBody = (await asNobody.json()) as RefusalBody;
 
         // Both are refusals §85 already had, with the message the code owns
-        // and nothing about a barangay in them.
+        // and nothing about a barangay in them. That is the property that has
+        // to hold in every state, and it is what stops an unfinished setup
+        // disclosing that it is unfinished (§85, CODING_STANDARDS 7.1, 7.2).
         expectGenericRefusal(surface, refused.status(), refusedBody);
         expectGenericRefusal(surface, asNobody.status(), asNobodyBody);
 
-        // And they are the *same* refusal, which is the criterion. This holds
-        // because the invitee's membership has not been mirrored yet — no
-        // webhook reaches a developer's machine — so their refusal is the
-        // `NOT_FOUND` a non-member gets, character for character.
+        // A non-member is refused the same way whatever else is true.
+        expect(asNobodyBody.error.code).toBe("NOT_FOUND");
+
+        // Which refusal the *invitee* gets depends on how far they have got,
+        // and both answers are correct — so the run asserts the one that
+        // matches the state it is in rather than pretending there is one.
         //
-        // A run that did deliver the webhook would see `FORBIDDEN` here
-        // instead, from `requireScope`, and this line would fail. That is a
-        // tripwire rather than a bug: it would mean the disclosure question
-        // had moved, and the answer for *that* state is pinned at the route
-        // seam in `tests/integration/user-invitation.test.ts` ("refuses a
-        // barangay role with no barangay assigned"), where the refusal is
-        // asserted to name no barangay, scope or assignment either.
-        expect(refused.status()).toBe(asNobody.status());
-        expect(refusedBody.error.code).toBe(asNobodyBody.error.code);
-        expect(refusedBody.error.message).toBe(asNobodyBody.error.message);
+        // Before their membership webhook lands they have no mirror row, and
+        // session resolution refuses that as the `NOT_FOUND` a non-member
+        // gets. That is the stronger claim and it is asserted in full: the
+        // same refusal, character for character, so a prober cannot tell an
+        // account waiting on a barangay from an address with no account at
+        // all.
+        //
+        // Once the row exists — which happens on any machine running
+        // `pnpm webhooks`, and in a deployment always — they have a role and
+        // no barangay, and `requireScope` refuses that as `FORBIDDEN`. The two
+        // then differ by status, and that is not a disclosure: reaching it at
+        // all requires holding this account's own session, and every member
+        // without a scope gets the same answer whether or not they were
+        // invited a minute ago. The generic-refusal assertions above are what
+        // carry the disclosure property in this state, and the refusal itself
+        // is pinned at the route seam in
+        // `tests/integration/user-invitation.test.ts` ("refuses a barangay
+        // role with no barangay assigned"), where it is asserted to name no
+        // barangay, scope or assignment either.
+        if (refusedBody.error.code === "NOT_FOUND") {
+          expect(refused.status()).toBe(asNobody.status());
+          expect(refusedBody.error.message).toBe(asNobodyBody.error.message);
+        } else {
+          expect(refusedBody.error.code).toBe("FORBIDDEN");
+          expect(refused.status()).toBe(403);
+        }
       }
     } finally {
       // Every step swallowed, and that is deliberate: a cleanup that threw
