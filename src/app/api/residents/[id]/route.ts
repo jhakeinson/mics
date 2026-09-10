@@ -3,7 +3,8 @@ import { apiSuccess } from "@/lib/api/response";
 import { apiRoute } from "@/lib/api/route";
 import { uuidRouteParam } from "@/lib/api/route-params";
 import { AppError } from "@/lib/errors/app-error";
-import { findResident } from "@/modules/residents";
+import { findResident, resolveClassificationBasis } from "@/modules/residents";
+import { classifyOnBasis } from "@/modules/residents/classification";
 
 import { maySeeMobileNumber, requireResidentReader } from "../authorize";
 import { residentPayload, type ResidentPayload } from "../payload";
@@ -23,6 +24,18 @@ import { residentPayload, type ResidentPayload } from "../payload";
  * `uuid` column, so an unparseable value would otherwise be a driver error and
  * a 500 rather than the contract's answer (CODING_STANDARDS 2.1).
  *
+ * §40's classification is derived here, on the way out, from the
+ * municipality's own thresholds and today's date — with nothing stored and
+ * nothing to recompute (#75). The basis is resolved once per request and
+ * applied to the one row this handler answers with; #77's list resolves one
+ * the same way and applies it to a page of them, which is why nothing in
+ * `residentPayload` or `classifyOnBasis` can reach a database.
+ *
+ * Two reads, not one, and deliberately not folded together: the thresholds are
+ * a bounded pair of `system_settings` rows and the resident is tenant data
+ * narrowed by the actor's scope. Joining them would put the tenant's
+ * configuration inside a query whose predicate exists to keep rows apart.
+ *
  * The pooled `db`: a read has no transaction to open (CODING_STANDARDS 4.3).
  */
 export const GET = apiRoute(
@@ -41,9 +54,13 @@ export const GET = apiRoute(
       });
     }
 
+    // After the refusal, so an id naming nothing costs no settings read.
+    const basis = await resolveClassificationBasis(scoped, db);
+
     return apiSuccess<ResidentPayload>(
       residentPayload(resident, {
         mobileNumberVisible: maySeeMobileNumber(scoped),
+        classification: classifyOnBasis(resident.dateOfBirth, basis),
       }),
     );
   },

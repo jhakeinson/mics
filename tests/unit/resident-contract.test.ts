@@ -196,13 +196,34 @@ const RECORD: ResidentRecord = {
   updatedAt: new Date("2026-01-02T03:04:05.000Z"),
 };
 
+/**
+ * §40's reading as the route derives it, so the payload cases below are about
+ * the payload (#75). What the numbers should be is
+ * `tests/unit/resident-classification.test.ts`'s subject; that this file has
+ * to supply one at all is the point — `residentPayload` cannot invent a
+ * classification, because the thresholds it would need are the
+ * municipality's.
+ */
+const CLASSIFICATION = {
+  age: 36,
+  ageGroup: "ADULT",
+  isMinor: false,
+  isSenior: false,
+  asOf: "2026-09-11",
+} as const;
+
+const visibility = (mobileNumberVisible: boolean) => ({
+  mobileNumberVisible,
+  classification: CLASSIFICATION,
+});
+
 afterEach(() => {
   vi.useRealTimers();
 });
 
 describe("the resident payload (§51, §73)", () => {
   it("omits the mobile number entirely for a caller not permitted it", () => {
-    const payload = residentPayload(RECORD, { mobileNumberVisible: false });
+    const payload = residentPayload(RECORD, visibility(false));
 
     // Absent, not blanked. `null` would be the system asserting that this
     // resident has no number, which is a different and false statement.
@@ -211,7 +232,7 @@ describe("the resident payload (§51, §73)", () => {
   });
 
   it("carries it for a caller who is", () => {
-    expect(residentPayload(RECORD, { mobileNumberVisible: true })).toMatchObject({
+    expect(residentPayload(RECORD, visibility(true))).toMatchObject({
       mobileNumber: "09171234567",
     });
   });
@@ -219,7 +240,7 @@ describe("the resident payload (§51, §73)", () => {
   it("keeps 'this resident gave no number' distinguishable from 'you may not know'", () => {
     const payload = residentPayload(
       { ...RECORD, mobileNumber: null },
-      { mobileNumberVisible: true },
+      visibility(true),
     );
 
     expect("mobileNumber" in payload).toBe(true);
@@ -227,7 +248,7 @@ describe("the resident payload (§51, §73)", () => {
   });
 
   it("never puts the tenant, or ADR-0007's machinery, on the wire", () => {
-    const payload = residentPayload(RECORD, { mobileNumberVisible: true });
+    const payload = residentPayload(RECORD, visibility(true));
 
     // No `municipalityId`: every record in a response belongs to the
     // hostname's tenant and echoing an id back would suggest a parameter had
@@ -240,7 +261,7 @@ describe("the resident payload (§51, §73)", () => {
   });
 
   it("serializes the timestamps, and leaves the birthday a calendar date", () => {
-    const payload = residentPayload(RECORD, { mobileNumberVisible: true });
+    const payload = residentPayload(RECORD, visibility(true));
 
     expect(payload.createdAt).toBe("2026-01-02T03:04:05.000Z");
     expect(payload.updatedAt).toBe("2026-01-02T03:04:05.000Z");

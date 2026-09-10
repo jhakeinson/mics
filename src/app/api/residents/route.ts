@@ -1,9 +1,10 @@
-import { transactionalDb } from "@/db/client";
+import { db, transactionalDb } from "@/db/client";
 import { readJsonBody } from "@/lib/api/body";
 import { apiSuccess } from "@/lib/api/response";
 import { apiRoute } from "@/lib/api/route";
 import { revalidateTenantCache } from "@/lib/api/tenant-cache";
-import { registerResident } from "@/modules/residents";
+import { registerResident, resolveClassificationBasis } from "@/modules/residents";
+import { classifyOnBasis } from "@/modules/residents/classification";
 import { registerResidentInput } from "@/modules/residents/contract";
 
 import { maySeeMobileNumber, requireResidentRegistrar } from "./authorize";
@@ -43,6 +44,17 @@ export const POST = apiRoute(async (context, request) => {
   // Phase 7 lands — its duplicate candidates.
   revalidateTenantCache(barangay, ["residents"]);
 
+  // §40's reading of the resident just filed, from this municipality's own
+  // thresholds (#75). Outside the transaction and after it: the thresholds are
+  // configuration the registration neither reads nor changes, and deriving the
+  // classification inside the write would hold the code counter's lock over a
+  // query that has nothing to do with allocating a code.
+  //
+  // The pooled `db` rather than the transactional client the write needed: a
+  // single read opens no transaction, so it belongs on the pooler
+  // (CODING_STANDARDS 4.3, 4.4).
+  const basis = await resolveClassificationBasis(barangay, db);
+
   return apiSuccess<ResidentPayload>(
     // The registrar holds `org:resident:create`, and the roles that hold it
     // also hold `org:resident:update` — but the payload asks the question
@@ -51,6 +63,7 @@ export const POST = apiRoute(async (context, request) => {
     // (§21.3, ADR-0014).
     residentPayload(resident, {
       mobileNumberVisible: maySeeMobileNumber(barangay),
+      classification: classifyOnBasis(resident.dateOfBirth, basis),
     }),
     { status: 201 },
   );

@@ -24,10 +24,16 @@ import {
  * thresholds live here so far; each later phase appends its own rows, and the
  * command stays the single entry point for bootstrapping a database.
  *
+ * Every row here has a null `municipality_id`, which is what makes it a
+ * platform *default* rather than anybody's configuration (#75): a
+ * municipality with no row of its own inherits it, and #76's administrator
+ * writes a row beside it rather than editing this one.
+ *
  * These duplicate `RESIDENT_MINOR_MAX_AGE` / `RESIDENT_SENIOR_MIN_AGE` in
- * `serverEnv()` on purpose, and the row wins: the env vars configure the app
- * before a database exists, while Phase 6 reads the row and layers
- * per-municipality overrides on it. The env vars retire when it does.
+ * `serverEnv()` on purpose, and the row wins — `thresholds.ts` reads the
+ * municipality's row, then this one, then the environment. The env vars stay
+ * as the answer for a deployment whose database has not been seeded, which is
+ * a real state: the application boots before `pnpm db:seed` has ever run.
  */
 export const PLATFORM_SETTINGS: readonly NewSystemSetting[] = [
   {
@@ -321,7 +327,13 @@ async function seedSystemSettings(db: SchemaDatabase): Promise<SeedCounts> {
   const inserted = await db
     .insert(systemSettings)
     .values([...PLATFORM_SETTINGS])
-    .onConflictDoNothing({ target: systemSettings.key })
+    // The conflict target is #75's constraint, which is `NULLS NOT DISTINCT`
+    // — without that, the null `municipality_id` on every row above would not
+    // conflict with itself and each re-run would insert a second platform
+    // default for every key.
+    .onConflictDoNothing({
+      target: [systemSettings.municipalityId, systemSettings.key],
+    })
     .returning({ key: systemSettings.key });
 
   return {

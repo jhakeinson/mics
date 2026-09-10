@@ -111,6 +111,18 @@ const RESIDENT: ResidentPayload = {
   status: "ACTIVE",
   createdAt: "2026-01-01T00:00:00.000Z",
   updatedAt: "2026-01-01T00:00:00.000Z",
+  /**
+   * §40's reading, as the route derived it for the day of the request (#75).
+   * A fixture and not a computation: the page renders what it was served, and
+   * the arithmetic is `tests/unit/resident-classification.test.ts`'s.
+   */
+  classification: {
+    age: 36,
+    ageGroup: "ADULT",
+    isMinor: false,
+    isSenior: false,
+    asOf: "2026-01-01",
+  },
 };
 
 /**
@@ -277,6 +289,51 @@ describe("the resident's own page (§39, §43)", () => {
     // The column's vocabulary is not what a person reads.
     expect(rendered).toContain("Single");
     expect(rendered).not.toContain("MALE");
+  });
+
+  it("shows §40's age, age group and minor/senior reading (#75)", async () => {
+    const rendered = await residentMarkup();
+
+    expect(rendered).toContain("Age");
+    expect(rendered).toContain("36 years");
+    expect(rendered).toContain("Age group");
+    expect(rendered).toContain("Adult");
+    // The two statuses are stated either way. A badge shown only when true
+    // would leave "not a senior citizen" indistinguishable from "the page did
+    // not answer", and it is the negative a clerk refusing a discount needs.
+    expect(rendered).toContain("Minor");
+    expect(rendered).toContain("Senior citizen");
+    // And the day it was derived on: §40's claim is "correct on the day it is
+    // read", and an age without that day asks to be believed rather than
+    // checked — by a person holding a week-old printout, among others.
+    expect(rendered).toContain("derived on 2026-01-01");
+  });
+
+  it("renders the reading it was served rather than deriving one (#75)", async () => {
+    // The thresholds are the municipality's and live in the database, so a
+    // page that worked out an age from the date of birth would be §40
+    // implemented a second time in the one place that cannot see them. Served
+    // a classification that disagrees with the date of birth, the page shows
+    // the classification — which is what proves it is not computing.
+    api.read.mockResolvedValue({
+      ok: true,
+      data: {
+        ...RESIDENT,
+        classification: {
+          age: 12,
+          ageGroup: "MINOR",
+          isMinor: true,
+          isSenior: false,
+          asOf: "2026-01-01",
+        },
+      },
+    });
+
+    const rendered = await residentMarkup();
+
+    expect(rendered).toContain("12 years");
+    expect(rendered).toContain("1990-01-15");
+    expect(rendered).not.toContain("36 years");
   });
 
   it("never renders ADR-0007's normalized form of the name", async () => {

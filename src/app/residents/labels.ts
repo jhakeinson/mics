@@ -1,3 +1,4 @@
+import type { AgeGroup } from "@/modules/residents/classification";
 import type {
   CIVIL_STATUSES,
   RESIDENT_SEXES,
@@ -37,6 +38,23 @@ export const CIVIL_STATUS_LABELS: Readonly<Record<CivilStatusValue, string>> = {
   SEPARATED: "Separated",
   ANNULLED: "Annulled",
   DIVORCED: "Divorced",
+};
+
+/**
+ * §40's derived age groups, likewise (#75).
+ *
+ * "Senior citizen" and not "Senior": it is the term Philippine law and every
+ * counter that offers the discount uses (RA 9994), and CODING_STANDARDS 9.3
+ * asks for the domain's vocabulary rather than the column's — which here is
+ * not even a column, because nothing about §40 is stored.
+ *
+ * A total record over the pure module's own tuple, so a group added to §40 is
+ * a compile error here rather than a blank cell.
+ */
+export const AGE_GROUP_LABELS: Readonly<Record<AgeGroup, string>> = {
+  MINOR: "Minor",
+  ADULT: "Adult",
+  SENIOR: "Senior citizen",
 };
 
 /** §47's lifecycle, likewise — what a badge on the resident's page says. */
