@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  EMPTY_INVITE_VALUES,
-  INVITE_ROLE_OPTIONS,
   PLATFORM_INVITE_FIELDS,
-  inviteSubmission,
   platformInviteFieldErrors,
 } from "@/app/platform/municipalities/invite-form";
+import {
+  EMPTY_INVITE_VALUES,
+  INVITE_ROLE_OPTIONS,
+  inviteSubmission,
+} from "@/app/settings/users/invite-form";
 import { INVITE_USER_FIELDS } from "@/modules/users/contract";
 import type { ApiErrorPayload } from "@/lib/errors/contract";
 

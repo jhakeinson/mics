@@ -1,21 +1,15 @@
 import { serverFieldMessages } from "@/components/failure/field-errors";
-// §56's own invitation form, reused rather than restated (#68). The two
-// surfaces send the same three things — `inviteUserInput` is one contract —
-// and a second `inviteSubmission` would be the copy that stopped clearing a
-// barangay when the role changed. This file is pure and imports only the pure
-// half of that one, so nothing of §56's screen follows it here.
-import {
-  EMPTY_INVITE_VALUES,
-  INVITE_ROLE_OPTIONS,
-  inviteSubmission,
-  type InviteFormValues,
-} from "@/app/settings/users/invite-form";
 import type { ApiErrorPayload } from "@/lib/errors/contract";
 
 /**
- * §21.4's invitation form without the form (PRD §56.1, §85; #68).
+ * Where §21.4's invitation shows a refusal (PRD §56.1, §85; #68).
  *
- * Everything the municipal one decides, plus one input it does not have: the
+ * What the form *sends* is `@/app/settings/users/invite-form`'s and is imported
+ * from there rather than restated: the two surfaces submit the same three
+ * things — `inviteUserInput` is one contract — and a second `inviteSubmission`
+ * would be the copy that stopped clearing a barangay when the role changed.
+ *
+ * What is here is the one input the municipal form does not have: the
  * municipality. It is not a control here either — the platform administrator
  * picks it by choosing a row in the register, so it arrives from the row rather
  * than from a select — but it *is* a thing the server refuses on, and those
@@ -28,9 +22,6 @@ import type { ApiErrorPayload } from "@/lib/errors/contract";
  * could not be accepted", losing the one thing the refusal was for: which
  * operator action fixes it.
  */
-
-export { EMPTY_INVITE_VALUES, INVITE_ROLE_OPTIONS, inviteSubmission };
-export type { InviteFormValues };
 
 /**
  * The inputs a platform invitation's refusal can be about (§85, ADR-0015).

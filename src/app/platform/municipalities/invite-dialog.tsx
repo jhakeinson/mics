@@ -30,12 +30,20 @@ import { apiFetch } from "@/lib/api/fetch";
 import { SCOPE_KEY_PARAM } from "@/lib/api/scope-key";
 import { barangayApplies, UNASSIGNED_BARANGAY } from "@/modules/users/contract";
 
+// §56's own invitation form, reused rather than restated: the two surfaces
+// submit the same three things, and a second `inviteSubmission` would be the
+// copy that stopped clearing a barangay when the role changed. It is pure and
+// imports only the shared contract, so none of §56's screen follows it here
+// (CODING_STANDARDS 6.6).
 import {
   EMPTY_INVITE_VALUES,
   INVITE_ROLE_OPTIONS,
   inviteSubmission,
-  platformInviteFieldErrors,
   type InviteFormValues,
+} from "@/app/settings/users/invite-form";
+
+import {
+  platformInviteFieldErrors,
   type PlatformInviteFieldErrors,
 } from "./invite-form";
 
@@ -66,6 +74,29 @@ import {
  * the same actor independently (§63, CODING_STANDARDS 1.6) — hiding a button is
  * not what stops anybody.
  */
+/**
+ * The roster read, as its three answers rather than as a nullable list: "not
+ * read yet", "read, and here it is" — which may legitimately be empty — and
+ * "the read failed". The last two are the pair a single `[]` would collapse.
+ */
+type Roster =
+  | { readonly kind: "LOADING" }
+  | { readonly kind: "READ"; readonly barangays: readonly BarangayPayload[] }
+  | { readonly kind: "UNAVAILABLE" };
+
+/** What the picker says about itself, which depends on why it is empty. */
+function barangayHint(scoped: boolean, roster: Roster): string {
+  if (!scoped) {
+    return "A municipality-wide role already covers every barangay.";
+  }
+
+  if (roster.kind === "UNAVAILABLE") {
+    return "This municipality's barangays could not be read, so there is none to choose. You can still invite them and assign one later.";
+  }
+
+  return "Choose one now, or leave it for later — a barangay role has no access at all until it has a barangay.";
+}
+
 export function InviteIntoMunicipalityDialog({
   municipality,
   scopeKey,
@@ -84,32 +115,36 @@ export function InviteIntoMunicipalityDialog({
   const [open, setOpen] = useState(false);
   const [values, setValues] = useState<InviteFormValues>(EMPTY_INVITE_VALUES);
   const [errors, setErrors] = useState<PlatformInviteFieldErrors>({});
-  const [barangays, setBarangays] = useState<readonly BarangayPayload[] | null>(null);
+  const [roster, setRoster] = useState<Roster>({ kind: "LOADING" });
   const [pending, startTransition] = useTransition();
 
-  const reset = (next: boolean) => {
+  /** Opening reads the roster; closing forgets what was typed. */
+  const onOpenChange = (next: boolean) => {
     setOpen(next);
 
     if (next) {
-      void loadBarangays();
+      void loadRoster();
 
       return;
     }
 
     setValues(EMPTY_INVITE_VALUES);
     setErrors({});
+    setRoster({ kind: "LOADING" });
   };
 
   /**
    * The municipality's roster, read once per opening.
    *
-   * A refusal is not reported: the picker then offers only "no barangay",
-   * which is the honest thing to offer when there is nothing to choose from,
-   * and the invitation is still legal without one. Making the whole dialog fail
-   * on a read that only fills a convenience would be worse than the empty
-   * picker (CODING_STANDARDS 2.1).
+   * A refusal does not fail the dialog: choosing a barangay is a convenience
+   * and the invitation is legal without one, so the picker falls back to "no
+   * barangay" rather than the whole surface refusing
+   * (CODING_STANDARDS 2.1). It does say so, though — a read that failed and a
+   * municipality with no barangays would otherwise render identically, and an
+   * operator who could not see the difference might read "there are none" into
+   * a request that never landed.
    */
-  const loadBarangays = async () => {
+  const loadRoster = async () => {
     const query =
       scopeKey === null
         ? ""
@@ -118,7 +153,9 @@ export function InviteIntoMunicipalityDialog({
       `/api/municipalities/${municipality.id}/barangays${query}`,
     );
 
-    setBarangays(result.ok ? result.data.barangays : []);
+    setRoster(
+      result.ok ? { kind: "READ", barangays: result.data.barangays } : { kind: "UNAVAILABLE" },
+    );
   };
 
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
@@ -170,7 +207,7 @@ export function InviteIntoMunicipalityDialog({
               : `They join ${municipality.name} once they accept and set their own password, and they arrive in the barangay you chose.`,
         },
       );
-      reset(false);
+      onOpenChange(false);
     });
   };
 
@@ -183,10 +220,13 @@ export function InviteIntoMunicipalityDialog({
    * picker starts disabled and the administrator picks a role first.
    */
   const scoped = barangayApplies(values.role);
-  const assignable = (barangays ?? []).filter((barangay) => barangay.status === "ACTIVE");
+  const assignable =
+    roster.kind === "READ"
+      ? roster.barangays.filter((barangay) => barangay.status === "ACTIVE")
+      : [];
 
   return (
-    <Dialog open={open} onOpenChange={reset}>
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogTrigger asChild>
         <Button type="button" size="sm" variant="outline">
           Invite
@@ -290,11 +330,7 @@ export function InviteIntoMunicipalityDialog({
                 ))}
               </SelectContent>
             </Select>
-            <FieldDescription>
-              {scoped
-                ? "Choose one now, or leave it for later — a barangay role has no access at all until it has a barangay."
-                : "A municipality-wide role already covers every barangay."}
-            </FieldDescription>
+            <FieldDescription>{barangayHint(scoped, roster)}</FieldDescription>
             <FieldError>{errors.barangayId}</FieldError>
           </Field>
 
@@ -303,7 +339,7 @@ export function InviteIntoMunicipalityDialog({
               type="button"
               variant="outline"
               disabled={pending}
-              onClick={() => reset(false)}
+              onClick={() => onOpenChange(false)}
             >
               Cancel
             </Button>

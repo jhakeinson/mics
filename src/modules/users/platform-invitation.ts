@@ -252,6 +252,28 @@ export async function invitePlatformUser(
 
   try {
     await db.transaction(async (tx) => {
+      /*
+       * The named municipality's housekeeping, and it runs *first* here where
+       * the municipal path runs it last (ADR-0017).
+       *
+       * The order is load-bearing rather than tidy, because the refusal below
+       * depends on it. `pending_invitations_live_address_key` is partial on
+       * `resolved_at is null` and is *not* bounded by the expiry, while
+       * `findLivePendingInvitation` is — so an expired, unresolved row would
+       * pass the read, let the invitation be issued, and then collide with the
+       * index, reporting an outstanding invitation that in fact lapsed. The
+       * municipal path never meets that, because its delete-a-superseded-row
+       * step absorbs it; this path deliberately has no such step, so the stale
+       * row has to go some other way.
+       *
+       * Pruning it here is that way, and it says nothing new: an expired row
+       * already scopes nobody, because every read of the table is bounded by
+       * `expires_at`. What is left with `resolved_at is null` afterwards is
+       * exactly the live invitations — so the constraint firing means a
+       * genuinely live one, and the message it is reported with is true.
+       */
+      await prunePendingInvitationsIn(tx, target.id, now);
+
       await insertPlatformPendingInvitation(tx, {
         municipalityId: target.id,
         clerkInvitationId: invitation.id,
@@ -285,20 +307,15 @@ export async function invitePlatformUser(
           ),
         },
       );
-
-      // The named municipality's housekeeping, not the platform's: an
-      // invitation is the moment that municipality's outstanding ones are being
-      // thought about, whoever is sending it (ADR-0017).
-      await prunePendingInvitationsIn(tx, target.id, now);
     });
   } catch (cause) {
     if (isUniqueViolation(cause)) {
       /*
-       * The live-address index. Reaching it means a municipal administrator's
-       * invitation landed between the read above and this write — the window a
-       * read-then-write always has, closed here by the constraint rather than
-       * left open (ADR-0015). Reported as the same field answer the read
-       * produces, because it is the same refusal.
+       * The live-address index, on a row the prune above did not clear — so a
+       * genuinely live invitation, landed between the read above and this
+       * write. That is the window a read-then-write always has, closed here by
+       * the constraint rather than left open (ADR-0015), and reported as the
+       * same field answer the read produces because it is the same refusal.
        *
        * Clerk has issued an invitation by now and cannot un-issue it, so the
        * log names the outstanding one for an operator to revoke, exactly as the

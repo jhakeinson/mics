@@ -814,17 +814,18 @@ describe("an address the municipality has already invited", () => {
   );
 
   /**
-   * The refusal has to be a guarantee against the partial unique index rather
-   * than the outcome of a prior read: a municipal invitation landing between the
-   * read and the write must not retire the row either.
+   * An expired row is not an outstanding invitation, and must not be reported
+   * as one.
    *
-   * Driven by removing the read's own reason to refuse — the row's expiry is in
-   * the past, so `findLivePendingInvitation` matches nothing — while
-   * `pending_invitations_live_address_key`, which is not bounded by the expiry,
-   * still does. That is exactly the shape of the race, without a second
-   * connection to arrange it.
+   * This is the corner the platform path has and the municipal one does not.
+   * `pending_invitations_live_address_key` is partial on `resolved_at is null`
+   * and is *not* bounded by the expiry, while the read is — so without the
+   * prune that now runs before the insert, an expired row would pass the read,
+   * let Clerk issue the invitation, and then collide with the index: a refusal
+   * saying an invitation is waiting when it lapsed, on an invitation that was
+   * actually sent, repeating on every retry.
    */
-  it("is refused by the constraint and not only by the read (ADR-0015)", async () => {
+  it("invites over a municipal invitation that has expired, and clears it", async () => {
     await asMunicipalAdmin();
     await recordMunicipalInvitation({
       expiresAt: new Date("2020-01-01T00:00:00.000Z"),
@@ -832,16 +833,40 @@ describe("an address the municipality has already invited", () => {
     asPlatformAdmin();
 
     const response = await invite(sanRoqueId, inviteInput());
-    const body = (await response.json()) as ErrorBody;
+    const { data } = (await response.json()) as InvitationBody;
 
-    expect(response.status).toBe(422);
-    expect(body.error.code).toBe("VALIDATION_FAILED");
-    expect(body.error.fieldErrors?.emailAddress).toMatch(/already has an invitation/i);
-    // The municipality's row survives, and no platform row was written beside it.
+    expect(response.status).toBe(201);
+    // The lapsed row is gone and the platform's is the only one left; it scoped
+    // nobody anyway, because every read of the table is bounded by its expiry.
     expect(await pendingRows()).toMatchObject([
-      { clerkInvitationId: "orginv_municipal", invitedByPlatformActor: null },
+      { clerkInvitationId: data!.id, invitedByPlatformActor: PLATFORM_ACTOR },
     ]);
-    expect(await invitationAudit()).toEqual([]);
+  });
+
+  /**
+   * And the refusal is a guarantee against the partial unique index rather than
+   * only the outcome of the read — which is what makes it safe against a
+   * municipal invitation landing between the two (ADR-0015).
+   *
+   * Asserted against the constraint directly, because the race itself needs two
+   * connections to arrange: a second live row for one address in one
+   * municipality is refused by the database, whoever writes it.
+   */
+  it("cannot be written beside a live row at all (ADR-0015)", async () => {
+    await asMunicipalAdmin();
+    await recordMunicipalInvitation();
+
+    await expect(
+      db.insert(pendingInvitations).values({
+        clerkInvitationId: "orginv_platform",
+        municipalityId: sanRoqueId,
+        emailAddress: INVITEE,
+        role: BARANGAY_ADMIN,
+        invitedByRole: SUPER_ADMIN_ROLE,
+        invitedByPlatformActor: PLATFORM_ACTOR,
+        expiresAt: new Date("2026-12-01T00:00:00.000Z"),
+      }),
+    ).rejects.toThrow();
   });
 
   /**
