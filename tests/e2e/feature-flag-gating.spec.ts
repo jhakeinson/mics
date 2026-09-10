@@ -48,6 +48,11 @@ import {
  *
  * Everything but the ticket is configuration; the ticket is minted per sign-in
  * by the CLI (see `./fixtures/clerk-session.ts`).
+ *
+ * `docs/runbooks/e2e.md` is how to satisfy that list against the instance in
+ * front of you — finding or creating the user with the `clerk` CLI rather than
+ * reusing an id that may have gone stale, and why the webhook relay runs beside
+ * every run.
  */
 
 /**

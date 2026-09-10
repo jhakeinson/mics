@@ -91,6 +91,11 @@ import {
  *    file cannot be run on demand against a stock one. Turn it back on
  *    afterwards; the production instance is §Phase 12's and is never touched.
  *
+ * `docs/runbooks/e2e.md` is how to satisfy that list against the instance in
+ * front of you — finding or creating the user with the `clerk` CLI rather than
+ * reusing an id that may have gone stale, and why the webhook relay runs beside
+ * every run.
+ *
  * The invitee is created and deleted by the run. Their address ends in
  * `+clerk_test@example.com`, which a development instance accepts without a
  * mailbox and without sending mail, so no real inbox is involved.
