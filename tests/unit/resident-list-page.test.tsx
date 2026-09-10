@@ -377,7 +377,7 @@ describe("moving the window (§82)", () => {
     expect(rendered).toContain("No residents");
   });
 
-  it("offers the way back when the window is past the end", async () => {
+  it("offers the way back when the window is past the end, and states no range", async () => {
     // An old link or a hand-edited offset. The way out is an address, like
     // everything else on this page.
     answeredWith([], { total: 137, offset: 5000 });
@@ -386,6 +386,24 @@ describe("moving the window (§82)", () => {
 
     expect(rendered).toContain("There are no residents on this page");
     expect(rendered).toContain("Go to the first page");
+    // And no range at all: a range computed from an empty page reads backwards
+    // ("5001–5000 of 137"), which is the screen asserting something untrue
+    // about a page nobody was served.
+    expect(rendered).not.toContain("5001");
+    expect(rendered).toContain("No residents on this page, of 137");
+  });
+
+  it("counts against the window the answer used, not the one the address asked for", async () => {
+    // §82's ceiling is refused by the contract, so a caller asking for a
+    // thousand rows is served the ordinary page — and the screen has to
+    // describe the page that was served.
+    answeredWith([row(), SENIOR], { total: 137, limit: 20, offset: 40 });
+
+    const rendered = await markup({ limit: "5000", offset: "40" });
+
+    expect(rendered).toContain("Showing 41–42 of 137 residents");
+    // The next page is the served window's next page.
+    expect(rendered).toContain("offset=42");
   });
 });
 

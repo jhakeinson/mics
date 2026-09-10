@@ -148,10 +148,11 @@ export type ResidentListItemPayload = ResidentListRow & {
  * matched, and the window it actually used (§50, §82).
  *
  * `limit` and `offset` are echoed back from the repository's answer rather
- * than from the request, because they can differ: §82's ceiling is re-applied
- * in the query, so a request for a thousand rows is served a page and told
- * how big it was. The pagination control renders "showing 21–40 of 137" from
- * these, so reading them off the request would eventually describe a page
+ * than from the request, because they can differ: a page size above §82's
+ * ceiling is refused by the contract and falls back to the ordinary page, so
+ * a caller that asked for a thousand rows is served twenty and these say so.
+ * The pagination control renders "showing 21–40 of 137" from them, and
+ * reading them off the request instead would eventually describe a page
  * nobody was served.
  */
 export type ResidentListPayload = {

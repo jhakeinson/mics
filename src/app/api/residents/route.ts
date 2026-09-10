@@ -46,12 +46,10 @@ import {
  * 422 — which is also what lets the page render sort links against the same
  * schema without an error boundary for the address.
  *
- * **One classification basis for the whole page** (ADR-0020, #75). §40's
- * thresholds are the municipality's and live in `system_settings`, so
- * resolving them per row would be a settings query per resident; resolved
- * once here and applied through the pure `classifyOnBasis`, the page costs one
- * extra read however many rows it holds — and every age on it is an age on
- * the same day, which a page rendered across midnight would otherwise not be.
+ * **One classification basis for the whole page**, resolved here and applied
+ * through the pure `classifyOnBasis` — so the page costs one settings read
+ * however many rows it holds, and every age on it is an age on the same day
+ * (ADR-0020, #75; `residentListItemPayload` is the shape that enforces it).
  *
  * The two reads run concurrently and are deliberately not folded into one
  * query: the thresholds are a bounded pair of settings rows and the residents
@@ -79,9 +77,7 @@ export const GET = apiRoute(async (context, request) => {
       }),
     ),
     total: page.total,
-    // The repository's window and not the request's: §82's ceiling is
-    // re-applied in the query, so these say what the caller was actually
-    // served rather than what it asked for.
+    // The repository's window and not the request's; see `ResidentListPayload`.
     limit: page.limit,
     offset: page.offset,
   });

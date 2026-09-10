@@ -71,16 +71,16 @@ export default async function ResidentsPage({
 
   const query = residentListQuery.parse(params);
 
-  // `no-store`, like the resident's own page: ADR-0004's key covers the
-  // tenant, the actor's role, their permissions and their scope — not the
-  // capability's state and not the day — so an entry written while
+  // `no-store`, like the resident's own page and `/settings/users`: ADR-0004's
+  // key covers the tenant, the actor's role, their permissions and their scope
+  // — not the capability's state and not the day — so an entry written while
   // `resident_registry` was on would outlive the write that turned it off, and
-  // one written yesterday would serve yesterday's derived ages (§40). The tag
-  // is still declared, so a later cached read of the same section is
-  // invalidated by the registration that changed it.
+  // one written yesterday would serve yesterday's derived ages (§40). No
+  // section tag either, because an uncached read is not something a later
+  // write has to invalidate.
   const list = await serverApiFetch<ResidentListPayload>(
     `/api/residents${residentListParams(query)}`,
-    { cache: "no-store", tags: ["residents"] },
+    { cache: "no-store" },
   );
 
   return (
@@ -120,6 +120,14 @@ export default async function ResidentsPage({
 
       {list.ok ? (
         <>
+          {/*
+            The window the *answer* used, which is not always the one the
+            address asked for: §82's ceiling is re-applied in the query, so a
+            request for a thousand rows is served an ordinary page. The links
+            below and the count beside them are built from this, so the screen
+            describes the page somebody was actually served rather than the one
+            they typed.
+          */}
           {list.data.residents.length === 0 ? (
             <p className="text-muted-foreground">
               {list.data.total === 0 ? (
@@ -144,7 +152,7 @@ export default async function ResidentsPage({
             <ResidentTable residents={list.data.residents} query={query} />
           )}
           <ResidentPagination
-            query={query}
+            query={{ ...query, limit: list.data.limit, offset: list.data.offset }}
             total={list.data.total}
             shown={list.data.residents.length}
           />

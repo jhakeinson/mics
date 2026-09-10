@@ -427,3 +427,12 @@ describe("the resident's own page (§39, §43)", () => {
     expect(reads).toEqual([]);
   });
 });
+
+describe("finding the way back (#77)", () => {
+  it("links the resident's page to the registry it was reached from", async () => {
+    const rendered = await residentMarkup();
+
+    expect(rendered).toContain('href="/residents"');
+    expect(rendered).toContain("All residents");
+  });
+});

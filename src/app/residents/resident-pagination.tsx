@@ -28,12 +28,17 @@ export function ResidentPagination({
   total,
   shown,
 }: {
+  /**
+   * The query, carrying **the window the answer used** rather than the one the
+   * address asked for — §82's ceiling is re-applied in the repository, so the
+   * two can differ and it is the served page that has to be described.
+   */
   query: ResidentListQuery;
   /** How many rows the query matched, not how many this page holds. */
   total: number;
   shown: number;
 }) {
-  const first = total === 0 ? 0 : query.offset + 1;
+  const first = query.offset + 1;
   const last = query.offset + shown;
   const hasPrevious = query.offset > 0;
   const hasNext = last < total;
@@ -44,9 +49,18 @@ export function ResidentPagination({
       className="flex flex-wrap items-center justify-between gap-4"
     >
       <p className="text-sm text-muted-foreground" role="status">
+        {/*
+          The range is only spoken when this page has rows in it. A window past
+          the end of the registry has none — an old link or a hand-edited
+          offset — and a range computed from an empty page reads backwards
+          ("21–20 of 137"), which is the screen telling a person something that
+          is not true about a page nobody was served.
+        */}
         {total === 0
           ? "No residents"
-          : `Showing ${first}–${last} of ${total} resident${total === 1 ? "" : "s"}`}
+          : shown === 0
+            ? `No residents on this page, of ${total}`
+            : `Showing ${first}–${last} of ${total} resident${total === 1 ? "" : "s"}`}
       </p>
 
       <div className="flex gap-2">

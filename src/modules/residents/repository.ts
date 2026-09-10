@@ -259,11 +259,14 @@ function residentOrder(query: ResidentListQuery): SQL[] {
  * One page of §50's table, and how many rows the query matched (§50, §82).
  *
  * The window is on the answer rather than left implicit, because it is the
- * window that was *used* and not necessarily the one that was asked for: the
- * page-size ceiling is re-applied below, so a request for a thousand rows is
- * answered with a page and a `limit` saying how big it actually was. A caller
- * rendering "showing 21–40 of 137" from the request rather than from the
- * answer would eventually be describing a page nobody was served.
+ * window that was *used* and not necessarily the one that was asked for. Two
+ * things can move it, and they are different: `residentListQuery` refuses a
+ * page size above §82's ceiling and falls back to the ordinary page, so a
+ * request through the route for a thousand rows is answered with twenty; and
+ * the `Math.min` below clamps whatever reaches this function directly, which
+ * is depth rather than the path the route takes. Either way the caller is told
+ * what it was served, so a screen rendering "showing 21–40 of 137" from the
+ * answer cannot end up describing a page nobody was given.
  */
 export type ResidentPage = {
   readonly residents: readonly ResidentListRow[];

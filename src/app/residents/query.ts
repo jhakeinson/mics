@@ -18,6 +18,16 @@ import {
  * Pure, and importing only the contract, so the server-rendered links here and
  * #79's `"use client"` filter controls will build the same address
  * (CODING_STANDARDS 6.6, 8.1).
+ *
+ * **A sibling of `src/app/settings/users/query.ts` rather than a generic
+ * shared with it**, and that is a decision rather than an oversight. The two
+ * are the same shape today because both screens are §50.1 tables, and they are
+ * about to stop being: #78 puts a search term in this address, which silences
+ * the sort, and #79 puts §52's filters in it — none of which §56's staff list
+ * has or wants. Unifying two things the next two tickets pull apart would buy
+ * one deduplication now and pay for it in a shared abstraction with a flag for
+ * each screen. It is worth revisiting if a third table appears and all three
+ * still agree.
  */
 
 /**
