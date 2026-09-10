@@ -22,6 +22,8 @@ const MIGRATED_TABLES = [
   "municipality_domains",
   "pending_invitations",
   "processed_webhook_events",
+  "resident_code_counters",
+  "residents",
   "system_settings",
   "users",
 ];
@@ -38,6 +40,26 @@ function publicTables(client: ReturnType<typeof testDb>) {
     sql`select table_name from information_schema.tables
         where table_schema = 'public' and table_type = 'BASE TABLE'
         order by table_name`,
+  );
+}
+
+/**
+ * The extensions the schema depends on (PRD §42, §59).
+ *
+ * `docker/postgres/init` installs them into the compose container's own
+ * database and `scripts/db-extensions.mjs` installs them into a fresh Neon
+ * branch — but neither reaches a database built from the committed migrations
+ * alone, which is what the scratch case below creates and what a new
+ * deployment starts from. `0007_residents.sql` therefore declares them, and
+ * this is the assertion that keeps it doing so (#73).
+ */
+const REQUIRED_EXTENSIONS = ["pg_trgm", "unaccent"];
+
+function installedExtensions(client: ReturnType<typeof testDb>) {
+  return client.execute<{ extname: string }>(
+    sql`select extname from pg_extension
+        where extname in ('pg_trgm', 'unaccent')
+        order by extname`,
   );
 }
 
@@ -103,6 +125,15 @@ it("builds the whole schema from an empty database", async () => {
     const result = await publicTables(scratch);
 
     expect(result.rows.map((row) => row.table_name)).toEqual(MIGRATED_TABLES);
+
+    // A scratch database is created from `template1`, which the compose
+    // container's init script never touched, so these are here only because a
+    // migration declared them. The `pg_trgm` GIN index on
+    // `residents.normalized_name` would not have been creatable otherwise, and
+    // ADR-0007's search would fall back to a sequential scan.
+    const extensions = await installedExtensions(scratch);
+
+    expect(extensions.rows.map((row) => row.extname)).toEqual(REQUIRED_EXTENSIONS);
   } finally {
     await closeClient(scratch);
   }

@@ -1,0 +1,281 @@
+import type { Browser, BrowserContext, Page } from "@playwright/test";
+
+import { RESIDENT_REGISTRY_FLAG } from "../../src/modules/residents/capability";
+
+import { expect, test } from "./fixtures/tenant";
+import { platformHostname, tenantBaseUrl, withPlatformPort } from "./fixtures/base-url";
+import {
+  clerkSessionConfig,
+  platformReadUrl,
+  signIn,
+  writeMunicipalityFlag,
+} from "./fixtures/clerk-session";
+
+/**
+ * Ticket #73 in a browser (PRD §38, §39, §45, §43): a barangay employee opens
+ * the registration form, saves, and lands on that resident's own page — with
+ * the code the system allocated on it.
+ *
+ * The claim this run makes that no other suite can. The integration suite
+ * proves the route writes the row, allocates the code and refuses everybody
+ * else; the unit suite proves each page renders what it is handed. What only a
+ * browser shows is the loop closing: a form posted over HTTP, a `201` carrying
+ * an id nobody typed, a client-side navigation to a page that did not exist a
+ * moment ago, and a server render of the record that was actually written.
+ *
+ * It leaves a resident behind in whatever database the run points at, which is
+ * the Neon **dev** branch (`playwright.config.ts` reads `.env`). That is
+ * accepted rather than cleaned up: §47 makes a resident soft-deleted and never
+ * removed, so a "tidy up" step would be the suite exercising an archive
+ * operation this phase does not have. Every record the run creates carries the
+ * surname `Playwright-<timestamp>`, so they are findable and distinguishable
+ * from a municipality's real data.
+ *
+ * ## What it needs, and why the nightly run does not have it
+ *
+ * `.github/workflows/e2e.yml` holds no credential on purpose, so this file
+ * skips there. To run it against the Clerk development instance:
+ *
+ * 1. The ordinary fixture user of `E2E_CLERK_USER_EMAIL`: a `super_admin`
+ *    (§21.1, Clerk public metadata `micsPlatformRole`), which is what switches
+ *    the capability on for the tenant through §36's administration API. The
+ *    flag defaults off for every municipality (CODING_STANDARDS 5.2), so
+ *    without this there is no page to reach.
+ * 2. **A second user**, named by `E2E_BARANGAY_CLERK_USER_EMAIL`: an
+ *    `org:barangay_employee` of `E2E_ENABLED_TENANT_HOSTNAME`'s municipality
+ *    (§21.2), whose mirror row carries a `barangay_id` (§22.1, §56.1). It has
+ *    to be a second account, and not the fixture administrator: registration
+ *    requires a scope naming one barangay, and a `municipal_admin`'s scope is
+ *    the whole municipality, so they are refused by design (§22.1).
+ * 3. That municipality seeded (`pnpm db:seed`), attached to its Clerk
+ *    organization — the seed leaves `clerk_org_id` null and §20 refuses a
+ *    tenant that has none — and holding at least one `ACTIVE` barangay for the
+ *    employee to be assigned to.
+ * 4. The employee's membership **mirrored, with the barangay set** (§16.2): a
+ *    tenant request whose actor has no `users` row is refused as
+ *    `NOT_MIRRORED`, and one whose row has no `barangay_id` resolves to no
+ *    scope at all, which denies rather than widens (CODING_STANDARDS 1.4). The
+ *    membership webhook writes the row; the barangay is assigned through §56.1's
+ *    screen or by setting `users.barangay_id` directly.
+ *
+ * `docs/runbooks/e2e.md` is how to satisfy that list against the instance in
+ * front of you — finding or creating each user with the `clerk` CLI rather
+ * than reusing an id that may have gone stale, and why the webhook relay runs
+ * beside every run.
+ */
+
+/**
+ * The capability, imported rather than spelled again: the constant exists so
+ * the key has one declaration, and a copy here would drift the day §88 renames
+ * it. Imported from `./capability` and not the module barrel, which would pull
+ * the database client into the harness.
+ */
+const CAPABILITY = RESIDENT_REGISTRY_FLAG;
+
+const FORM = "/residents/new";
+
+/**
+ * The employee the journey drives as.
+ *
+ * A variable of its own rather than a second role on the existing fixture
+ * account, because the two roles are mutually exclusive here in exactly the
+ * way §22.1 intends: a Clerk user holds one role per organization, and the
+ * administrator's is municipality-wide.
+ */
+function barangayEmployee(env: NodeJS.ProcessEnv): string | null {
+  return env.E2E_BARANGAY_CLERK_USER_EMAIL || null;
+}
+
+const config = clerkSessionConfig(process.env);
+const employee = barangayEmployee(process.env);
+
+/**
+ * A surname nobody in a municipality has, carrying the moment the run made it.
+ *
+ * Per run rather than per test, and unique rather than fixed: the dev branch
+ * accumulates these, and a fixed name would make "did this run write a row"
+ * unanswerable after the second run.
+ */
+const SURNAME = `Playwright-${Date.now()}`;
+
+test.describe("registering a resident", () => {
+  test.skip(
+    config === null || employee === null,
+    "needs a Clerk development instance: set E2E_CLERK_USER_EMAIL, " +
+      "E2E_ENABLED_TENANT_HOSTNAME, E2E_DISABLED_TENANT_HOSTNAME and " +
+      "E2E_BARANGAY_CLERK_USER_EMAIL (see the header of this file). The " +
+      "nightly workflow holds no credential.",
+  );
+
+  /**
+   * Two sign-ins, an administration write and a form submission is more than
+   * Playwright's default 30 seconds allows for — each impersonation ticket is
+   * a round trip to Clerk and back through ClerkJS.
+   */
+  test.describe.configure({ timeout: 180_000 });
+
+  /** Narrowed for the tests below; `test.skip` above is what makes them safe. */
+  const session = config!;
+  const employeeActor = employee!;
+
+  /** A signed-in browser on one tenant's origin. Closed by the caller. */
+  async function signedInAt(
+    browser: Browser,
+    hostname: string,
+    actor: string,
+  ): Promise<BrowserContext> {
+    const context = await browser.newContext({
+      baseURL: tenantBaseUrl(withPlatformPort(hostname, process.env)),
+    });
+    const page = await context.newPage();
+
+    await signIn(page, actor);
+    await page.close();
+
+    return context;
+  }
+
+  /** The platform's own hostname, which already carries the run's port (§8.1). */
+  async function signedInAtPlatform(browser: Browser): Promise<BrowserContext> {
+    const context = await browser.newContext({
+      baseURL: tenantBaseUrl(platformHostname(process.env)),
+    });
+    const page = await context.newPage();
+
+    await signIn(page, session.actor);
+    await page.close();
+
+    return context;
+  }
+
+  /**
+   * The tenant's id, read through the platform's own API rather than out of
+   * the database — the same reason `feature-flag-gating.spec.ts` gives: the
+   * administration surface is what governs the rollout, and reaching into a
+   * table for the id it governs would be a different test.
+   */
+  async function enabledMunicipalityId(platform: BrowserContext): Promise<string> {
+    const response = await platform.request.get(platformReadUrl("/api/municipalities"));
+
+    expect(
+      response.ok(),
+      `the platform register refused the super administrator: ${response.status()}`,
+    ).toBe(true);
+
+    const { data } = (await response.json()) as {
+      data: { domains: { municipalityId: string; hostname: string }[] };
+    };
+    const domain = data.domains.find(
+      (entry) => entry.hostname === session.enabledHostname,
+    );
+
+    expect(domain, `no municipality serves ${session.enabledHostname}`).toBeTruthy();
+
+    return domain!.municipalityId;
+  }
+
+  /**
+   * Picks a value out of one of the form's two selects.
+   *
+   * The controls are Radix's, so the options are not in the DOM until the
+   * trigger is opened — which is also what a clerk does, and why this is
+   * driven rather than set.
+   */
+  async function choose(page: Page, field: string, option: string): Promise<void> {
+    await page.locator(`#resident-${field}`).click();
+    await page.getByRole("option", { name: option, exact: true }).click();
+  }
+
+  test("fills the form, saves, and lands on the resident's own page", async ({
+    browser,
+  }) => {
+    const platform = await signedInAtPlatform(browser);
+
+    try {
+      // Switched on deliberately rather than assumed: the flag defaults off
+      // for every municipality, so "on" has to be a state this run
+      // established (CODING_STANDARDS 5.2, §36).
+      await writeMunicipalityFlag(platform, {
+        key: CAPABILITY,
+        municipalityId: await enabledMunicipalityId(platform),
+        environment: session.environment,
+        enabled: true,
+      });
+    } finally {
+      await platform.close();
+    }
+
+    const tenant = await signedInAt(browser, session.enabledHostname, employeeActor);
+
+    try {
+      const page = await tenant.newPage();
+      const response = await page.goto(FORM);
+
+      expect(response?.status()).toBe(200);
+      await expect(
+        page.getByRole("heading", { name: "Register a resident", level: 1 }),
+      ).toBeVisible();
+
+      // The form offers no barangay and no municipality, because the contract
+      // has no field for either (§14, §22.1). Not a disabled control — none
+      // at all.
+      await expect(page.locator("#resident-barangayId")).toHaveCount(0);
+      await expect(page.locator("#resident-municipalityId")).toHaveCount(0);
+
+      await page.locator("#resident-firstName").fill("Juana");
+      await page.locator("#resident-lastName").fill(SURNAME);
+      await page.locator("#resident-dateOfBirth").fill("1990-01-15");
+      await choose(page, "sex", "Female");
+      await choose(page, "civilStatus", "Single");
+
+      await page.getByRole("button", { name: "Register resident" }).click();
+
+      // The id is the system's: nothing the browser typed appears in it, and
+      // it is a UUID rather than anything enumerable (ADR-0003).
+      await page.waitForURL(
+        /\/residents\/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+        { timeout: 30_000 },
+      );
+
+      // The resident's own page, server-rendered from the record that was
+      // written: their name, the barangay the record was filed in without
+      // anyone choosing it, and §43's readable code.
+      await expect(
+        page.getByRole("heading", { name: `Juana ${SURNAME}`, level: 1 }),
+      ).toBeVisible();
+      await expect(page.getByText(/RES-\d{6}/)).toBeVisible();
+      // The `Barangay` term of the address list, exactly: the value beside it
+      // and the line in the header both contain the word, and the term is the
+      // one thing on the page that is the *label* rather than the instance's
+      // own data.
+      await expect(page.getByText("Barangay", { exact: true })).toBeVisible();
+
+      // And a reload of the same address is the same record: the page is the
+      // server's answer to the URL rather than state left over from the form.
+      const reloaded = await page.reload();
+
+      expect(reloaded?.status()).toBe(200);
+      await expect(page.getByText(/RES-\d{6}/)).toBeVisible();
+    } finally {
+      await tenant.close();
+    }
+  });
+});
+
+/**
+ * The half that needs no credential, so the nightly run keeps proving it: the
+ * registration form is behind a session like every other tenant surface.
+ *
+ * A weaker claim than the signed-in journey above — the proxy redirects before
+ * anything is resolved — but it is the one that would break silently if
+ * `/residents` were ever added to `PROXY_UNGATED_ROUTE_PATTERNS`, and this is
+ * the surface that writes resident data.
+ */
+test("a visitor with no session cannot reach the registration form", async ({ page }) => {
+  await page.goto(FORM);
+
+  await expect(page).toHaveURL(/\/sign-in/);
+  await expect(
+    page.getByRole("heading", { name: "Register a resident", level: 1 }),
+  ).toHaveCount(0);
+});
