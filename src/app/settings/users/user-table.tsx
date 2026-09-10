@@ -15,6 +15,7 @@ import { barangayApplies, USER_SORTS, type UserListQuery, type UserSort } from "
 
 import { AssignUserDialog } from "./assignment-dialog";
 import { UserActivationDialog } from "./activation-dialog";
+import { DroppedScopeWarning } from "./dropped-scope-warning";
 import {
   MUNICIPALITY_WIDE_BARANGAY_LABEL,
   roleLabel,
@@ -80,6 +81,13 @@ function SortIndicator({ query, column }: { query: UserListQuery; column: UserSo
  * §56.1's newly accepted member, who has no access until an administrator acts
  * (CODING_STANDARDS 1.4). The third is the one worth stating loudly — it is
  * what the screen exists to surface.
+ *
+ * The unassigned state has a fourth reading beside it rather than instead of
+ * it: a member whose invited barangay was deactivated before they accepted is
+ * unassigned for a reason the administrator did not choose, and the warning says
+ * which barangay it was (#66, `DroppedScopeWarning`). Beside, because the state
+ * is the same state and the fix is the same fix — the explanation is an
+ * addition, not a different cell.
  */
 function BarangayCell({ user }: { user: UserPayload }) {
   if (user.barangayName !== null) {
@@ -90,7 +98,14 @@ function BarangayCell({ user }: { user: UserPayload }) {
     return <span className="text-muted-foreground">{MUNICIPALITY_WIDE_BARANGAY_LABEL}</span>;
   }
 
-  return <span className="font-medium text-destructive">{UNASSIGNED_BARANGAY_LABEL}</span>;
+  return (
+    <span className="flex items-center gap-1.5">
+      <span className="font-medium text-destructive">{UNASSIGNED_BARANGAY_LABEL}</span>
+      {user.droppedBarangayName === null ? null : (
+        <DroppedScopeWarning barangayName={user.droppedBarangayName} />
+      )}
+    </span>
+  );
 }
 
 export function UserTable({

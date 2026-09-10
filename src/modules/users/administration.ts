@@ -4,11 +4,10 @@ import type { TenantRequestContext } from "@/lib/auth/tenant-request-context";
 import { AppError } from "@/lib/errors/app-error";
 import { requestLogger } from "@/lib/logging/server";
 import { buildAuditDiff, writeAuditLog, type AuditRecord } from "@/modules/audit";
-import { findBarangay } from "@/modules/barangays";
 
+import { requireScopableBarangay } from "./barangay-scope";
 import { revokeMembership, restoreMembership, setMembershipRole } from "./clerk-memberships-write";
 import type { UserAssignmentInput } from "./contract";
-import { barangayApplies } from "./contract";
 import {
   applyUserAssignment,
   findMunicipalityUser,
@@ -151,7 +150,11 @@ export async function assignUserScope(
       const seats = await lockActiveMunicipalAdmins(context, tx);
       const previous = await requireMirroredUser(context, tx, id);
 
-      await requireAssignableBarangay(context, tx, input);
+      // The same rules the invitation applies to a barangay chosen before the
+      // member exists (#66, ADR-0017): a barangay on a municipality-wide role
+      // means nothing, and the id must name one of this municipality's own
+      // active barangays.
+      await requireScopableBarangay(context, tx, input);
       requireRemainingSeat(context, seats, previous, {
         keepsSeat: input.role === MUNICIPAL_ADMIN_ROLE,
       });
@@ -385,69 +388,6 @@ async function setRoleInClerk(user: MirroredUser, role: string): Promise<void> {
         barangayId: "The barangay was rolled back with the role and is unchanged. Try again.",
       },
       cause,
-    });
-  }
-}
-
-/**
- * §56.1's two rules about a barangay assignment, checked against rows rather
- * than against the request.
- *
- * A barangay on a municipality-wide role is meaningless and is refused rather
- * than stored — the role already reaches every barangay's rows, so the column
- * would narrow nothing and a later reader would have to decide how to ignore
- * it.
- *
- * And the id must name one of *this* municipality's barangays, and an active
- * one. The lookup goes through the barangays repository, so the tenant
- * predicate is the same one that screen is built on: an id belonging to another
- * municipality simply matches no row (§14, CODING_STANDARDS 1.1, 1.2) and is
- * refused identically to an id naming nothing at all, which is what §15 and
- * CODING_STANDARDS 7.2 require — the refusal must not confirm that the barangay
- * exists somewhere else.
- *
- * Both refusals are field-level (§85, ADR-0015): the correction is to the
- * barangay the administrator picked, and a bare 409 would leave the form with a
- * message it cannot attach to anything.
- */
-async function requireAssignableBarangay(
-  context: TenantRequestContext,
-  tx: SchemaDatabase,
-  input: UserAssignmentInput,
-): Promise<void> {
-  if (input.barangayId === null) {
-    return;
-  }
-
-  if (!barangayApplies(input.role)) {
-    throw new AppError("VALIDATION_FAILED", {
-      detail: "A barangay was supplied for a municipality-wide role",
-      logFields: { role: input.role, barangayId: input.barangayId },
-      fieldErrors: {
-        barangayId:
-          "A municipality-wide role already covers every barangay, so it cannot be assigned one.",
-      },
-    });
-  }
-
-  const barangay = await findBarangay(context, tx, input.barangayId);
-
-  if (barangay === null) {
-    throw new AppError("VALIDATION_FAILED", {
-      detail: "The barangay named by an assignment is not this municipality's",
-      logFields: { barangayId: input.barangayId },
-      fieldErrors: { barangayId: "Choose one of this municipality's barangays." },
-    });
-  }
-
-  if (barangay.status !== "ACTIVE") {
-    throw new AppError("VALIDATION_FAILED", {
-      detail: "The barangay named by an assignment no longer accepts records",
-      logFields: { barangayId: input.barangayId, barangayStatus: barangay.status },
-      fieldErrors: {
-        barangayId:
-          "This barangay is deactivated and no longer accepts records, so nobody can be assigned to it.",
-      },
     });
   }
 }

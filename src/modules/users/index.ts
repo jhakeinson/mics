@@ -24,9 +24,18 @@
  *
  *
  * §56.1's invitation is exported beside them, and it writes no mirror row: it
- * asks Clerk to invite an address and records who did (§46). The row appears
- * when the invitee accepts and the webhook lands, which is why they arrive
- * scoped to nothing — see `./invitation`.
+ * asks Clerk to invite an address, records the barangay the administrator chose
+ * for them (#66, ADR-0017) and records who did (§46). The mirror row appears
+ * when the invitee accepts and the webhook lands, which is where the chosen
+ * barangay is applied and where an unchosen one stays unchosen — see
+ * `./invitation` and `./invited-scope`.
+ *
+ * `./pending-invitations` is not exported. It is the pending row's storage, and
+ * every one of its writes belongs to a transaction that commits something else
+ * beside it: the invitation's audit row (§84), or the mirror write the scope is
+ * part of. A caller able to reach it directly could record a scope with nothing
+ * in the trail saying who chose it, or apply one without the ordering guard the
+ * webhook's write carries (ADR-0005).
  *
  * `contract.ts` is deliberately not re-exported. It is the file the management
  * screen's `"use client"` code imports, and a barrel that also re-exports the
@@ -37,6 +46,7 @@
 export { verifyClerkWebhook, SVIX_MESSAGE_ID_HEADER } from "./clerk-signature";
 export {
   readWebhookEvent,
+  INVITATION_EVENT_TYPE,
   MEMBERSHIP_EVENT_TYPES,
   type MembershipEvent,
   type MembershipEventType,
@@ -45,6 +55,7 @@ export {
 export {
   applyMembershipEvent,
   recordUnmirroredEvent,
+  retirePendingInvitation,
   type MembershipDelivery,
   type MembershipMirrorOutcome,
   type WebhookDeliveryOutcome,
@@ -67,11 +78,11 @@ export {
   type MunicipalityUserPage,
   type UserStatus,
 } from "./repository";
+export { inviteUser, USER_INVITED, type InvitedScope } from "./invitation";
 export {
-  inviteUser,
   USER_INVITATION_ENTITY_TYPE,
-  USER_INVITED,
-} from "./invitation";
+  USER_INVITATION_SCOPE_DROPPED,
+} from "./invited-scope";
 export {
   issueOrganizationInvitation,
   type InvitationOutcome,

@@ -42,7 +42,7 @@ import {
  * 2. Both municipalities seeded (`pnpm db:seed`) and attached to those Clerk
  *    organizations — the seed leaves `clerk_org_id` null, and §20 refuses a
  *    tenant that has none.
- * 3. `E2E_CLERK_USER_ID`, `E2E_ENABLED_TENANT_HOSTNAME` and
+ * 3. `E2E_CLERK_USER_EMAIL`, `E2E_ENABLED_TENANT_HOSTNAME` and
  *    `E2E_DISABLED_TENANT_HOSTNAME` in `.env` or `.env.local`, and the Clerk
  *    CLI authenticated on the machine (`clerk whoami`).
  *
@@ -74,7 +74,7 @@ const config = clerkSessionConfig(process.env);
 test.describe("a capability behind a flag", () => {
   test.skip(
     config === null,
-    "needs a Clerk development instance: set E2E_CLERK_USER_ID, " +
+    "needs a Clerk development instance: set E2E_CLERK_USER_EMAIL, " +
       "E2E_ENABLED_TENANT_HOSTNAME and E2E_DISABLED_TENANT_HOSTNAME " +
       "(see the header of this file). The nightly workflow holds no credential.",
   );
@@ -127,7 +127,7 @@ test.describe("a capability behind a flag", () => {
     });
     const page = await context.newPage();
 
-    await signIn(page, session.userId);
+    await signIn(page, session.actor);
     await page.close();
 
     return context;
@@ -140,7 +140,7 @@ test.describe("a capability behind a flag", () => {
     });
     const page = await context.newPage();
 
-    await signIn(page, session.userId);
+    await signIn(page, session.actor);
     await page.close();
 
     return context;

@@ -4,8 +4,10 @@ import { and, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  auditLogs,
   barangays,
   municipalities,
+  pendingInvitations,
   processedWebhookEvents,
   systemSettings,
   users,
@@ -137,6 +139,7 @@ function membershipPayload(overrides: {
   clerkUserId: string;
   role: string;
   updatedAt: number;
+  identifier?: string;
 }) {
   return {
     object: "event",
@@ -145,7 +148,13 @@ function membershipPayload(overrides: {
       id: "orgmem_2xN9",
       object: "organization_membership",
       organization: { id: overrides.clerkOrgId },
-      public_user_data: { user_id: overrides.clerkUserId },
+      public_user_data: {
+        user_id: overrides.clerkUserId,
+        // The member's own address, which is the only thing a membership event
+        // and a pending invitation have in common (#66, ADR-0017). Omitted by
+        // the cases that are not about a scope.
+        ...(overrides.identifier === undefined ? {} : { identifier: overrides.identifier }),
+      },
       role: overrides.role,
       created_at: overrides.updatedAt,
       updated_at: overrides.updatedAt,
@@ -185,6 +194,7 @@ function deliverMembership(overrides: {
   clerkUserId?: string;
   role?: string;
   updatedAt?: number;
+  identifier?: string;
 }): Promise<Response> {
   return deliver({
     messageId: overrides.messageId,
@@ -194,6 +204,7 @@ function deliverMembership(overrides: {
       clerkUserId: overrides.clerkUserId ?? "user_2ana",
       role: overrides.role ?? "org:barangay_employee",
       updatedAt: overrides.updatedAt ?? 1_780_000_000_000,
+      identifier: overrides.identifier,
     }),
   });
 }
@@ -667,6 +678,435 @@ describe("an event this phase does not mirror", () => {
     expect(await ledgerRows()).toMatchObject([
       { id: "msg_user_created", eventType: "user.created" },
     ]);
+  });
+});
+
+
+/**
+ * #66 (ADR-0017): the barangay a municipal administrator chose before the
+ * invitee existed, applied by the writer that was already here.
+ *
+ * The invitation half is `tests/integration/user-invitation.test.ts`; what is
+ * driven here is the arrival — the same route, the same transaction, the same
+ * ordering guard, and a scope that is either applied or dropped with its reason
+ * recorded.
+ */
+describe("a barangay chosen at invite time", () => {
+  const INVITEE = "ana.reyes@sanroque.gov.ph";
+  const ONE_HOUR = 60 * 60 * 1000;
+
+  let poblacionId = "";
+  let inactiveId = "";
+  let inviterId = "";
+
+  /** The pending row an invitation would have written (#66). */
+  async function pendingInvitation(overrides: {
+    barangayId?: string | null;
+    municipalityId?: string;
+    emailAddress?: string;
+    expiresAt?: Date;
+  } = {}) {
+    await db.insert(pendingInvitations).values({
+      clerkInvitationId: "orginv_2ana",
+      municipalityId: overrides.municipalityId ?? sanRoqueId,
+      emailAddress: overrides.emailAddress ?? INVITEE,
+      role: "org:barangay_employee",
+      barangayId: overrides.barangayId ?? null,
+      invitedBy: inviterId,
+      invitedByRole: "org:municipal_admin",
+      expiresAt: overrides.expiresAt ?? new Date(Date.now() + ONE_HOUR),
+    });
+  }
+
+  const pendingRows = () => db.select().from(pendingInvitations);
+
+  const scopeAudit = () =>
+    db
+      .select()
+      .from(auditLogs)
+      .where(eq(auditLogs.action, "user_invitation.scope_dropped"));
+
+  beforeEach(async () => {
+    // By status rather than by position: the seed ships San Roque with an
+    // inactive barangay of its own (§55), so a fixture that deactivated
+    // "whichever came first" would sometimes hand the active case an inactive
+    // barangay and pass for the wrong reason.
+    const roster = await db
+      .select({ id: barangays.id, status: barangays.status })
+      .from(barangays)
+      .where(eq(barangays.municipalityId, sanRoqueId))
+      .orderBy(barangays.name);
+
+    poblacionId = roster.find((barangay) => barangay.status === "ACTIVE")!.id;
+    inactiveId = roster.find((barangay) => barangay.status === "INACTIVE")!.id;
+
+    // The administrator who sent the invitation, mirrored: the audit row for a
+    // dropped scope names them rather than the webhook (§46).
+    const [inviter] = await db
+      .insert(users)
+      .values({
+        municipalityId: sanRoqueId,
+        clerkOrgId: SAN_ROQUE_ORG,
+        clerkUserId: "user_2admin",
+        role: "org:municipal_admin",
+        lastEventAt: new Date("2026-01-01T00:00:00.000Z"),
+      })
+      .returning();
+
+    inviterId = inviter!.id;
+  });
+
+  it("applies it in the same write that mirrors the membership", async () => {
+    await pendingInvitation({ barangayId: poblacionId });
+
+    const response = await deliverMembership({
+      messageId: "msg_invited",
+      identifier: INVITEE,
+    });
+
+    expect((await bodyOf(response)).data).toEqual({ outcome: "APPLIED" });
+    // One statement, not a follow-up: the row exists and already carries the
+    // barangay (ADR-0005's one writer).
+    expect(await mirroredMembership(SAN_ROQUE_ORG, "user_2ana")).toMatchObject({
+      barangayId: poblacionId,
+      role: "org:barangay_employee",
+    });
+  });
+
+  it("matches the invitation whatever spelling the member's identifier has", async () => {
+    await pendingInvitation({ barangayId: poblacionId });
+
+    await deliverMembership({
+      messageId: "msg_invited",
+      identifier: "Ana.Reyes@SanRoque.GOV.PH",
+    });
+
+    expect(await mirroredMembership(SAN_ROQUE_ORG, "user_2ana")).toMatchObject({
+      barangayId: poblacionId,
+    });
+  });
+
+  it("spends the invitation, and names the member it turned out to be", async () => {
+    await pendingInvitation({ barangayId: poblacionId });
+    await deliverMembership({ messageId: "msg_invited", identifier: INVITEE });
+
+    const [pending] = await pendingRows();
+
+    expect(pending).toMatchObject({
+      clerkUserId: "user_2ana",
+      droppedReason: null,
+    });
+    expect(pending!.resolvedAt).not.toBeNull();
+    // Nothing to explain, so nothing is recorded as needing one.
+    expect(await scopeAudit()).toEqual([]);
+  });
+
+  it("scopes a second arrival by nothing, because the invitation is spent", async () => {
+    await pendingInvitation({ barangayId: poblacionId });
+    await deliverMembership({ messageId: "msg_invited", identifier: INVITEE });
+
+    // A different person, same address is impossible in Clerk; a *different*
+    // membership arriving on the same address is the shape a re-delivery with a
+    // new message id takes, and it must not be scoped by a spent row.
+    await deliverMembership({
+      messageId: "msg_second",
+      clerkUserId: "user_2other",
+      identifier: INVITEE,
+    });
+
+    expect(await mirroredMembership(SAN_ROQUE_ORG, "user_2other")).toMatchObject({
+      barangayId: null,
+    });
+  });
+
+  /**
+   * §56.1's default, unchanged by #66: an invitation nobody chose a barangay for
+   * leaves the member scoped to nothing, which is no access
+   * (CODING_STANDARDS 1.4).
+   */
+  it("leaves a member unassigned when the invitation named no barangay", async () => {
+    await pendingInvitation({ barangayId: null });
+    await deliverMembership({ messageId: "msg_invited", identifier: INVITEE });
+
+    expect(await mirroredMembership(SAN_ROQUE_ORG, "user_2ana")).toMatchObject({
+      barangayId: null,
+    });
+    expect((await pendingRows())[0]).toMatchObject({ droppedReason: null });
+  });
+
+  it("leaves a member unassigned when there was no invitation at all", async () => {
+    await deliverMembership({ messageId: "msg_direct", identifier: INVITEE });
+
+    expect(await mirroredMembership(SAN_ROQUE_ORG, "user_2ana")).toMatchObject({
+      barangayId: null,
+    });
+  });
+
+  /**
+   * The ticket's own worked example: invited into San Roque on Monday, San
+   * Roque deactivated on Tuesday, accepted on Wednesday.
+   *
+   * An inactive barangay is assignable nowhere else in the system (§47), so
+   * writing it here would make an invitation a back door around that rule.
+   */
+  it("drops a barangay that was deactivated in between, and refuses the scope", async () => {
+    await pendingInvitation({ barangayId: inactiveId });
+    await deliverMembership({ messageId: "msg_invited", identifier: INVITEE });
+
+    expect(await mirroredMembership(SAN_ROQUE_ORG, "user_2ana")).toMatchObject({
+      barangayId: null,
+    });
+  });
+
+  it("records why, so the list can explain it (#66)", async () => {
+    await pendingInvitation({ barangayId: inactiveId });
+    await deliverMembership({ messageId: "msg_invited", identifier: INVITEE });
+
+    expect((await pendingRows())[0]).toMatchObject({
+      clerkUserId: "user_2ana",
+      barangayId: inactiveId,
+      droppedReason: "BARANGAY_INACTIVE",
+    });
+  });
+
+  it("audits the drop against the administrator who chose the barangay (§46)", async () => {
+    await pendingInvitation({ barangayId: inactiveId });
+    await deliverMembership({ messageId: "msg_invited", identifier: INVITEE });
+
+    const [row, ...rest] = await scopeAudit();
+
+    expect(rest).toEqual([]);
+    expect(row).toMatchObject({
+      municipalityId: sanRoqueId,
+      // The inviter, not the webhook: theirs is the decision that did not take
+      // effect, and the role is the one they held when they made it.
+      actorId: inviterId,
+      actorRole: "org:municipal_admin",
+      entityType: "user_invitation",
+      entityId: null,
+      // Nobody is in that barangay — the drop is precisely that nobody was put
+      // there.
+      barangayId: null,
+      correlationId: CORRELATION_ID,
+    });
+    expect(row!.previousValues).toMatchObject({ barangayId: inactiveId });
+    expect(row!.newValues).toMatchObject({
+      barangayId: null,
+      droppedReason: "BARANGAY_INACTIVE",
+      clerkInvitationId: "orginv_2ana",
+    });
+  });
+
+  /**
+   * A member can be dropped twice: deactivated, re-invited into another
+   * barangay, and that barangay deactivated too. Only the newest explanation is
+   * true, and the delivery must not fail on the constraint that keeps §56's
+   * join to one row per member — a failure there would be retried forever and
+   * the member would never be mirrored (ADR-0005).
+   */
+  it("replaces an earlier dropped scope rather than failing on it", async () => {
+    await pendingInvitation({ barangayId: inactiveId });
+    await deliverMembership({ messageId: "msg_first", identifier: INVITEE });
+
+    await db
+      .insert(pendingInvitations)
+      .values({
+        clerkInvitationId: "orginv_2ana_again",
+        municipalityId: sanRoqueId,
+        emailAddress: INVITEE,
+        role: "org:barangay_employee",
+        barangayId: inactiveId,
+        invitedBy: inviterId,
+        invitedByRole: "org:municipal_admin",
+        expiresAt: new Date(Date.now() + ONE_HOUR),
+      });
+
+    const response = await deliverMembership({
+      messageId: "msg_second",
+      type: "organizationMembership.updated",
+      updatedAt: 1_780_000_005_000,
+      identifier: INVITEE,
+    });
+
+    expect((await bodyOf(response)).data).toEqual({ outcome: "APPLIED" });
+    // One row, and it is the newer invitation's.
+    expect(await pendingRows()).toMatchObject([
+      { clerkInvitationId: "orginv_2ana_again", droppedReason: "BARANGAY_INACTIVE" },
+    ]);
+  });
+
+  /**
+   * Another municipality's invitation is not this municipality's to apply, and
+   * the predicate is on the read rather than on a check after it (§14,
+   * CODING_STANDARDS 1.2).
+   */
+  it("ignores an invitation belonging to another municipality", async () => {
+    await pendingInvitation({ barangayId: null, municipalityId: exampleCityId });
+    await deliverMembership({ messageId: "msg_invited", identifier: INVITEE });
+
+    expect(await mirroredMembership(SAN_ROQUE_ORG, "user_2ana")).toMatchObject({
+      barangayId: null,
+    });
+    // Untouched: it is still waiting for its own municipality's arrival.
+    expect((await pendingRows())[0]!.resolvedAt).toBeNull();
+  });
+
+  /** The whole of the expiry lifecycle: an expired row scopes nobody. */
+  it("scopes nobody from an invitation that has expired", async () => {
+    await pendingInvitation({
+      barangayId: poblacionId,
+      expiresAt: new Date(Date.now() - ONE_HOUR),
+    });
+    await deliverMembership({ messageId: "msg_invited", identifier: INVITEE });
+
+    expect(await mirroredMembership(SAN_ROQUE_ORG, "user_2ana")).toMatchObject({
+      barangayId: null,
+    });
+    expect((await pendingRows())[0]!.resolvedAt).toBeNull();
+  });
+
+  it("scopes nobody from a membership whose identifier Clerk did not send", async () => {
+    await pendingInvitation({ barangayId: poblacionId });
+    await deliverMembership({ messageId: "msg_invited" });
+
+    expect(await mirroredMembership(SAN_ROQUE_ORG, "user_2ana")).toMatchObject({
+      barangayId: null,
+    });
+    expect((await pendingRows())[0]!.resolvedAt).toBeNull();
+  });
+
+  /**
+   * A departure is not an arrival. Consuming the invitation on a `deleted`
+   * would spend a scope the invitee has still to accept.
+   */
+  it("leaves the invitation outstanding on a removal", async () => {
+    await pendingInvitation({ barangayId: poblacionId });
+    await deliverMembership({
+      messageId: "msg_deleted",
+      type: "organizationMembership.deleted",
+      identifier: INVITEE,
+    });
+
+    expect((await pendingRows())[0]!.resolvedAt).toBeNull();
+  });
+
+  /**
+   * ADR-0005's ordering guard, which #66 must not weaken: a stale event applies
+   * nothing, so it spends nobody's invitation either — the delivery that is
+   * genuinely about this arrival is the one that should carry the scope.
+   */
+  it("leaves the invitation outstanding for a stale delivery", async () => {
+    await deliverMembership({ messageId: "msg_newer", updatedAt: 1_780_000_005_000 });
+    await pendingInvitation({ barangayId: poblacionId });
+
+    const response = await deliverMembership({
+      messageId: "msg_older",
+      updatedAt: 1_780_000_000_000,
+      identifier: INVITEE,
+    });
+
+    expect((await bodyOf(response)).data).toEqual({ outcome: "STALE" });
+    expect((await pendingRows())[0]!.resolvedAt).toBeNull();
+  });
+
+  /**
+   * The `coalesce` in the upsert: Clerk knows nothing about `barangay_id`
+   * (§22.1), so no membership event may move an assignment an administrator
+   * made — not even one carrying an invitation's own barangay.
+   */
+  it("never overwrites a barangay the mirror already holds", async () => {
+    await deliverMembership({ messageId: "msg_created" });
+    await db
+      .update(users)
+      .set({ barangayId: inactiveId })
+      .where(eq(users.clerkUserId, "user_2ana"));
+
+    await pendingInvitation({ barangayId: poblacionId });
+    await deliverMembership({
+      messageId: "msg_updated",
+      type: "organizationMembership.updated",
+      updatedAt: 1_780_000_005_000,
+      identifier: INVITEE,
+    });
+
+    expect(await mirroredMembership(SAN_ROQUE_ORG, "user_2ana")).toMatchObject({
+      barangayId: inactiveId,
+    });
+  });
+});
+
+/**
+ * `organizationInvitation.revoked`: the pending scope of an invitation that will
+ * never be accepted (#66, ADR-0017).
+ */
+describe("a revoked invitation", () => {
+  const revokedPayload = (id: string) => ({
+    object: "event",
+    type: "organizationInvitation.revoked",
+    data: {
+      id,
+      object: "organization_invitation",
+      email_address: "ana.reyes@sanroque.gov.ph",
+      role: "org:barangay_employee",
+      status: "revoked",
+      updated_at: 1_780_000_000_000,
+    },
+  });
+
+  beforeEach(async () => {
+    await db.insert(pendingInvitations).values({
+      clerkInvitationId: "orginv_2ana",
+      municipalityId: sanRoqueId,
+      emailAddress: "ana.reyes@sanroque.gov.ph",
+      role: "org:barangay_employee",
+      barangayId: null,
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000),
+    });
+  });
+
+  it("retires the pending row, and records the delivery beside it", async () => {
+    const response = await deliver({
+      messageId: "msg_revoked",
+      payload: revokedPayload("orginv_2ana"),
+    });
+
+    expect(response.status).toBe(200);
+    expect((await bodyOf(response)).data).toEqual({ outcome: "RETIRED" });
+    expect(await db.select().from(pendingInvitations)).toEqual([]);
+    expect(await ledgerRows()).toMatchObject([
+      { id: "msg_revoked", eventType: "organizationInvitation.revoked" },
+    ]);
+  });
+
+  it("writes no mirror row, because a revoked invitation produces no member", async () => {
+    await deliver({ messageId: "msg_revoked", payload: revokedPayload("orginv_2ana") });
+
+    expect(await mirrorRows()).toEqual([]);
+  });
+
+  it("does nothing twice on a redelivery of the same message (§84)", async () => {
+    await deliver({ messageId: "msg_revoked", payload: revokedPayload("orginv_2ana") });
+
+    const replay = await deliver({
+      messageId: "msg_revoked",
+      payload: revokedPayload("orginv_2ana"),
+    });
+
+    expect((await bodyOf(replay)).data).toEqual({ outcome: "REPLAYED" });
+  });
+
+  /**
+   * An invitation issued before this table existed, or one already accepted:
+   * the row is simply not there, which is not an error.
+   */
+  it("answers a revocation it has no row for without failing", async () => {
+    const response = await deliver({
+      messageId: "msg_unknown",
+      payload: revokedPayload("orginv_2unknown"),
+    });
+
+    expect((await bodyOf(response)).data).toEqual({ outcome: "RETIRED" });
+    expect(await db.select().from(pendingInvitations)).toHaveLength(1);
   });
 });
 

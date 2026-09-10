@@ -43,6 +43,13 @@ import { invitationPayload, type InvitationPayload } from "./payload";
  * attach it to the input the administrator typed (§85, ADR-0015) — and no
  * second invitation is issued, which Clerk itself would have allowed.
  *
+ * A barangay may be chosen for a barangay-level role (#66, ADR-0017), and the
+ * refusals about it name `barangayId` for the same reason. It is not applied
+ * here: the scope is recorded against the invitation, and the membership
+ * webhook — still the mirror's only writer — applies it when the invitee
+ * actually arrives (§16.3, ADR-0005). Leaving it unchosen stays legal and still
+ * means no access (§56.1, CODING_STANDARDS 1.4).
+ *
  * No cache revalidation: this surface writes no tenant row for a cached read
  * to be stale about, and the invitee's mirror row arrives later, through the
  * webhook, on its own path.
@@ -77,13 +84,25 @@ export const POST = apiRoute(async (context, request) => {
   // sent and nobody invited (CODING_STANDARDS 2.4). This is also where §21.2's
   // closed role list is enforced: a role Clerk does not define never leaves the
   // process.
-  const input = inviteUserInput.parse(await readJsonBody(request));
+  const { barangayId, ...input } = inviteUserInput.parse(await readJsonBody(request));
 
-  const invitation = await inviteUser(tenant, transactionalDb(), issueOrganizationInvitation, {
-    ...input,
-    clerkOrgId,
-    landingUrl: invitationLandingUrl(municipality.hostname, request.headers),
-  });
+  const invitation = await inviteUser(
+    tenant,
+    transactionalDb(),
+    issueOrganizationInvitation,
+    {
+      ...input,
+      clerkOrgId,
+      landingUrl: invitationLandingUrl(municipality.hostname, request.headers),
+    },
+    // Separate from the Clerk request, because the barangay never goes to
+    // Clerk: §22.1 is that Clerk carries the role and MICS carries the scope.
+    // `inviteUser` refuses one that is not this tenant's, is deactivated, or
+    // sits beside a municipality-wide role — the contract has already refused
+    // the last of those at the boundary, and the module refuses all three
+    // against the rows (§63, CODING_STANDARDS 1.6, 2.4).
+    { barangayId },
+  );
 
   return apiSuccess<InvitationPayload>(invitationPayload(invitation), { status: 201 });
 });

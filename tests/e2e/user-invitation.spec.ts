@@ -5,7 +5,12 @@ import { ERROR_MESSAGES } from "../../src/lib/errors/codes";
 
 import { expect, test } from "./fixtures/tenant";
 import { tenantBaseUrl, withPlatformPort } from "./fixtures/base-url";
-import { clerkSessionConfig, sessionScopeKey, signIn } from "./fixtures/clerk-session";
+import {
+  actorUserId,
+  clerkSessionConfig,
+  sessionScopeKey,
+  signIn,
+} from "./fixtures/clerk-session";
 import {
   botProtectionEnabled,
   deleteInvitee,
@@ -56,9 +61,13 @@ import {
  * `.github/workflows/e2e.yml` holds no credential on purpose, so this file
  * skips there. To run it against the Clerk development instance:
  *
- * 1. `E2E_CLERK_USER_ID` — a user holding `org:municipal_admin` of the
- *    organization behind `E2E_ENABLED_TENANT_HOSTNAME`, which is where
- *    §21.3 puts `org:user:invite`. The same variables
+ * 1. `E2E_CLERK_USER_EMAIL` — the address of a user holding
+ *    `org:municipal_admin` of the organization behind
+ *    `E2E_ENABLED_TENANT_HOSTNAME`, which is where §21.3 puts
+ *    `org:user:invite`. An address rather than a `user_…` id, because an id is
+ *    minted by the instance and goes stale when it is rebuilt;
+ *    `actorUserId` resolves the address and says so plainly when nobody has
+ *    it. `E2E_CLERK_USER_ID` is still honoured. The same variables
  *    `feature-flag-gating.spec.ts` needs, and the same fixture reads them.
  * 2. That municipality seeded and attached to the organization
  *    (`clerk_org_id`), because §20 refuses a tenant that has none.
@@ -200,7 +209,7 @@ const config = clerkSessionConfig(process.env);
 test.describe("a colleague invited by email (§56.1)", () => {
   test.skip(
     config === null,
-    "needs a Clerk development instance: set E2E_CLERK_USER_ID and " +
+    "needs a Clerk development instance: set E2E_CLERK_USER_EMAIL and " +
       "E2E_ENABLED_TENANT_HOSTNAME (see the header of this file). The nightly " +
       "workflow holds no credential.",
   );
@@ -223,7 +232,7 @@ test.describe("a colleague invited by email (§56.1)", () => {
     const context = await browser.newContext({ baseURL: tenantBase() });
     const page = await context.newPage();
 
-    await signIn(page, session.userId);
+    await signIn(page, session.actor);
     await page.close();
 
     return context;
@@ -262,16 +271,37 @@ test.describe("a colleague invited by email (§56.1)", () => {
       const dialog = page.getByRole("dialog");
 
       await expect(dialog).toBeVisible();
-      // There is no barangay control, and its absence is §56.1 itself: a
-      // member arrives with a role and no barangay, and inviting somebody
-      // straight into a scope would invent an assignment nobody made.
-      await expect(dialog.getByLabel("Barangay")).toHaveCount(0);
 
       await dialog.getByLabel("Email address").fill(emailAddress);
       await dialog.getByLabel("Role").click();
       // The label the screen shows for that role, from the screen's own map,
       // so a rewording of the copy is not a broken test (§91).
       await page.getByRole("option", { name: ROLE_LABELS[role] }).click();
+
+      /*
+       * There *is* a barangay control now (#66, ADR-0017), and it is left
+       * alone — which is the state the rest of this file is about. Choosing a
+       * barangay at invite time is a convenience and never a requirement, so
+       * an administrator who does not use it invites somebody who arrives
+       * scoped to nothing and is refused everywhere (§56.1,
+       * CODING_STANDARDS 1.4). That is the property under test below, and it
+       * has to hold on the form as it is opened rather than only on a body
+       * hand-written by a harness.
+       *
+       * Enabled for a barangay-level role and disabled for a municipality-wide
+       * one, which is the UX half of §22.1's rule; the route refuses the
+       * combination independently
+       * (`tests/integration/user-invitation.test.ts`).
+       */
+      const barangay = dialog.getByLabel("Barangay");
+
+      await expect(barangay).toBeVisible();
+
+      if (role.startsWith("org:barangay_")) {
+        await expect(barangay).toBeEnabled();
+      } else {
+        await expect(barangay).toBeDisabled();
+      }
 
       const posted = page.waitForResponse(
         (response) =>
@@ -380,7 +410,12 @@ test.describe("a colleague invited by email (§56.1)", () => {
       // Exactly one, and in the organization the *hostname* names — the
       // inviter administers a second municipality, and nothing they sent could
       // have named it (§14, §20.1).
-      const pending = await pendingInvitationsFor(session.userId, emailAddress);
+      // The resolved id, not the address: this reads the *inviter's* own
+      // organization memberships, which Clerk keys by user id.
+      const pending = await pendingInvitationsFor(
+        await actorUserId(session.actor),
+        emailAddress,
+      );
 
       expect(pending).toHaveLength(1);
       invitation = pending[0]!;

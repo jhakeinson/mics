@@ -92,6 +92,7 @@ const USERS: UserPayload[] = [
     role: "org:municipal_admin",
     barangayId: null,
     barangayName: null,
+    droppedBarangayName: null,
     status: "ACTIVE",
     createdAt: "2026-01-01T00:00:00.000Z",
     updatedAt: "2026-01-01T00:00:00.000Z",
@@ -102,6 +103,7 @@ const USERS: UserPayload[] = [
     role: "org:barangay_admin",
     barangayId: SAN_ROQUE_BARANGAY,
     barangayName: "Poblacion",
+    droppedBarangayName: null,
     status: "ACTIVE",
     createdAt: "2026-01-02T00:00:00.000Z",
     updatedAt: "2026-01-02T00:00:00.000Z",
@@ -112,6 +114,7 @@ const USERS: UserPayload[] = [
     role: "org:barangay_employee",
     barangayId: null,
     barangayName: null,
+    droppedBarangayName: null,
     status: "INACTIVE",
     createdAt: "2026-01-03T00:00:00.000Z",
     updatedAt: "2026-01-03T00:00:00.000Z",
@@ -206,6 +209,34 @@ describe("a municipal administrator", () => {
     // no barangay is a different fact and must not read as a problem.
     expect(rendered).toContain("No barangay yet — no access");
     expect(rendered).toContain("Municipality");
+  });
+
+  /**
+   * #66's warning, and the only thing on this screen that explains a scope
+   * nobody dropped on purpose (ADR-0017): the barangay an administrator chose
+   * at invite time was deactivated before the invitation was accepted, so the
+   * webhook refused to apply it and the member arrived with none.
+   */
+  it("explains a member whose invited barangay was deactivated (#66)", async () => {
+    const rendered = await markup({}, 1, [
+      { ...USERS[2]!, status: "ACTIVE", droppedBarangayName: "San Roque" },
+    ]);
+
+    // Beside the unassigned state rather than instead of it: the state is the
+    // same state, and the fix is the same fix.
+    expect(rendered).toContain("No barangay yet — no access");
+    expect(rendered).toContain(
+      "Arrived without a scope: Barangay San Roque was deactivated after the invitation was sent. Assign a barangay.",
+    );
+  });
+
+  it("explains nothing about a member who was simply never given one", async () => {
+    // The ordinary case §56.1 describes, which needs no explanation: nobody
+    // chose a barangay, so nothing was dropped.
+    const rendered = await markup();
+
+    expect(rendered).toContain("No barangay yet — no access");
+    expect(rendered).not.toMatch(/Arrived without a scope/);
   });
 
   it("carries the filter, the sort and the window into the query, not the page", async () => {

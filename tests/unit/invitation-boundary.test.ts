@@ -66,6 +66,19 @@ const MIRROR_WRITERS = [
 ];
 
 /**
+ * The pending scope's storage (#66, ADR-0017).
+ *
+ * Pinned for the same reason as the mirror's, and it is a *new* reach worth
+ * naming: every write in that file belongs to a transaction that commits
+ * something else beside it — the invitation's audit row (§84), or the mirror
+ * write the scope is part of. A caller outside the module could record a scope
+ * with nothing in the trail saying who chose it, or apply one without the
+ * ordering guard (ADR-0005) — which is exactly the second writer §16.3 does not
+ * have.
+ */
+const PENDING_STORAGE_SPECIFIER = '"@/modules/users/pending-invitations"';
+
+/**
  * The mirror's storage, which those writers live in.
  *
  * The absolute specifier only. A relative `"./repository"` is every module's
@@ -175,6 +188,18 @@ describe("the mirror's only writer", () => {
     expect(importers).toEqual([]);
   });
 
+  it("keeps the pending scope's storage unreachable outside it too (#66)", () => {
+    const importers = files
+      .filter(
+        ({ path, source }) =>
+          !path.startsWith(USERS_MODULE_PREFIX) &&
+          valueImportsOf(source).includes(PENDING_STORAGE_SPECIFIER),
+      )
+      .map(({ path }) => path);
+
+    expect(importers).toEqual([]);
+  });
+
   it("still refuses a value import of the mirror's storage", () => {
     const valueImport = `import { listMunicipalityUsers } from ${MIRROR_REPOSITORY_SPECIFIER};`;
     const typeImport = `import type { MunicipalityUser } from ${MIRROR_REPOSITORY_SPECIFIER};`;
@@ -189,7 +214,7 @@ describe("the mirror's only writer", () => {
    * mirror write with nothing verifying the membership behind it, whatever
    * permission gated the route.
    */
-  it.each(["applyMembershipEvent", "recordUnmirroredEvent"])(
+  it.each(["applyMembershipEvent", "recordUnmirroredEvent", "retirePendingInvitation"])(
     "reaches %s from the webhook route and from nowhere else",
     (writer) => {
       const callers = files
@@ -216,5 +241,20 @@ describe("the mirror's only writer", () => {
 
     expect(route).toBeDefined();
     expect(route!.source).not.toMatch(/applyMembershipEvent|Mirror|users\/repository/);
+  });
+
+  /**
+   * #66's scope does not change that answer. The invitation route names a
+   * barangay, and what it does with it is hand it to `inviteUser`, which
+   * records it against the *invitation* — there is no `users` row yet to write
+   * it to, and no way to make one (§56.1).
+   */
+  it("records a chosen scope without reaching a row that does not exist (#66)", () => {
+    const route = files.find(
+      ({ path }) => path === "src/app/api/users/invitations/route.ts",
+    );
+
+    expect(route!.source).toContain("barangayId");
+    expect(valueImportsOf(route!.source)).not.toContain(PENDING_STORAGE_SPECIFIER);
   });
 });

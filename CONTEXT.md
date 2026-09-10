@@ -163,12 +163,36 @@ to the municipality's Organization with one of §21.2's roles; the invitee sets
 their own credentials, and the membership webhook writes their mirror row when
 they accept. Clerk's *application* invitation is a different object — it
 invites somebody to the instance rather than to an Organization — and MICS
-issues none. Two properties are load-bearing: the accept link never leaves the
-server, so the invitee is the one who joins; and the new member arrives with a
-role and **no barangay**, which is an absent scope and therefore no access
-(CODING_STANDARDS 1.4).
+issues none. The administrator may choose the invitee's barangay in the same
+action for a barangay-level role (#66, ADR-0017); it is recorded as a Pending
+Invitation and applied when the membership arrives. Two properties are
+load-bearing: the accept link never leaves the server, so the invitee is the one
+who joins; and a member whose scope was **not** chosen — or whose chosen
+barangay was deactivated in the meantime — arrives with a role and no barangay,
+which is an absent scope and therefore no access (CODING_STANDARDS 1.4).
 _Avoid_: User creation (MICS creates none), account, signup, membership (that
 is what an accepted invitation becomes)
+
+**Pending Invitation**:
+`pending_invitations`, the scope chosen for somebody MICS has no row for yet —
+the only thing in the schema that describes a person before they exist
+(ADR-0017). Keyed by Clerk's invitation id, and never a source of truth about a
+*user*: once the membership webhook has applied it, `users.barangay_id` is the
+scope and the pending row is **spent**. It ends three ways — accepted, revoked,
+expired — and an expired one scopes nobody because every read of the table is
+bounded by its expiry.
+_Avoid_: Invited user (there is no user), draft membership, staged scope,
+invitation queue (nothing is processed off it)
+
+**Dropped Scope**:
+What happens to a barangay chosen at invite time whose barangay was deactivated
+before the invitation was accepted. The webhook refuses to apply it — an
+inactive barangay is assignable nowhere else either (§47) — so the member
+arrives unassigned, the reason is recorded on the pending row, and §56's list
+shows a warning naming the barangay (ADR-0017). Not a failure: the outcome is
+the correct one, and what is recorded is the explanation an administrator is
+owed.
+_Avoid_: Failed assignment (nothing was assigned), rejected scope, lost scope
 
 **Scope Assignment**:
 Setting a user's role and barangay as §56.1's one operation — the role in Clerk,

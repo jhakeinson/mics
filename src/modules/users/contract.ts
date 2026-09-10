@@ -183,10 +183,24 @@ export function isUserAssignmentField(value: string): value is UserAssignmentFie
  * There is no field here for a municipality, and its absence is the whole of
  * §14 in this surface: the organization the invitation is issued for is the
  * hostname-resolved tenant's own `clerk_org_id`, so a caller has nowhere to
- * name another one (§20.1, CODING_STANDARDS 1.1). There is no field for a
- * barangay either — a barangay is assigned in MICS *after* the membership
- * exists (§56.1), which is the gap this whole ticket is about, and inviting
- * somebody straight into a scope would invent an assignment nobody made.
+ * name another one (§20.1, CODING_STANDARDS 1.1). That half is permanent.
+ *
+ * There *is* now a field for a barangay, and this comment used to say why there
+ * was not: "a barangay is assigned in MICS after the membership exists (§56.1)
+ * ... inviting somebody straight into a scope would invent an assignment nobody
+ * made". The reasoning was about *inventing* one — the invitation had nobody's
+ * decision to record, so a scope on it would have been the form's own. An
+ * administrator explicitly choosing a barangay in the same action is not an
+ * invention, so the objection does not apply and the decision is reversed
+ * (#66, ADR-0017).
+ *
+ * What survives the reversal is §56.1's guarantee, and none of it is relaxed: a
+ * member whose scope was never chosen has *no* access rather than all of it
+ * (CODING_STANDARDS 1.4). `barangayId` is optional and defaults to null,
+ * nothing turns an absent barangay into a default one, and the scope is not
+ * applied here at all — the membership webhook is still the mirror's only
+ * writer (§16.3, ADR-0005), and it applies the chosen barangay when the member
+ * actually arrives.
  *
  * This file imports zod and `@/lib/auth/scope`, which is pure, so §56's
  * `"use client"` form can import it without pulling the repository and the
@@ -241,10 +255,52 @@ const invitedRole = z.enum(ORGANIZATION_ROLES, {
   message: "Choose one of the platform's roles.",
 });
 
-export const inviteUserInput = z.object({
-  emailAddress: invitedEmailAddress,
-  role: invitedRole,
-});
+/**
+ * The message a barangay beside a municipality-wide role is refused with, in
+ * one place because two layers say it: this contract, whose refinement the form
+ * parses before it sends, and `requireScopableBarangay`, which refuses the same
+ * combination against the rows for §56.1's assignment and for any caller that
+ * is not the form (§63, CODING_STANDARDS 1.6, 2.4).
+ *
+ * The same sentence the assignment dialog already shows for the same rule, so
+ * an administrator who meets it at invite time and again at assignment time is
+ * not being told two different things about one decision.
+ */
+export const BARANGAY_ON_MUNICIPALITY_WIDE_ROLE_MESSAGE =
+  "A municipality-wide role already covers every barangay, so it cannot be assigned one.";
+
+/**
+ * §56.1's invitation: the address, the role, and — for a barangay-level role —
+ * the barangay the invitee arrives in (#66).
+ *
+ * `barangayId` defaults to null rather than being required, and the default is
+ * the criterion rather than a convenience: leaving the barangay unchosen stays
+ * legal, and it resolves to no access until somebody assigns one
+ * (CODING_STANDARDS 1.4). A required field would make the form claim a decision
+ * the administrator had not made.
+ *
+ * The refinement is `barangayApplies` asked at the boundary — the same question
+ * the assignment form asks and the same answer the assignment route enforces
+ * (§22.1). A municipality-wide role reaches every barangay already, so a
+ * barangay stored beside one narrows nothing and describes nothing; it is
+ * refused rather than dropped, because dropping it would let a form send a
+ * choice and be told nothing happened to it.
+ *
+ * That the id names one of *this* municipality's own active barangays is not
+ * checkable here — it is a row. `requireScopableBarangay` checks it against
+ * the hostname-resolved tenant, and refuses an inactive one, exactly as
+ * `PATCH /api/users/[id]` does (§14, §47).
+ */
+export const inviteUserInput = z
+  .object({
+    emailAddress: invitedEmailAddress,
+    role: invitedRole,
+    barangayId: z.uuid().nullable().default(null),
+  })
+  .refine((input) => input.barangayId === null || barangayApplies(input.role), {
+    path: ["barangayId"],
+    message: BARANGAY_ON_MUNICIPALITY_WIDE_ROLE_MESSAGE,
+  });
 
 export type InviteUserInput = z.infer<typeof inviteUserInput>;
 
@@ -258,14 +314,21 @@ export type InviteUserInput = z.infer<typeof inviteUserInput>;
  * untrusted input like any other body — it must not become a control this build
  * has no home for (CODING_STANDARDS 2.1).
  *
- * `emailAddress` alone, and the role's absence is the route's own shape rather
- * than an oversight: both refusals that name a field are about the address —
- * already a member, already invited (`alreadyInvolvedError`) — and a role the
- * closed list refuses is a `ZodError`, which `mapErrorToContract` reports with
- * no `fieldErrors` at all. A `role` key here would be a control waiting for a
- * message nothing sends.
+ * The role is absent, and that is the route's own shape rather than an
+ * oversight: a role the closed list refuses is a `ZodError`, which
+ * `mapErrorToContract` reports with no `fieldErrors` at all, so a `role` key
+ * here would be a control waiting for a message nothing sends.
+ *
+ * `barangayId` is here because the route has two refusals about it that the
+ * browser cannot produce for itself — a barangay outside the resolved tenant,
+ * and one that has been deactivated — and both are a correction to the control
+ * the administrator picked from (#66). The third rule about a barangay, that it
+ * means nothing beside a municipality-wide role, is this contract's own
+ * refinement: the browser's parse blames the picker for itself, and a caller
+ * that is not the form gets a `ZodError`, which `mapErrorToContract` reports
+ * with no `fieldErrors` at all.
  */
-export const INVITE_USER_FIELDS = ["emailAddress"] as const;
+export const INVITE_USER_FIELDS = ["emailAddress", "barangayId"] as const;
 
 export type InviteUserField = (typeof INVITE_USER_FIELDS)[number];
 

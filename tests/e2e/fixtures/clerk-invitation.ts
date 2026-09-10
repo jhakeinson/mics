@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { clerkApi, clerkCli, rows, usersWithEmail, type Listed } from "./clerk-cli";
 
 /**
  * The harness half of §56.1, and the reason a browser can prove it without a
@@ -10,11 +10,11 @@ import { execFile } from "node:child_process";
  * reading the invitation Clerk would have emailed and deleting the user
  * afterwards.
  *
- * Both go through `clerk api`, which the authenticated CLI signs for us
- * (AGENTS.md). Nothing here reads `CLERK_SECRET_KEY`: the invitation link and
- * the user deletion are development-instance operations performed by the
- * operator's own CLI session, so the suite stays secretless the way
- * `.github/workflows/e2e.yml` requires (CODING_STANDARDS 3.3).
+ * Both go through `./clerk-cli.ts`, the shared seam the authenticated CLI
+ * signs for us (AGENTS.md). Nothing here reads `CLERK_SECRET_KEY`: the
+ * invitation link and the user deletion are development-instance operations
+ * performed by the operator's own CLI session, so the suite stays secretless
+ * the way `.github/workflows/e2e.yml` requires (CODING_STANDARDS 3.3).
  *
  * The application's own invitation route deliberately does *not* return the
  * accept link — see `src/app/api/users/invitations/payload.ts` — so this is
@@ -52,67 +52,6 @@ export function freshInviteeAddress(): string {
  */
 export const INVITEE_PASSWORD = "correct-horse-battery-staple-9174";
 
-/** Long enough for a round trip to Clerk, short enough to fail as a hang. */
-const CLI_TIMEOUT_MS = 30_000;
-
-/**
- * One `clerk api` call.
- *
- * `execFile` with **stdin closed**, and that is not incidental: `clerk api`
- * accepts a request body on stdin (`-d -`), so with an open pipe and no TTY it
- * waits for one and never returns. Playwright gives a spawned process a pipe,
- * so the call hangs until the test's own timeout — which reads as the
- * application being slow rather than as the harness holding a pipe open. Hence
- * the explicit `end()`, and a timeout of its own so a future hang fails as one.
- *
- * `promisify(execFile)` cannot do this — it does not hand back the child — so
- * the promise is built here. `./clerk-session.ts` uses the promisified form
- * safely because `clerk impersonate` reads no stdin.
- */
-function clerkCli<T>(args: readonly string[]): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const child = execFile(
-      "clerk",
-      [
-        ...args,
-        // Never the default, and never prod: `--instance dev` explicitly,
-        // because the CLI resolves the default from the linked application
-        // (AGENTS.md).
-        "--instance",
-        "dev",
-      ],
-      { timeout: CLI_TIMEOUT_MS },
-      (error, stdout) => {
-        if (error) {
-          reject(new Error(`clerk ${args.join(" ")} failed: ${error.message}`));
-
-          return;
-        }
-
-        try {
-          resolve(JSON.parse(stdout) as T);
-        } catch {
-          reject(
-            new Error(`clerk ${args.join(" ")} printed no JSON: ${stdout.slice(0, 200)}`),
-          );
-        }
-      },
-    );
-
-    child.stdin?.end();
-  });
-}
-
-function clerkApi<T>(path: string, method?: "DELETE" | "POST"): Promise<T> {
-  return clerkCli<T>([
-    "api",
-    path,
-    // `-d "{}"` for every write: Clerk's API refuses a POST with no content
-    // type, and the CLI only sets one when it has a body to send.
-    ...(method ? ["-X", method, "--yes", ...(method === "POST" ? ["-d", "{}"] : [])] : []),
-  ]);
-}
-
 type ClerkInvitation = {
   id: string;
   organization_id: string;
@@ -123,17 +62,6 @@ type ClerkInvitation = {
 };
 
 type ClerkMembership = { organization: { id: string } };
-
-/**
- * Clerk's Backend API answers a list in two shapes — `{ data }` for the
- * paginated endpoints and a bare array for `GET /users` — so the harness
- * normalizes rather than assuming one.
- */
-type Listed<T> = { data: T[] } | T[];
-
-function rows<T>(listed: Listed<T>): T[] {
-  return Array.isArray(listed) ? listed : listed.data;
-}
 
 /**
  * Every organization the inviter is a member of.
@@ -259,11 +187,7 @@ export async function revokeInvitation(invitation: PendingInvitation): Promise<v
  * of nothing at all.
  */
 export async function findInvitee(emailAddress: string): Promise<string | null> {
-  const listed = await clerkApi<Listed<{ id: string }>>(
-    `/users?email_address=${encodeURIComponent(emailAddress)}&limit=10`,
-  );
-
-  return rows(listed)[0]?.id ?? null;
+  return (await usersWithEmail(emailAddress))[0]?.id ?? null;
 }
 
 /**

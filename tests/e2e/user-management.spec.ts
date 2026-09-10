@@ -34,7 +34,7 @@ import { clerkSessionConfig, signIn } from "./fixtures/clerk-session";
  *    `users` row is refused as `NOT_MIRRORED`, which the membership webhook
  *    writes in the ordinary course and `pnpm db:mirror:reconcile` writes on
  *    demand.
- * 4. `E2E_CLERK_USER_ID` and `E2E_ENABLED_TENANT_HOSTNAME` in `.env` or
+ * 4. `E2E_CLERK_USER_EMAIL` and `E2E_ENABLED_TENANT_HOSTNAME` in `.env` or
  *    `.env.local`, and the Clerk CLI authenticated on the machine
  *    (`clerk whoami`).
  *
@@ -49,7 +49,7 @@ const config = clerkSessionConfig(process.env);
 test.describe("the user management screen", () => {
   test.skip(
     config === null,
-    "needs a Clerk development instance: set E2E_CLERK_USER_ID and " +
+    "needs a Clerk development instance: set E2E_CLERK_USER_EMAIL and " +
       "E2E_ENABLED_TENANT_HOSTNAME (see the header of this file). The nightly " +
       "workflow holds no credential.",
   );
@@ -76,7 +76,7 @@ test.describe("the user management screen", () => {
     });
     const page = await context.newPage();
 
-    await signIn(page, session.userId);
+    await signIn(page, session.actor);
     await page.close();
 
     return context;

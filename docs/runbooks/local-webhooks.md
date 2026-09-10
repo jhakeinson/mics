@@ -23,15 +23,22 @@ drifts, and `pnpm db:mirror:reconcile` repairs it.
 
 1. **A Svix endpoint** on the Clerk dev instance, pointed at a *pinned* relay
    inbox and subscribed to `organizationMembership.created`, `.updated` and
-   `.deleted`. Clerk's API cannot create it; it is made in the Svix dashboard,
-   reachable with:
+   `.deleted`, plus `organizationInvitation.revoked`. Clerk's API cannot create
+   it; it is made in the Svix dashboard, reachable with:
 
    ```bash
    clerk api /webhooks/svix_url -X POST -d '{}' --yes --instance dev
    ```
 
    That returns a one-time login URL. Add Endpoint → paste the relay inbox
-   (below) → subscribe to the three `organizationMembership.*` events → Create.
+   (below) → subscribe to the three `organizationMembership.*` events and to
+   `organizationInvitation.revoked` → Create.
+
+   The invitation event is the smaller half and does not touch the mirror: it
+   deletes the `pending_invitations` row holding the barangay an administrator
+   chose at invite time (#66, ADR-0017). Without it a revoked invitation's row
+   waits for its own expiry instead, which is correct — nothing can be scoped by
+   an expired invitation — but leaves rows behind that need not be there.
 
 2. **The signing secret.** Reveal it on that endpoint's page and put it in
    `.env` as `CLERK_WEBHOOK_SIGNING_SECRET`. It is a real credential: it never

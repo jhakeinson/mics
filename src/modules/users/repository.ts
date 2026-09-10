@@ -1,10 +1,11 @@
 import { asc, count, desc, eq, isNotNull, isNull, lte, sql, type SQL } from "drizzle-orm";
-import type { PgColumn } from "drizzle-orm/pg-core";
+import { alias, type PgColumn } from "drizzle-orm/pg-core";
 
 import type { SchemaDatabase } from "@/db/client";
 import {
   barangays,
   municipalities,
+  pendingInvitations,
   processedWebhookEvents,
   users,
   type UserStatus,
@@ -126,10 +127,14 @@ export async function claimWebhookEvent(
  * What a mirror row asserts about one membership — the shape every writer below
  * builds, so there is one place that knows how a row is made.
  *
- * `municipality_id` and `barangay_id` are absent by construction rather than by
- * being omitted from a `set` clause: no writer is given a way to name them. The
- * tenant is the argument the lookup produced, and the barangay is MICS's own
- * (§22.1) and belongs to §56.1's assignment.
+ * `municipality_id` is absent by construction rather than by being omitted from
+ * a `set` clause: no writer is given a way to name it. The tenant is the
+ * argument the lookup produced.
+ *
+ * `barangayId` is MICS's own (§22.1) and is *only* ever the barangay an
+ * administrator chose at invite time, applied when the member arrives (#66,
+ * ADR-0017). It is null on every other write, and `upsertMirrorRow` never
+ * overwrites an assignment with it — see the `set` clause.
  */
 type MirrorRow = {
   readonly clerkOrgId: string;
@@ -137,6 +142,7 @@ type MirrorRow = {
   readonly role: string;
   readonly status: UserStatus;
   readonly lastEventAt: Date;
+  readonly barangayId?: string | null;
 };
 
 /**
@@ -157,12 +163,17 @@ type MirrorRow = {
  * returning no row, which is how `false` is arrived at — the alternative, a
  * read-then-compare, would have a window between the two.
  *
- * Two columns are deliberately absent from `set`. `barangay_id` is MICS's own
- * (§22.1) and Clerk knows nothing about it, so a membership update must never
- * clear an assignment an administrator made (§56.1). `municipality_id` is not
- * re-asserted either: the row's tenant is where its barangay assignment and
- * Phase 6's residents live, and an organization remapped to another
- * municipality is a migration, not a webhook.
+ * `municipality_id` is deliberately absent from `set`: the row's tenant is
+ * where its barangay assignment and Phase 6's residents live, and an
+ * organization remapped to another municipality is a migration, not a webhook.
+ *
+ * `barangay_id` is absent too, *except* when a pending invitation named one and
+ * this is the arrival applying it (#66) — and even then it is written through
+ * `coalesce`, which is the whole of the safety. Clerk knows nothing about the
+ * column (§22.1), so a membership event must never clear an assignment an
+ * administrator made (§56.1): the insert writes the invited barangay, and the
+ * conflicting update leaves an existing one exactly as it is. So a re-delivered
+ * or reordered arrival cannot move somebody who has since been reassigned.
  *
  * `status` is a third when `keepMirrorStatus` is set, and only the
  * reconciliation (#62) sets it — see `convergeMirroredMembership`.
@@ -181,6 +192,11 @@ async function upsertMirrorRow(
       set: {
         role: sql`excluded.role`,
         ...(keepMirrorStatus ? {} : { status: sql`excluded.status` }),
+        ...(row.barangayId === undefined || row.barangayId === null
+          ? {}
+          : {
+              barangayId: sql`coalesce(${users.barangayId}, excluded.barangay_id)`,
+            }),
         lastEventAt: sql`excluded.last_event_at`,
         updatedAt: sql`now()`,
       },
@@ -252,6 +268,16 @@ export async function upsertMirroredMembership(
   db: SchemaDatabase,
   municipalityId: string,
   event: MembershipEvent,
+  /**
+   * The barangay a pending invitation named for this member, or null (#66).
+   *
+   * An argument rather than something read here, and the caller
+   * (`applyMembershipEvent`) has already refused a barangay that is not this
+   * municipality's or is no longer active — so what arrives is a barangay MICS
+   * would accept on the assignment route too, which is what stops an invitation
+   * being a back door around §47.
+   */
+  invitedBarangayId: string | null = null,
 ): Promise<boolean> {
   return upsertMirrorRow(
     db,
@@ -262,6 +288,7 @@ export async function upsertMirroredMembership(
       role: event.role,
       status: statusAfter(event.type),
       lastEventAt: event.eventAt,
+      barangayId: invitedBarangayId,
     },
     { keepMirrorStatus: false },
   );
@@ -467,6 +494,21 @@ export type MunicipalityUser = {
    * apart.
    */
   readonly barangayName: string | null;
+  /**
+   * The barangay this member was invited into and did not get, or `null`
+   * (#66, ADR-0017).
+   *
+   * Non-null means one thing only: an administrator chose a barangay at invite
+   * time, it was deactivated before the invitation was accepted, and the webhook
+   * refused to apply it — so the member arrived scoped to nothing and is refused
+   * everywhere until somebody assigns one (§47, §56.1). It names the barangay so
+   * §56's screen can say *which*, because "you have no access" without it is a
+   * puzzle rather than an explanation.
+   *
+   * Read from the spent `pending_invitations` row, which is not a source of
+   * truth about the user: the scope itself is `barangayId` above.
+   */
+  readonly droppedBarangayName: string | null;
   readonly status: UserStatus;
   readonly createdAt: Date;
   readonly updatedAt: Date;
@@ -516,12 +558,46 @@ function barangayOfUser(context: TenantRequestContext): SQL {
   return tenantOwned(context, barangays, eq(barangays.id, users.barangayId));
 }
 
+/**
+ * The barangay a *dropped* invitation named, joined under its own alias.
+ *
+ * An alias and not a second use of `barangays`, because a row can name two of
+ * them: the barangay the member is in, and the one they were invited into and
+ * did not get. One table in a query is one alias.
+ */
+const droppedBarangays = alias(barangays, "dropped_barangay");
+
+/**
+ * The spent invitation that explains an unassigned member, joined once (#66).
+ *
+ * `left`, because all but a handful of rows have none. Narrowed to the rows
+ * carrying a reason, so the join is over exactly the rows §56's warning is
+ * about — and `pending_invitations_dropped_member_key` makes at most one of
+ * them exist per member, which is what lets this be a plain join rather than a
+ * subquery deduplicating rows.
+ *
+ * Narrowed by the tenant as well, through the same `tenantOwned` the rest of the
+ * query is built from (§61, CODING_STANDARDS 1.2): the join key is a Clerk user
+ * id, which is not tenant-unique — §20.1 lets one person hold memberships in
+ * several municipalities — so without the predicate a member of two
+ * municipalities could carry the other one's explanation.
+ */
+function droppedScopeOfUser(context: TenantRequestContext): SQL {
+  return tenantOwned(
+    context,
+    pendingInvitations,
+    eq(pendingInvitations.clerkUserId, users.clerkUserId),
+    isNotNull(pendingInvitations.droppedReason),
+  );
+}
+
 const LISTED_COLUMNS = {
   id: users.id,
   clerkUserId: users.clerkUserId,
   role: users.role,
   barangayId: users.barangayId,
   barangayName: barangays.name,
+  droppedBarangayName: droppedBarangays.name,
   status: users.status,
   createdAt: users.createdAt,
   updatedAt: users.updatedAt,
@@ -605,6 +681,8 @@ export async function listMunicipalityUsers(
       .select(LISTED_COLUMNS)
       .from(users)
       .leftJoin(barangays, barangayOfUser(context))
+      .leftJoin(pendingInvitations, droppedScopeOfUser(context))
+      .leftJoin(droppedBarangays, eq(droppedBarangays.id, pendingInvitations.barangayId))
       .where(where)
       // The tiebreak is the id, which is UUID v7 and so orders by mint time
       // (ADR-0003). Every sort key above has ties — two users share a role,
@@ -639,6 +717,8 @@ export async function findMunicipalityUser(
     .select(LISTED_COLUMNS)
     .from(users)
     .leftJoin(barangays, barangayOfUser(context))
+    .leftJoin(pendingInvitations, droppedScopeOfUser(context))
+    .leftJoin(droppedBarangays, eq(droppedBarangays.id, pendingInvitations.barangayId))
     .where(tenantOwned(context, users, eq(users.id, id)))
     .limit(1);
 

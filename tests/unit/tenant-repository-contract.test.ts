@@ -103,6 +103,8 @@ const QUERY_BUILDERS: Record<string, string> = {
   "src/db/tenant-scope.ts": "the tenant predicate itself",
   "src/modules/audit/repository.ts": "a repository, which applies it",
   "src/db/schema/municipality-domains.ts": "a column default, not a query",
+  "src/db/schema/pending-invitations.ts":
+    "a partial index predicate, not a query: the two unique indexes are conditional, and `sql` is how drizzle spells the condition (#66)",
   "src/db/seed.ts": "bootstraps the tenants, so it predates having one",
   "src/modules/audit/writer.ts":
     "an insert: it writes the tenant the context names rather than filtering by it",
@@ -118,6 +120,8 @@ const QUERY_BUILDERS: Record<string, string> = {
     "a repository, which applies it: the tenant's own barangays, and the tenant predicate is on its writes as well as its reads because an id is not an authorization (#57, §55, §61)",
   "src/modules/users/repository.ts":
     "the mirror's storage and its webhook ledger, plus §56's request-time reads and writes: the webhook half has no request context to take a tenant from, so it resolves the municipality from the organization id Clerk signed and then writes it rather than filtering by it (#58, §16.2, ADR-0005), while everything from `listMunicipalityUsers` down is an ordinary repository that takes the context and applies the predicate (#61, §56, §61)",
+  "src/modules/users/pending-invitations.ts":
+    "a repository, which applies it: the scope chosen for somebody who has no `users` row yet (#66, ADR-0017). Its request-time writes take the context and filter by it; its webhook-side reads and writes take the municipality `findMunicipalityIdByClerkOrgId` resolved from the organization id Clerk signed, for the same reason the mirror's writer does. `discardPendingInvitation` is the one function with no tenant predicate, and it is keyed by Clerk's own invitation id from a Svix-verified payload — the revocation event names an invitation and nothing a tenant is resolved from",
   "src/modules/feature-flags/repository.ts":
     "a repository, which applies it: a tenant's applicable flags are its own overrides plus the platform-wide defaults it inherits, which `tenantOwnedOrGlobal` is for (#48, §29)",
 };
