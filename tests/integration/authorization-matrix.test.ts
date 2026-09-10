@@ -557,6 +557,19 @@ const ACTORS: readonly Actor[] = [
     role: "org:barangay_employee",
     barangay: "own",
   },
+  // The two rows below answer `403` everywhere, including for a row in the
+  // barangay a cross-barangay actor is told `404` about, and the difference is
+  // deliberate rather than an oversight (#60 raised it, #63 settled it).
+  //
+  // Scope is not probeable when the *same actor* cannot tell an existing row
+  // from an absent one, and these two cannot: they are refused at the scope
+  // boundary before any row is named, so `auditOwnBarangayRow` and
+  // `auditOtherBarangayRow` are identically `403` for them. The `404` a
+  // barangay actor gets is what hides a row from somebody who *does* hold a
+  // scope and could otherwise compare the two answers (§15,
+  // CODING_STANDARDS 7.2). Aligning the codes across actor classes would hide
+  // nothing further; a member with no assignment is refused because they hold
+  // no scope at all (§56.1), which is a fact about them and not about any row.
   {
     key: "unassignedBarangayAdmin",
     description: "a barangay administrator with no barangay assigned",
