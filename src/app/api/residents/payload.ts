@@ -6,7 +6,10 @@
 // here later would reach the browser bundle and fail `pnpm build` outside the
 // pull-request gate (CODING_STANDARDS 6.6).
 import type { ResidentClassification } from "@/modules/residents/classification";
-import type { ResidentRecord } from "@/modules/residents/repository";
+import type {
+  ResidentListRow,
+  ResidentRecord,
+} from "@/modules/residents/repository";
 
 /**
  * What the registry puts on the wire (PRD §39; #73).
@@ -108,4 +111,76 @@ export function residentPayload(
     // still say the field was part of this response.
     ...(mobileNumberVisible ? { mobileNumber } : {}),
   };
+}
+
+
+/**
+ * One row of §50's table on the wire (#77).
+ *
+ * The repository's row plus §40's reading of it, and nothing else. It is not
+ * a `ResidentPayload` with fields removed: it is a different and smaller
+ * thing, because §50's columns are fewer than §39's fields and a list is the
+ * last place a contact detail or an address should travel to be hidden by CSS
+ * (§73). A caller who wants the record opens the record.
+ *
+ * There is therefore no `mobileNumber` here and no question for
+ * `maySeeMobileNumber` to answer — §51's "where permitted" is the resident's
+ * own page's, one record at a time. #79 adds column *visibility*, which is
+ * the browser choosing among the columns below and never a request for more
+ * of them.
+ */
+export type ResidentListItemPayload = ResidentListRow & {
+  /**
+   * §40's derived age, age group, minor status and senior citizen status, as
+   * of the day the response was built (ADR-0020, #75).
+   *
+   * Derived once per request for the whole page and applied per row, never
+   * resolved per row: the thresholds are the municipality's and live in
+   * `system_settings`, so a per-row derivation would be a settings query per
+   * resident. `residentListPayload` below is what enforces that, by taking
+   * the basis rather than reaching for one.
+   */
+  classification: ResidentClassification;
+};
+
+/**
+ * What `GET /api/residents` answers with: one page, how many rows the query
+ * matched, and the window it actually used (§50, §82).
+ *
+ * `limit` and `offset` are echoed back from the repository's answer rather
+ * than from the request, because they can differ: a page size above §82's
+ * ceiling is refused by the contract and falls back to the ordinary page, so
+ * a caller that asked for a thousand rows is served twenty and these say so.
+ * The pagination control renders "showing 21–40 of 137" from them, and
+ * reading them off the request instead would eventually describe a page
+ * nobody was served.
+ */
+export type ResidentListPayload = {
+  residents: ResidentListItemPayload[];
+  total: number;
+  limit: number;
+  offset: number;
+};
+
+/**
+ * One row as a caller sees it, classified against the basis the handler
+ * resolved.
+ *
+ * `residentPayload`'s shape, for `residentPayload`'s reason: the
+ * classification is handed in rather than derived, so nothing here needs a
+ * tenant or a database and this file keeps its property of importing no value
+ * at all (see the note at the top). Applied to a page of rows it forces the
+ * caller to resolve **one** basis per request and map it — which is what
+ * keeps every age on one page an age on the same day, and what keeps a page
+ * of residents from becoming a page of settings queries (ADR-0020).
+ *
+ * A row and not a page, because the mapping is one line at the call site and
+ * a function that took the whole page would be a second place the "one basis"
+ * rule lived.
+ */
+export function residentListItemPayload(
+  row: ResidentListRow,
+  { classification }: { classification: ResidentClassification },
+): ResidentListItemPayload {
+  return { ...row, classification };
 }

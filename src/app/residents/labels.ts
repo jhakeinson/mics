@@ -63,3 +63,30 @@ export const RESIDENT_STATUS_LABELS = {
   ARCHIVED: "Archived",
   MERGED: "Merged",
 } as const satisfies Record<string, string>;
+
+/**
+ * A resident's full name as it was entered, in the order a Philippine form
+ * prints it (§39).
+ *
+ * Here rather than beside either surface, for this file's own reason: the
+ * resident's page and §50's table both render one, and two copies would put
+ * two spellings of the same person's name on two screens the first time a
+ * suffix or a middle name is handled differently.
+ *
+ * Not the normalized name, which is unaccented, punctuation-stripped and
+ * token-sorted, and is matching machinery rather than a name (ADR-0007). That
+ * column never leaves the database.
+ *
+ * The parts rather than a payload, so both the list row and the record — which
+ * are different types carrying the same four fields — can be named by it.
+ */
+export function residentFullName(parts: {
+  firstName: string;
+  middleName: string | null;
+  lastName: string;
+  suffix: string | null;
+}): string {
+  return [parts.firstName, parts.middleName, parts.lastName, parts.suffix]
+    .filter((part): part is string => part !== null && part.length > 0)
+    .join(" ");
+}

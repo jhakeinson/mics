@@ -3,12 +3,85 @@ import { readJsonBody } from "@/lib/api/body";
 import { apiSuccess } from "@/lib/api/response";
 import { apiRoute } from "@/lib/api/route";
 import { revalidateTenantCache } from "@/lib/api/tenant-cache";
-import { registerResident, resolveClassificationBasis } from "@/modules/residents";
+import {
+  listResidents,
+  registerResident,
+  resolveClassificationBasis,
+} from "@/modules/residents";
 import { classifyOnBasis } from "@/modules/residents/classification";
 import { registerResidentInput } from "@/modules/residents/contract";
+import { residentListQuery } from "@/modules/residents/list-contract";
 
-import { maySeeMobileNumber, requireResidentRegistrar } from "./authorize";
-import { residentPayload, type ResidentPayload } from "./payload";
+import {
+  maySeeMobileNumber,
+  requireResidentReader,
+  requireResidentRegistrar,
+} from "./authorize";
+import {
+  residentListItemPayload,
+  residentPayload,
+  type ResidentListPayload,
+  type ResidentPayload,
+} from "./payload";
+
+/**
+ * One page of the municipality's registry (PRD §50, §50.1, §82; #77).
+ *
+ * There is no municipality and no barangay anywhere in this request. The
+ * repository applies the tenant predicate *and* the actor's scope itself from
+ * the resolved context (§61, CODING_STANDARDS 1.1, 1.2), and
+ * `residentListQuery` has no field naming either — zod strips what it does not
+ * name, so a `municipalityId` or a `barangayId` a caller appends to the query
+ * string takes no part in the answer (§14, §80). A barangay employee's page is
+ * their own barangay's residents because of the predicate, and a resident of
+ * another municipality cannot appear however the request is shaped.
+ *
+ * The window, the order and the row set are all the query's work
+ * (CODING_STANDARDS 4.7). Nothing here reads a municipality's residents and
+ * slices them: at §82's scale that is slow, and it hands the process rows the
+ * caller may not be entitled to hold.
+ *
+ * The parse cannot fail. Every field of the contract carries its own fallback,
+ * so a hand-edited or malformed parameter yields the first page rather than a
+ * 422 — which is also what lets the page render sort links against the same
+ * schema without an error boundary for the address.
+ *
+ * **One classification basis for the whole page**, resolved here and applied
+ * through the pure `classifyOnBasis` — so the page costs one settings read
+ * however many rows it holds, and every age on it is an age on the same day
+ * (ADR-0020, #75; `residentListItemPayload` is the shape that enforces it).
+ *
+ * The two reads run concurrently and are deliberately not folded into one
+ * query: the thresholds are a bounded pair of settings rows and the residents
+ * are tenant data narrowed by the actor's scope, and joining them would put
+ * the tenant's configuration inside a query whose predicate exists to keep
+ * rows apart.
+ *
+ * The pooled `db`: a read opens no transaction (CODING_STANDARDS 4.3).
+ */
+export const GET = apiRoute(async (context, request) => {
+  const scoped = await requireResidentReader(context);
+
+  const query = residentListQuery.parse(
+    Object.fromEntries(new URL(request.url).searchParams),
+  );
+  const [page, basis] = await Promise.all([
+    listResidents(scoped, db, query),
+    resolveClassificationBasis(scoped, db),
+  ]);
+
+  return apiSuccess<ResidentListPayload>({
+    residents: page.residents.map((row) =>
+      residentListItemPayload(row, {
+        classification: classifyOnBasis(row.dateOfBirth, basis),
+      }),
+    ),
+    total: page.total,
+    // The repository's window and not the request's; see `ResidentListPayload`.
+    limit: page.limit,
+    offset: page.offset,
+  });
+});
 
 /**
  * Registering a resident (PRD §38, §45, §62) — the registry's first write,

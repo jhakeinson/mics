@@ -1,8 +1,9 @@
 /**
  * The residents module's public surface (PRD §38, §66).
  *
- * `contract.ts`, `calendar.ts`, `classification.ts`, `normalization.ts` and
- * `resident-code.ts` are deliberately not re-exported through here. They are
+ * `contract.ts`, `list-contract.ts`, `calendar.ts`, `classification.ts`,
+ * `normalization.ts` and `resident-code.ts` are deliberately not re-exported
+ * through here. They are
  * the files the registration form's `"use client"` code and the tests import, and a barrel that also re-exports
  * the repository would pull the database client and the `pg` driver into the
  * browser bundle (CODING_STANDARDS 6.6). A client component imports
@@ -39,7 +40,10 @@ export { resolveClassificationBasis } from "./thresholds";
 export type { ResidentClassificationBasis } from "./classification";
 export {
   findResident,
+  listResidents,
   type CivilStatus,
+  type ResidentListRow,
+  type ResidentPage,
   type ResidentRecord,
   type ResidentSex,
   type ResidentStatus,

@@ -11,6 +11,7 @@ import {
   AGE_GROUP_LABELS,
   CIVIL_STATUS_LABELS,
   RESIDENT_STATUS_LABELS,
+  residentFullName,
   SEX_LABELS,
 } from "../labels";
 
@@ -111,29 +112,13 @@ function DetailCard({
   );
 }
 
-/**
- * The resident's full name as it was entered, in the order a Philippine form
- * prints it — not the normalized one, which is sorted tokens and is machinery
- * (ADR-0007).
- */
-function fullName(resident: ResidentPayload): string {
-  return [
-    resident.firstName,
-    resident.middleName,
-    resident.lastName,
-    resident.suffix,
-  ]
-    .filter((part): part is string => typeof part === "string" && part.length > 0)
-    .join(" ");
-}
-
 export function ResidentDetail({ resident }: { resident: ResidentPayload }) {
   return (
     <>
       <header className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="text-3xl font-semibold tracking-tight">
-            {fullName(resident)}
+            {residentFullName(resident)}
           </h1>
           <Badge variant="secondary">{RESIDENT_STATUS_LABELS[resident.status]}</Badge>
         </div>
