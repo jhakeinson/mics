@@ -12,17 +12,25 @@ import {
 } from "./fixtures/clerk-session";
 
 /**
- * Ticket #73 in a browser (PRD §38, §39, §45, §43): a barangay employee opens
- * the registration form, saves, and lands on that resident's own page — with
- * the code the system allocated on it, and #75's derived age group beside the
- * date of birth that produced it (§40).
+ * Tickets #73 and #77 in a browser (PRD §38, §39, §45, §43, §50): a barangay
+ * employee opens the registration form, saves, lands on that resident's own
+ * page — with the code the system allocated on it, and #75's derived age group
+ * beside the date of birth that produced it (§40) — and then finds the same
+ * person in the registry (§50).
  *
  * The claim this run makes that no other suite can. The integration suite
- * proves the route writes the row, allocates the code and refuses everybody
- * else; the unit suite proves each page renders what it is handed. What only a
- * browser shows is the loop closing: a form posted over HTTP, a `201` carrying
- * an id nobody typed, a client-side navigation to a page that did not exist a
- * moment ago, and a server render of the record that was actually written.
+ * proves the route writes the row, allocates the code, orders and pages the
+ * registry and refuses everybody else; the unit suite proves each page renders
+ * what it is handed. What only a browser shows is the loop closing: a form
+ * posted over HTTP, a `201` carrying an id nobody typed, a client-side
+ * navigation to a page that did not exist a moment ago, a server render of the
+ * record that was actually written — and that same record turning up in a list
+ * the clerk did not write, reached by an address they can share.
+ *
+ * The list half is deliberately in this journey rather than in a spec of its
+ * own: "and then finds it in the list" is only a claim if the resident it
+ * finds is the one this run registered, and a second spec would have to
+ * register one to have something to look for.
  *
  * It leaves a resident behind in whatever database the run points at, which is
  * the Neon **dev** branch (`playwright.config.ts` reads `.env`). That is
@@ -74,6 +82,7 @@ import {
 const CAPABILITY = RESIDENT_REGISTRY_FLAG;
 
 const FORM = "/residents/new";
+const REGISTRY = "/residents";
 
 /**
  * The employee the journey drives as.
@@ -187,7 +196,42 @@ test.describe("registering a resident", () => {
     await page.getByRole("option", { name: option, exact: true }).click();
   }
 
-  test("fills the form, saves, and lands on the resident's own page", async ({
+  /**
+   * Walks the registry looking for one surname, following the pagination the
+   * way a person would.
+   *
+   * A walk rather than a jump to a known page, because the dev branch
+   * accumulates residents and page one is not where the newest one lands: the
+   * registry's resting order is alphabetical (§50), not by registration. The
+   * cap is what keeps a failure a failure rather than a hang — #78's search is
+   * the ticket that makes this one request.
+   */
+  async function findInRegistry(page: Page, surname: string): Promise<boolean> {
+    await page.goto("/residents?sort=name&direction=asc&limit=100");
+
+    await expect(
+      page.getByRole("heading", { name: "Residents", level: 1 }),
+    ).toBeVisible();
+
+    for (let visited = 0; visited < 25; visited += 1) {
+      if ((await page.getByText(surname).count()) > 0) {
+        return true;
+      }
+
+      const next = page.getByRole("link", { name: "Next" });
+
+      if ((await next.count()) === 0) {
+        return false;
+      }
+
+      await next.click();
+      await page.waitForLoadState("networkidle");
+    }
+
+    return false;
+  }
+
+  test("fills the form, saves, and finds the resident in the registry", async ({
     browser,
   }) => {
     const platform = await signedInAtPlatform(browser);
@@ -264,6 +308,39 @@ test.describe("registering a resident", () => {
 
       expect(reloaded?.status()).toBe(200);
       await expect(page.getByText(/RES-\d{6}/)).toBeVisible();
+
+      // #77: the same person, in the list. Nothing here typed a name into a
+      // filter — the rows are the server's answer to an address, and the one
+      // this run wrote is among them.
+      expect(
+        await findInRegistry(page, SURNAME),
+        `${SURNAME} was registered but is not in the registry`,
+      ).toBe(true);
+
+      // §50's columns, on the row that was just written: the barangay it was
+      // filed in without anyone choosing it, and §40's classification, which
+      // is derived as the page is read and stored nowhere (ADR-0020).
+      const registryRow = page.getByRole("row").filter({ hasText: SURNAME });
+
+      await expect(registryRow).toHaveCount(1);
+      await expect(registryRow).toContainText("1990-01-15");
+      await expect(registryRow).toContainText("Adult");
+      await expect(registryRow).toContainText(/RES-\d{6}/);
+
+      // The window and the order are in the address, so the view is
+      // shareable: a reload of whatever page the walk ended on comes back as
+      // the same page, with the same resident on it (§50.1).
+      const shared = page.url();
+      const revisited = await page.goto(shared);
+
+      expect(revisited?.status()).toBe(200);
+      await expect(page.getByRole("row").filter({ hasText: SURNAME })).toHaveCount(1);
+
+      // And the sort is a link rather than client state: clicking a column
+      // header changes the address, which is what a colleague would be sent.
+      await page.getByRole("link", { name: "Sort by date of birth" }).click();
+      await page.waitForURL(/sort=dateOfBirth/);
+      expect(new URL(page.url()).searchParams.get("direction")).toBe("asc");
     } finally {
       await tenant.close();
     }
@@ -272,12 +349,13 @@ test.describe("registering a resident", () => {
 
 /**
  * The half that needs no credential, so the nightly run keeps proving it: the
- * registration form is behind a session like every other tenant surface.
+ * registry and the registration form are behind a session like every other
+ * tenant surface.
  *
  * A weaker claim than the signed-in journey above — the proxy redirects before
  * anything is resolved — but it is the one that would break silently if
- * `/residents` were ever added to `PROXY_UNGATED_ROUTE_PATTERNS`, and this is
- * the surface that writes resident data.
+ * `/residents` were ever added to `PROXY_UNGATED_ROUTE_PATTERNS`, and these are
+ * the surfaces that write and read resident data.
  */
 test("a visitor with no session cannot reach the registration form", async ({ page }) => {
   await page.goto(FORM);
@@ -286,4 +364,11 @@ test("a visitor with no session cannot reach the registration form", async ({ pa
   await expect(
     page.getByRole("heading", { name: "Register a resident", level: 1 }),
   ).toHaveCount(0);
+});
+
+test("a visitor with no session cannot reach the registry", async ({ page }) => {
+  await page.goto(REGISTRY);
+
+  await expect(page).toHaveURL(/\/sign-in/);
+  await expect(page.getByRole("heading", { name: "Residents", level: 1 })).toHaveCount(0);
 });

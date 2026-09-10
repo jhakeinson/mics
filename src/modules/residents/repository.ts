@@ -1,4 +1,5 @@
-import { eq, isNull } from "drizzle-orm";
+import { asc, count, desc, eq, isNull, type SQL } from "drizzle-orm";
+import type { PgColumn } from "drizzle-orm/pg-core";
 
 import type { SchemaDatabase } from "@/db/client";
 import {
@@ -17,6 +18,11 @@ import type {
 } from "@/lib/auth/tenant-request-context";
 
 import type { RegisterResidentInput } from "./contract";
+import {
+  MAX_RESIDENT_PAGE_SIZE,
+  type ResidentListQuery,
+  type ResidentSort,
+} from "./list-contract";
 import { normalizePhone, normalizeResidentName } from "./normalization";
 import { formatResidentCode } from "./resident-code";
 
@@ -145,6 +151,200 @@ export async function findResident(
     .limit(1);
 
   return row ?? null;
+}
+
+/**
+ * One row of §50's table.
+ *
+ * Narrower than `ResidentRecord` on purpose, and the difference is §73's data
+ * minimization rather than an optimization: §50's columns are the name, the
+ * date of birth, the age, the sex, the barangay, the classification and the
+ * status, so the address, the email and the mobile number have no cell to
+ * appear in and are not sent. A page of two hundred residents is the last
+ * place a contact detail should travel to be discarded by CSS — the resident's
+ * own page is where §51's "mobile number where permitted" is answered, one
+ * record at a time, and `maySeeMobileNumber` is the question asked there.
+ *
+ * The derived age and classification are absent too, and for the opposite
+ * reason: they are not columns at all. The route resolves one basis per
+ * request and derives them on the way out (ADR-0020, #75), which is what
+ * keeps a page of rows from becoming a page of queries.
+ *
+ * `residentCode` travels because §43's identifier is what a person reads a
+ * row back by, and `id` because the row links to the resident's own page.
+ */
+export type ResidentListRow = {
+  id: string;
+  residentCode: string;
+  barangayId: string;
+  barangayName: string;
+  firstName: string;
+  middleName: string | null;
+  lastName: string;
+  suffix: string | null;
+  dateOfBirth: string;
+  sex: ResidentSex;
+  status: ResidentStatus;
+};
+
+const LIST_COLUMNS = {
+  id: residents.id,
+  residentCode: residents.residentCode,
+  barangayId: residents.barangayId,
+  barangayName: barangays.name,
+  firstName: residents.firstName,
+  middleName: residents.middleName,
+  lastName: residents.lastName,
+  suffix: residents.suffix,
+  dateOfBirth: residents.dateOfBirth,
+  sex: residents.sex,
+  status: residents.status,
+};
+
+/**
+ * What one of §50's sort keys is an order over.
+ *
+ * `columns` rather than a column, because a name is two of them and a tie on
+ * the surname alone would order two households arbitrarily between reloads.
+ * `inverted` is how the derived `age` key reaches a stored column: age is a
+ * strictly decreasing function of `date_of_birth` on a given day, so ages
+ * ascending is dates of birth descending. Expressed as a flag on the ordering
+ * rather than as a separate branch in `residentOrder`, so the arithmetic of
+ * §40 stays in `./classification.ts` and this file only knows which way round
+ * to read the column (ADR-0020).
+ */
+type ResidentOrdering = {
+  readonly columns: readonly PgColumn[];
+  readonly inverted?: boolean;
+};
+
+/**
+ * §50's sortable columns, mapped to the order each one is. Total over the
+ * contract's closed set, so a key added there is a compile error here rather
+ * than a silent fallback to whatever order the database returned.
+ */
+const RESIDENT_ORDERINGS: Readonly<Record<ResidentSort, ResidentOrdering>> = {
+  name: { columns: [residents.lastName, residents.firstName] },
+  dateOfBirth: { columns: [residents.dateOfBirth] },
+  age: { columns: [residents.dateOfBirth], inverted: true },
+  sex: { columns: [residents.sex] },
+  barangay: { columns: [barangays.name] },
+  status: { columns: [residents.status] },
+};
+
+/**
+ * **The one place the registry decides what order to answer in** (§50.1).
+ *
+ * One function rather than an `orderBy` written at the call site, because
+ * #78's relevance ordering replaces exactly this: while a search term is
+ * present the order is `pg_trgm` similarity to the term and the column sort
+ * does not apply, which is a change to what this returns and to nothing else.
+ *
+ * The last term is always the id, and it is not decoration. Every key above
+ * has ties — two residents share a surname, a sex, a status, a status and a
+ * barangay — and a page boundary falling inside a tie would repeat one row on
+ * the next page and drop another entirely, because `LIMIT`/`OFFSET` over an
+ * unstable order is not a partition of the rows. The id is UUID v7, so the
+ * tiebreak is registration order (ADR-0003) rather than something arbitrary.
+ */
+function residentOrder(query: ResidentListQuery): SQL[] {
+  const { columns, inverted = false } = RESIDENT_ORDERINGS[query.sort];
+  const ascending = (query.direction === "asc") !== inverted;
+  const term = ascending ? asc : desc;
+
+  return [...columns.map((column) => term(column)), asc(residents.id)];
+}
+
+/**
+ * One page of §50's table, and how many rows the query matched (§50, §82).
+ *
+ * The window is on the answer rather than left implicit, because it is the
+ * window that was *used* and not necessarily the one that was asked for: the
+ * page-size ceiling is re-applied below, so a request for a thousand rows is
+ * answered with a page and a `limit` saying how big it actually was. A caller
+ * rendering "showing 21–40 of 137" from the request rather than from the
+ * answer would eventually be describing a page nobody was served.
+ */
+export type ResidentPage = {
+  readonly residents: readonly ResidentListRow[];
+  /**
+   * How many rows the query matched, not how many this page holds — counted
+   * in the database beside the window rather than derived from the page,
+   * because a page cannot know whether there is another one.
+   */
+  readonly total: number;
+  readonly limit: number;
+  readonly offset: number;
+};
+
+/**
+ * The tenant's residents, within the actor's scope, ordered and paged (§50,
+ * §61, §82).
+ *
+ * **`actorScoped`, and nothing in `query` can widen it.** The tenant is the
+ * hostname-resolved municipality and the barangay is the actor's own scope,
+ * both applied here from the context rather than by a caller (§14, §22.1,
+ * CODING_STANDARDS 1.1, 1.2) — and `ResidentListQuery` has no field naming
+ * either, so there is no request-shaped way to reach another municipality's
+ * residents or another barangay's. A barangay employee's page is their own
+ * barangay's rows because of this predicate, not because anything was hidden
+ * after the fact (§50.1's own words, §52).
+ *
+ * **Everything that shapes the answer happens in SQL**: the predicate, the
+ * order and the window (CODING_STANDARDS 4.7). Nothing reads a municipality's
+ * residents and slices them, which at §82's scale would be slow and would
+ * also mean handing a process rows the caller is not entitled to hold.
+ *
+ * The predicate composes by construction — `actorScoped` is variadic and the
+ * conditions below are just more arguments — which is the seam #79's filters
+ * are added at. Each becomes one more `SQL` in that call, and none of them
+ * can remove the two that came first.
+ *
+ * Soft-deleted rows are excluded, exactly as `findResident` excludes them
+ * (§47): Phase 7 owns archival and restoration, and #79 owns the
+ * active/archived filter that will make this a choice rather than a
+ * constant. Until then an archived resident is not a resident this list
+ * answers with.
+ *
+ * The count is its own query over the same predicate rather than a window
+ * function beside the rows, and it runs concurrently with them. It does not
+ * need the barangay join: the join exists to name the barangay and to order
+ * by its name, and both are properties of a row rather than of the set.
+ */
+export async function listResidents(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+  query: ResidentListQuery,
+): Promise<ResidentPage> {
+  const where = actorScoped(context, residents, isNull(residents.deletedAt));
+  // Re-applied rather than trusted from the boundary, as `listMunicipalityUsers`
+  // re-applies it: §82's ceiling is a property of the query, not of the
+  // request, so a caller that reached this function by another road is bounded
+  // too (CODING_STANDARDS 4.7).
+  const limit = Math.min(query.limit, MAX_RESIDENT_PAGE_SIZE);
+
+  const [rows, [counted]] = await Promise.all([
+    db
+      .select(LIST_COLUMNS)
+      .from(residents)
+      // Inner, as `findResident`'s is, and for the same reason:
+      // `residents.barangay_id` is `notNull` and references a barangay of the
+      // same municipality, so a resident with no barangay is not a row this
+      // table can hold.
+      .innerJoin(barangays, eq(barangays.id, residents.barangayId))
+      .where(where)
+      .orderBy(...residentOrder(query))
+      .limit(limit)
+      .offset(query.offset),
+    db.select({ total: count() }).from(residents).where(where),
+  ]);
+
+  return {
+    residents: rows,
+    total: Number(counted?.total ?? 0),
+    limit,
+    offset: query.offset,
+  };
 }
 
 /**
