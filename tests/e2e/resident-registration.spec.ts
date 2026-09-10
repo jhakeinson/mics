@@ -14,7 +14,8 @@ import {
 /**
  * Ticket #73 in a browser (PRD §38, §39, §45, §43): a barangay employee opens
  * the registration form, saves, and lands on that resident's own page — with
- * the code the system allocated on it.
+ * the code the system allocated on it, and #75's derived age group beside the
+ * date of birth that produced it (§40).
  *
  * The claim this run makes that no other suite can. The integration suite
  * proves the route writes the row, allocates the code and refuses everybody
@@ -249,6 +250,13 @@ test.describe("registering a resident", () => {
       // one thing on the page that is the *label* rather than the instance's
       // own data.
       await expect(page.getByText("Barangay", { exact: true })).toBeVisible();
+
+      // §40's reading, which nobody typed and nothing stored: the date of
+      // birth went in, and the age group came back off the municipality's own
+      // thresholds (#75, ADR-0020). Asserted on the group rather than on the
+      // number, so the case does not expire on a birthday.
+      await expect(page.getByText("Age group", { exact: true })).toBeVisible();
+      await expect(page.getByText("Adult", { exact: true })).toBeVisible();
 
       // And a reload of the same address is the same record: the page is the
       // server's answer to the URL rather than state left over from the form.

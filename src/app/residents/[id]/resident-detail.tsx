@@ -8,6 +8,7 @@ import {
 } from "@/components/ui/card";
 
 import {
+  AGE_GROUP_LABELS,
   CIVIL_STATUS_LABELS,
   RESIDENT_STATUS_LABELS,
   SEX_LABELS,
@@ -29,6 +30,14 @@ import {
  * gave no number", and collapsing them would make the system claim the second
  * when it meant the first.
  *
+ * §40's age, age group and minor/senior reading come from
+ * `resident.classification`, which the route derived for the day of the
+ * request (ADR-0020). Nothing is computed here and there is deliberately
+ * nothing to compute: the thresholds are the municipality's and live in the
+ * database, so a component that worked an age out from the date of birth
+ * would be §40 implemented a second time, in the one place that cannot see
+ * what it depends on.
+ *
  * No colour literals and no palette classes — everything resolves through the
  * design tokens, so a municipality's branding reaches this page like any other
  * (CODING_STANDARDS 6.2, §17.2).
@@ -36,6 +45,32 @@ import {
 
 /** The em dash a Filipino form uses for "nothing was recorded here". */
 const NOT_RECORDED = "—";
+
+/**
+ * §40's ages, in words rather than as a bare number.
+ *
+ * The unit is on the value because the row beside it is a date: "36" next to
+ * "15 January 1990" reads for a moment like part of the date. A negative age
+ * cannot arise from a record `registerResidentInput` accepted, so there is no
+ * case for one here — if one ever appeared it would render as what it is,
+ * which is the legible symptom the pure module documents.
+ */
+function ageInYears(age: number): string {
+  return age === 1 ? "1 year" : `${age} years`;
+}
+
+/**
+ * §40's minor and senior citizen statuses, which are booleans and are
+ * rendered as the words a clerk would say.
+ *
+ * Explicit rows rather than a badge that is only present when true: "no badge"
+ * is indistinguishable from "the page did not answer", and a staff member
+ * confirming whether a resident is entitled to a senior citizen's discount
+ * needs the negative stated (§40, story 7).
+ */
+function yesOrNo(value: boolean): string {
+  return value ? "Yes" : "No";
+}
 
 function DetailRow({ label, value }: { label: string; value: string | null }) {
   return (
@@ -49,9 +84,13 @@ function DetailRow({ label, value }: { label: string; value: string | null }) {
 function DetailCard({
   title,
   rows,
+  footnote,
 }: {
   title: string;
   rows: readonly { label: string; value: string | null }[];
+  /** A caption below the list, for a card whose values are not all facts
+   * somebody entered. Absent on the cards where every row is. */
+  footnote?: string;
 }) {
   return (
     <Card>
@@ -64,6 +103,9 @@ function DetailCard({
             <DetailRow key={row.label} label={row.label} value={row.value} />
           ))}
         </dl>
+        {footnote === undefined ? null : (
+          <p className="pt-4 text-xs text-muted-foreground">{footnote}</p>
+        )}
       </CardContent>
     </Card>
   );
@@ -111,12 +153,35 @@ export function ResidentDetail({ resident }: { resident: ResidentPayload }) {
 
       <DetailCard
         title="Identity"
+        /*
+          The day the four derived rows above were read against, said out
+          loud. §40's whole claim is "correct on the day it is read", and a
+          page that showed an age without the day it was an age on would be
+          asking to be believed rather than checked — including by a person
+          looking at a printout a week old.
+        */
+        footnote={`Age and classification derived on ${resident.classification.asOf}.`}
         rows={[
           { label: "First name", value: resident.firstName },
           { label: "Middle name", value: resident.middleName },
           { label: "Last name", value: resident.lastName },
           { label: "Suffix", value: resident.suffix },
           { label: "Date of birth", value: resident.dateOfBirth },
+          // §40's four derived facts, immediately below the column they
+          // come from. None was typed by anybody and none is stored.
+          {
+            label: "Age",
+            value: ageInYears(resident.classification.age),
+          },
+          {
+            label: "Age group",
+            value: AGE_GROUP_LABELS[resident.classification.ageGroup],
+          },
+          { label: "Minor", value: yesOrNo(resident.classification.isMinor) },
+          {
+            label: "Senior citizen",
+            value: yesOrNo(resident.classification.isSenior),
+          },
           { label: "Sex", value: SEX_LABELS[resident.sex] },
           {
             label: "Civil status",

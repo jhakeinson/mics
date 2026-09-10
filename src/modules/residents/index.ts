@@ -1,9 +1,9 @@
 /**
  * The residents module's public surface (PRD §38, §66).
  *
- * `contract.ts`, `normalization.ts` and `resident-code.ts` are deliberately
- * not re-exported through here. They are the files the registration form's
- * `"use client"` code and the tests import, and a barrel that also re-exports
+ * `contract.ts`, `calendar.ts`, `classification.ts`, `normalization.ts` and
+ * `resident-code.ts` are deliberately not re-exported through here. They are
+ * the files the registration form's `"use client"` code and the tests import, and a barrel that also re-exports
  * the repository would pull the database client and the `pg` driver into the
  * browser bundle (CODING_STANDARDS 6.6). A client component imports
  * `@/modules/residents/contract`; the server imports this.
@@ -16,12 +16,27 @@
  * nothing in the trail to say who did, or to spend a code outside the
  * transaction that is supposed to return it.
  */
+/**
+ * §40's *resolution* is here and §40's *arithmetic* is not, and the split is
+ * the seam #77 and #79 are written against (#75).
+ *
+ * `resolveClassificationBasis` reads `system_settings` and the environment, so
+ * it belongs to the server and to this barrel. The classification itself is
+ * pure — `./classification.ts`, importable by a page, a form or a test without
+ * a database — so it stays out, like the contract and the normalization beside
+ * it. A caller resolves one basis per request through here and applies it to
+ * every row through that file; there is no function anywhere that takes a
+ * resident and a database, which is what makes a per-row threshold query
+ * impossible to write by accident.
+ */
 export { RESIDENT_REGISTRY_FLAG } from "./capability";
 export {
   registerResident,
   RESIDENT_ENTITY_TYPE,
   RESIDENT_REGISTERED,
 } from "./registration";
+export { resolveClassificationBasis } from "./thresholds";
+export type { ResidentClassificationBasis } from "./classification";
 export {
   findResident,
   type CivilStatus,

@@ -5,6 +5,7 @@
 // scans files carrying the `"use client"` directive, so a value import added
 // here later would reach the browser bundle and fail `pnpm build` outside the
 // pull-request gate (CODING_STANDARDS 6.6).
+import type { ResidentClassification } from "@/modules/residents/classification";
 import type { ResidentRecord } from "@/modules/residents/repository";
 
 /**
@@ -28,6 +29,13 @@ import type { ResidentRecord } from "@/modules/residents/repository";
  * turn a `Date` into a string behind the type's back — the payload type is
  * what a caller parses, so it says string. `dateOfBirth` is already a string:
  * it is a calendar date, not an instant (see the column).
+ *
+ * `classification` is §40's four derived facts, stored nowhere and computed
+ * on the way out (ADR-0020). It travels on the payload rather than being
+ * derived by the page because the thresholds are the municipality's and live
+ * in the database, while a page reads through `serverApiFetch` and queries
+ * nothing of its own (ADR-0001, ADR-0004) — so every consumer reads one
+ * answer instead of each computing its own.
  */
 export type ResidentPayload = Omit<
   ResidentRecord,
@@ -47,6 +55,17 @@ export type ResidentPayload = Omit<
    * third, "you are not entitled to know" (§73, CODING_STANDARDS 7.2).
    */
   mobileNumber?: string | null;
+  /**
+   * §40's derived age, age group, minor status and senior citizen status, as
+   * of the day the response was built.
+   *
+   * Not optional and not nullable: every resident has a `date_of_birth`, so
+   * there is always a classification, and a caller entitled to the record is
+   * entitled to the reading. `asOf` inside it is the day it was derived on —
+   * on the wire so a consumer can tell which day an answer belongs to, and on
+   * the page so a person can.
+   */
+  classification: ResidentClassification;
 };
 
 /**
@@ -57,10 +76,25 @@ export type ResidentPayload = Omit<
  * builder that read a permission itself would be a second place the rule
  * lived. The argument is required, so a new surface cannot serialize a
  * resident without answering the question (CODING_STANDARDS 1.6).
+ *
+ * `classification` is passed in for the same shape of reason and a different
+ * one. §40's thresholds are the municipality's and live in `system_settings`,
+ * so a builder that derived the reading itself would need a tenant and a
+ * database — and would reach for them once per resident, which is exactly
+ * what #77's page of rows must not do. Handed in, it forces the caller to
+ * resolve one basis per request (`resolveClassificationBasis`) and apply it
+ * per row (`classifyOnBasis`), and it keeps this file free of any value
+ * import at all, which is what the note at the top is about.
  */
 export function residentPayload(
   record: ResidentRecord,
-  { mobileNumberVisible }: { mobileNumberVisible: boolean },
+  {
+    mobileNumberVisible,
+    classification,
+  }: {
+    mobileNumberVisible: boolean;
+    classification: ResidentClassification;
+  },
 ): ResidentPayload {
   const { mobileNumber, createdAt, updatedAt, ...rest } = record;
 
@@ -68,6 +102,7 @@ export function residentPayload(
     ...rest,
     createdAt: createdAt.toISOString(),
     updatedAt: updatedAt.toISOString(),
+    classification,
     // Spread of an empty object, so the key is absent rather than present and
     // undefined: `JSON.stringify` drops an undefined value, but the type would
     // still say the field was part of this response.

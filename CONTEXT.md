@@ -46,6 +46,38 @@ lowercased, tokens sorted. The single form both search and duplicate detection
 compare against.
 _Avoid_: Slug, canonical name, search key
 
+**Derived Classification**:
+§40's four readings of a resident — age, **age group**, minor status, senior
+citizen status — computed from `date_of_birth` at the moment of a read and
+stored nowhere. Not entered by anybody and not a column: a birthday and a
+threshold change would each make a stored value wrong, and the second would
+make it wrong for a whole tenant at once (ADR-0020).
+_Avoid_: Age flag, classification field, computed column, status (that is
+§47's lifecycle)
+
+**Age Group**:
+Which of `MINOR`, `ADULT` or `SENIOR` a resident's age falls in under their own
+municipality's **classification thresholds**. A derivation, not a domain the
+database constrains — there is no enum and no column. "Senior citizen" is the
+word a person reads, because that is the term Philippine law and the discount
+counter use.
+_Avoid_: Age bracket, age band, category, cohort
+
+**Classification Thresholds**:
+The pair of ages §40 makes configurable — the oldest age still a minor and the
+youngest already a senior citizen — resolved for one municipality from its own
+`system_settings` row, the platform default row behind it, and the environment
+behind that (ADR-0020). One municipality's are not another's, which is what a
+stored classification could not survive.
+_Avoid_: Age limits, cut-offs, config (says nothing about whose)
+
+**Classification Basis**:
+The thresholds that apply plus the calendar day a derivation is read against,
+resolved **once per request** and applied to every row of it. What keeps a page
+of residents from becoming a page of queries, and what keeps a list rendered
+across midnight from showing two answers to one resident's age.
+_Avoid_: Settings, context (that is the **request context**), options
+
 **Role Permission Matrix**:
 Which of §21.3's permissions each of §21.2's four organization roles holds.
 Declared in `@/lib/authorization/role-matrix`, and the Clerk instance is

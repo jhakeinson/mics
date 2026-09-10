@@ -124,6 +124,8 @@ const QUERY_BUILDERS: Record<string, string> = {
     "a repository, which applies it: the scope chosen for somebody who has no `users` row yet (#66, ADR-0017). Its request-time writes take the context and filter by it; its webhook-side reads and writes take the municipality `findMunicipalityIdByClerkOrgId` resolved from the organization id Clerk signed, for the same reason the mirror's writer does. `discardPendingInvitation` is the one function with no tenant predicate, and it is keyed by Clerk's own invitation id from a Svix-verified payload — the revocation event names an invitation and nothing a tenant is resolved from",
   "src/modules/residents/repository.ts":
     "a repository, which applies it: the registry's own rows, narrowed by the tenant *and* by the actor's barangay scope through `actorScoped`, on the reads as well as the write — a resident id is unguessable but unguessability is not an access rule (#73, §39, §61, §79). The counter it allocates a code from is tenant-owned too, and `tenantOwned` is what makes `SELECT … FOR UPDATE` reach one municipality's row and no other's",
+  "src/modules/settings/repository.ts":
+    "a repository, which applies it: `system_settings` holds a platform default row and a municipality's own value for the same key, so a tenant's applicable settings are both — which `tenantOwnedOrGlobal` is for, exactly as it is for §29's flags (#75, §40, §58)",
   "src/modules/feature-flags/repository.ts":
     "a repository, which applies it: a tenant's applicable flags are its own overrides plus the platform-wide defaults it inherits, which `tenantOwnedOrGlobal` is for (#48, §29)",
 };
