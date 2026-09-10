@@ -195,16 +195,12 @@ export function mayRegisterResidents(context: RequestContext): boolean {
  * The edit's pairing as a question, for the page that decides whether to offer
  * the surface at all (#74).
  *
- * Any scope rather than a barangay one, matching `requireResidentEditor`
- * exactly: a municipal administrator may edit, and a page that demanded a
- * barangay scope here would hide a link to a form the route would have
- * accepted. The scope is still required, because an actor with none reaches no
- * rows (§56.1, CODING_STANDARDS 1.4) and would meet a refusal on every save.
- *
- * It does not say whether *this* resident is editable by them — the record's
- * barangay decides that, and the route's own predicate is what answers it. A
- * page reached for a resident the actor's scope does not cover has already
- * been refused the read (§79), so the question does not arise there.
+ * `requireResidentEditor`'s two checks and no third, so a page cannot hide a
+ * link to a form the route would have accepted, nor offer one it would refuse
+ * (CODING_STANDARDS 1.3, 1.6). It says nothing about whether *this* resident
+ * is editable by them: the record's barangay decides that, and the route's own
+ * predicate answers it — a page reached for a resident out of scope was
+ * already refused the read (§79).
  */
 export function mayEditResidents(context: RequestContext): boolean {
   return hasPermission(context, "org:resident:update") && context.scope !== null;

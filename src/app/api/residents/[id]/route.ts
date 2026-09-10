@@ -95,12 +95,11 @@ export const GET = apiRoute(
  * repository's scope predicate is what decides whether it names a row this
  * actor may touch (§14, §22.1, §61, CODING_STANDARDS 1.1, 1.2).
  *
- * An id from another municipality, one from a barangay out of scope, and one
- * that names nothing are one `null` from `editResident` and one `throw` here
- * — the same code path, and therefore the same status, body and headers
- * (§15, §79, CODING_STANDARDS 7.2). It is the same refusal the `GET` above
- * gives, which is what keeps "not readable" and "not updatable" from telling
- * a caller different things about the same id.
+ * §79 holds here the way it holds above: the three refusals are one `null`
+ * from `editResident` and one `throw`, so they cannot differ in status, body
+ * or headers — and they are the `GET`'s own refusal, which is what keeps "not
+ * readable" and "not updatable" from telling a caller different things about
+ * the same id.
  *
  * `transactionalDb()` rather than the pooled client: the update and its audit
  * row share one transaction, which the `neon-http` driver cannot open (§84,
@@ -122,11 +121,10 @@ export const PATCH = apiRoute(
       });
     }
 
-    // After the transaction, not before: a rollback must leave the cached
-    // reads describing the rows that are actually there. The `residents`
-    // section plus the tenant-wide tag ADR-0004 always flushes, so the
-    // resident's own page and #77's registry come back with the correction
-    // rather than the row it replaced.
+    // After the transaction, for the reason `POST /api/residents` gives. The
+    // `residents` section plus ADR-0004's tenant-wide tag, so the resident's
+    // own page and #77's registry come back with the correction rather than
+    // the row it replaced.
     revalidateTenantCache(scoped, ["residents"]);
 
     // Derived after the write, so the reading the caller is handed belongs to

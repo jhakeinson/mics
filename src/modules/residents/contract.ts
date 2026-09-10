@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { calendarDay, residentCalendarToday } from "./calendar";
+import type { ResidentName } from "./normalization";
 
 /**
  * What a barangay employee supplies about a resident (PRD §39, §45), as one
@@ -25,10 +26,10 @@ import { calendarDay, residentCalendarToday } from "./calendar";
  * columns are derived from the identity fields (ADR-0007), and the rest are
  * the system's record of the write rather than input to it.
  *
- * This file imports nothing but zod and `./calendar.ts`, which itself imports
- * nothing, so the `"use client"` form can import it without pulling the
- * repository and the database driver into the browser bundle
- * (CODING_STANDARDS 6.6). The calendar is shared rather than restated because
+ * This file imports nothing but zod, `./calendar.ts` and one erased type from
+ * `./normalization.ts`, both of which import nothing themselves, so the
+ * `"use client"` forms can import it without pulling the repository and the
+ * database driver into the browser bundle (CODING_STANDARDS 6.6). The calendar is shared rather than restated because
  * §40's derivation reads the same "today" this schema refuses a birth after
  * (#75) — two spellings of it would mean a form accepting a date of birth the
  * classification then reads as a negative age, for eight hours a day.
@@ -212,11 +213,10 @@ export type UpdateResidentInput = z.infer<typeof updateResidentInput>;
  * The identity fields `normalized_name` is built from (ADR-0007), named here
  * beside the contract they are keys of.
  *
- * Declared rather than inferred, and used by the repository to decide whether
- * a patch touched the name at all. `satisfies` ties it to the contract, so a
- * fifth identity part added to §39 is a compile error here rather than a
- * silently un-renormalized column — which would be a resident who is correct
- * on their own page and unfindable by §51's search.
+ * Declared rather than inferred, and read by the repository to decide whether
+ * a patch touched the name at all. `satisfies` ties each entry to a real §39
+ * field; what it does *not* do is notice a field that is missing, which is
+ * the direction that matters here — see the guard below it.
  */
 export const RESIDENT_NAME_FIELDS = [
   "firstName",
@@ -224,6 +224,31 @@ export const RESIDENT_NAME_FIELDS = [
   "lastName",
   "suffix",
 ] as const satisfies readonly (keyof RegisterResidentInput)[];
+
+/** A constraint that only `never` satisfies, so an inhabited argument fails. */
+type Exhausted<T extends never> = T;
+
+/**
+ * The tuple's *exhaustiveness*, as a compile error rather than a promise.
+ *
+ * `ResidentName` is what `normalizeResidentName` reads, so it is the honest
+ * anchor: a fifth identity part added to §39 has to be added there for the
+ * normalization to see it, and this resolves to that key rather than to
+ * `never` the moment it is not also in the tuple above. The constraint then
+ * refuses it.
+ *
+ * The failure it exists to prevent is quiet and expensive: a name field the
+ * repository does not watch is a field whose correction leaves
+ * `normalized_name` stale, giving a resident who is right on their own page
+ * and unfindable by §51's search — for every row corrected after the day the
+ * field was added.
+ *
+ * A type-only import, so the contract still reaches the browser carrying
+ * nothing but zod and two pure modules (CODING_STANDARDS 6.6).
+ */
+export type UnwatchedResidentNamePart = Exhausted<
+  Exclude<keyof ResidentName, (typeof RESIDENT_NAME_FIELDS)[number]>
+>;
 
 /**
  * §39's fields in the order the form shows them, grouped as §39 groups them.

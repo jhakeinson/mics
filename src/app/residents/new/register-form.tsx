@@ -20,15 +20,15 @@ import {
   type ResidentField,
 } from "@/modules/residents/contract";
 
+import { ResidentFieldInputs } from "../resident-fields";
 import {
   EMPTY_RESIDENT_VALUES,
-  ResidentFieldInputs,
   fieldMessages,
   reportWriteFailure,
   submittedValues,
   type ResidentFieldErrors,
   type ResidentFormValues,
-} from "../resident-fields";
+} from "../resident-form";
 
 /**
  * §45's form: identity, address and optional contact, then the resident's own

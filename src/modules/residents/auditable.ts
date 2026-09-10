@@ -1,4 +1,4 @@
-import type { AuditRecord } from "@/modules/audit";
+import { buildAuditDiff, type AuditDiff, type AuditRecord } from "@/modules/audit";
 
 import type { ResidentRecord } from "./repository";
 
@@ -37,12 +37,12 @@ import type { ResidentRecord } from "./repository";
  * presence of, or cleared a resident's contact number and who; the number
  * itself is read from the record, behind the permission that governs it.
  *
- * A consequence worth naming rather than discovering: an edit that replaces
- * one mobile number with another changes no key here, so §46's diff for it
- * names the other fields only — and an edit that changes *nothing but* the
- * number produces an audit row with no changed field at all. That is the trade
- * §73 asks for, and the row is still written, still attributed, and still
- * timestamped, so the fact that somebody edited the record is not lost.
+ * The presence flag alone is not enough for an *edit*, and that is what
+ * `auditableEditDiff` below exists for: replacing one number with another
+ * leaves the flag `true` on both sides, so a trail built from this projection
+ * alone would report an edit with no changed field at all. #74 asks the audit
+ * row to name the changed fields, so the field is named and only its value is
+ * withheld.
  */
 export function auditableResident(record: ResidentRecord): AuditRecord {
   return {
@@ -62,5 +62,64 @@ export function auditableResident(record: ResidentRecord): AuditRecord {
     email: record.email,
     mobileNumberRecorded: record.mobileNumber !== null,
     status: record.status,
+  };
+}
+
+/**
+ * What an auditor is told about a contact number that moved: that it did.
+ *
+ * A constant rather than an omission, because `previous_values` and
+ * `new_values` are read as a pair and a key present in one and absent from
+ * the other reads as "there was none" — which for a number replaced by
+ * another number is false. It is a marker and never a value: it does not
+ * shorten, hash or partially mask the number, because a fingerprint of an
+ * eleven-digit space is the number (§73).
+ */
+export const CONTACT_VALUE_WITHHELD = "[withheld]";
+
+/**
+ * §46's diff for an **edit**, with the contact number named but not disclosed
+ * (#74).
+ *
+ * The base diff is the two projections compared, which is what makes
+ * `changed_fields` name what actually moved rather than what the patch
+ * mentioned: a field resent with its current value is not a change, and a
+ * cleared optional detail is. On top of that, one field the projection
+ * deliberately cannot see: a number replaced by another number moves nothing
+ * in `auditableResident`, so it is added here, from the records themselves,
+ * with `CONTACT_VALUE_WITHHELD` on both sides.
+ *
+ * The result is the two halves of #74's requirement held apart rather than
+ * traded off: the row names every §39 field that changed, and the one value
+ * `org:audit:read` is not entitled to is the one value it does not carry.
+ *
+ * Only for an edit, and the asymmetry is real rather than an oversight. A
+ * registration has no "before", so `mobileNumberRecorded` *is* the whole fact
+ * there is to record — whether this registration captured a number — and
+ * adding a marker beside it would say the same thing twice in a row nobody
+ * can compare against anything.
+ */
+export function auditableEditDiff(
+  previous: ResidentRecord,
+  next: ResidentRecord,
+): AuditDiff | null {
+  const diff = buildAuditDiff(auditableResident(previous), auditableResident(next));
+
+  if (previous.mobileNumber === next.mobileNumber) {
+    return diff;
+  }
+
+  const changed = diff ?? { previousValues: {}, newValues: {}, changedFields: [] };
+
+  return {
+    previousValues: {
+      ...changed.previousValues,
+      mobileNumber: previous.mobileNumber === null ? null : CONTACT_VALUE_WITHHELD,
+    },
+    newValues: {
+      ...changed.newValues,
+      mobileNumber: next.mobileNumber === null ? null : CONTACT_VALUE_WITHHELD,
+    },
+    changedFields: [...changed.changedFields, "mobileNumber"],
   };
 }

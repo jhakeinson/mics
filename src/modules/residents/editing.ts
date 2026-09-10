@@ -1,8 +1,8 @@
 import type { SchemaDatabase } from "@/db/client";
 import type { ScopedRequestContext } from "@/lib/auth/tenant-request-context";
-import { buildAuditDiff, writeAuditLog } from "@/modules/audit";
+import { writeAuditLog } from "@/modules/audit";
 
-import { auditableResident } from "./auditable";
+import { auditableEditDiff } from "./auditable";
 import type { UpdateResidentInput } from "./contract";
 import { RESIDENT_ENTITY_TYPE } from "./registration";
 import { lockResident, updateResident, type ResidentRecord } from "./repository";
@@ -32,41 +32,28 @@ export const RESIDENT_UPDATED = "resident.updated";
  * Applies a patch to one of the tenant's residents, and records what moved
  * (§39, §46).
  *
- * `null` for an id that names nothing, for one that names another
- * municipality's resident, and for one that names a resident of a barangay
- * this actor's scope does not reach — indistinguishably, because
- * `lockResident` carries the same predicate the read does and does not
- * separate them. The caller reports all three as §85's `NOT_FOUND`, which is
- * §79's whole requirement: a refusal must not confirm that the record exists
- * somewhere the caller cannot see (§15, CODING_STANDARDS 7.2).
+ * `null` for all three of §79's cases at once, because `lockResident`
+ * carries `findResident`'s predicate and does not separate them — see that
+ * function. The caller turns it into §85's `NOT_FOUND`.
  *
- * The context is a `ScopedRequestContext` and not the
- * `BarangayScopedRequestContext` a registration takes, and the difference is
- * the point rather than a relaxation. A registration has to be *told* which
- * barangay to file into and the only honest source is the actor's own scope,
- * so a municipality-wide actor names none and is refused. An edit is told
- * which record by its id, and the barangay is the record's already — so the
- * scope is a predicate here rather than a value, and `actorScoped` turns it
- * into exactly §78's reading: a barangay employee reaches their own barangay's
- * residents and nobody else's, a municipal administrator reaches the tenant's.
- * A municipal *employee* never arrives, because they hold no
- * `org:resident:update` (§21.3) and the route refuses them before this.
+ * A `ScopedRequestContext` and not the `BarangayScopedRequestContext` a
+ * registration takes: an edit is told which record by its id, so the scope is
+ * a predicate over rows rather than a barangay to write, and `actorScoped`
+ * makes it §78's reading. The argument is
+ * `src/app/api/residents/authorize.ts`'s, at the boundary that applies it.
  *
  * The lock is taken first and everything after it runs while it is held. That
  * is what makes the read-merge-write below safe: `normalized_name` is derived
  * from four columns, so the patch has to be merged over values that cannot
  * change underneath it (see `lockResident`).
  *
- * The diff is built between the two full projections rather than from the
- * patch, and that is what makes `changed_fields` honest. A patch that resends
- * a field's current value changes nothing, so the field is absent from all
- * three of §46's columns; a patch that clears an optional detail shows `null`
- * as its new value, which is a change and reads as one. `buildAuditDiff`
- * returning `null` — an edit that moved nothing an auditor can see — still
- * writes the row, because that an actor invoked the mutation is itself the
- * auditable fact (`@/modules/audit`'s writer says so, and this is the surface
- * that relies on it: an edit to the mobile number alone is exactly that case,
- * by §73's design).
+ * The diff is `auditableEditDiff`'s: the two full projections compared, plus
+ * the contact number named without its value. Comparing projections rather
+ * than reading the patch is what makes `changed_fields` honest — a field
+ * resent with its current value is not a change, and a cleared optional
+ * detail is. A diff of `null` still writes the row, because that an actor
+ * invoked the mutation is itself the auditable fact
+ * (`@/modules/audit`'s writer).
  */
 export async function editResident(
   context: ScopedRequestContext,
@@ -92,7 +79,7 @@ export async function editResident(
       // the context.
       barangayId: updated.barangayId,
       action: RESIDENT_UPDATED,
-      diff: buildAuditDiff(auditableResident(current), auditableResident(updated)),
+      diff: auditableEditDiff(current, updated),
     });
 
     return updated;

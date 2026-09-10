@@ -371,14 +371,26 @@ export async function updateResident(
         ? {}
         : { citizenship: citizenship ?? DEFAULT_CITIZENSHIP }),
       ...renormalized(current, patch),
+      // `updated_at` is not set here: the column carries `$onUpdate`, so
+      // Drizzle stamps it on every update statement, and setting it again
+      // would be a second answer to when the row last moved. `updated_by`
+      // has no such default and is the actor's, which is why only one of the
+      // pair is written (§39's system data).
       updatedBy: context.actorId,
-      // Explicit rather than left to the column: `updated_at` defaults on
-      // insert and has no `$onUpdate`, so an edit that did not set it would
-      // leave the record claiming it was last touched when it was filed —
-      // which is the column §52's "updated between" filter reads.
-      updatedAt: new Date(),
     })
-    .where(actorScoped(context, residents, eq(residents.id, current.id)));
+    .where(
+      actorScoped(
+        context,
+        residents,
+        eq(residents.id, current.id),
+        // The lock's predicate, written out again rather than narrowed to the
+        // id: the update must reach exactly the row the lock reached and no
+        // other, and a predicate that agreed only by argument is the one that
+        // stops agreeing when Phase 7 gives `deleted_at` a second writer
+        // (§47, §61, CODING_STANDARDS 1.2).
+        isNull(residents.deletedAt),
+      ),
+    );
 
   // Read back through the scoped read, so the caller is handed the record that
   // same caller could fetch by id a moment later — including the barangay
@@ -396,8 +408,12 @@ export async function updateResident(
  * Two independent questions, deliberately not one: a patch that corrects a
  * street touches neither, a patch that corrects a surname rewrites only the
  * name, and a patch that clears a mobile number rewrites only the phone.
- * Rewriting both on every edit would work and would also make
- * `changed_fields` in an unrelated audit row mention machinery nobody edited.
+ *
+ * Recomputing both unconditionally would produce the same values — the inputs
+ * did not move — so this is not a correctness rule but a statement of one:
+ * the columns are written when and only when what they are derived from
+ * changes, which is what makes "the normalization follows the correction"
+ * checkable rather than incidental (ADR-0007).
  */
 function renormalized(
   current: ResidentRecord,

@@ -37,11 +37,9 @@ export type ResidentRegistryAccess = {
   /**
    * Whether they may correct one (§21.3's `org:resident:update`, §22.1; #74).
    *
-   * Any scope and not a barangay one, matching the route's own authorizer: an
-   * edit is told which record by its id, so a municipality-wide actor has
-   * nothing to choose and is not refused the way a registration refuses them.
-   * Which residents they may edit is the repository's predicate and not this
-   * flag's question.
+   * Any scope, not a barangay one — `mayEditResidents` is the pairing and
+   * `requireResidentEditor` beside it is why. *Which* residents is the
+   * repository's predicate rather than this flag's question.
    */
   readonly mayEdit: boolean;
 };

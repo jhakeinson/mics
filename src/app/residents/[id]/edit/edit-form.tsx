@@ -21,16 +21,17 @@ import {
   type UpdateResidentInput,
 } from "@/modules/residents/contract";
 
+import { ResidentFieldInputs } from "../../resident-fields";
 import {
-  ResidentFieldInputs,
   changedResidentFields,
   fieldMessages,
+  formLevelMessage,
   reportWriteFailure,
   residentFormValues,
   submittedValues,
   type ResidentFieldErrors,
   type ResidentFormValues,
-} from "../../resident-fields";
+} from "../../resident-form";
 
 /**
  * §39's fields again, filled in, and a save that sends only what moved
@@ -58,17 +59,13 @@ import {
  *
  * Submit and pending state are the component's own, which is ADR-0001's
  * consequence of writing through `/api/*` rather than a Server Action.
- */
-
-/**
- * What the form says when a clerk saves without having changed anything.
  *
- * Said here rather than sent: the route refuses an empty patch too (§85), but
- * a round trip to be told nothing happened is a worse answer than the form
- * knowing. It is not a field error — no input is to blame — so it sits under
- * the button, which is where the failure of the *action* belongs.
+ * Saving without having changed anything is answered here rather than sent:
+ * the route refuses an empty patch too (§85), but a round trip to be told
+ * nothing happened is a worse answer than the form knowing. It is not a field
+ * error — no input is to blame — so it sits under the button, where the
+ * failure of the *action* belongs.
  */
-const NOTHING_CHANGED = "Change at least one detail before saving.";
 
 export function EditResidentForm({ resident }: { resident: ResidentPayload }) {
   const router = useRouter();
@@ -87,8 +84,11 @@ export function EditResidentForm({ resident }: { resident: ResidentPayload }) {
     if (!parsed.success) {
       setErrors(fieldMessages(parsed.error));
       // The empty patch is the one refusal the contract raises with no field
-      // path, so it has no input to land on and would otherwise vanish.
-      setRefusal(Object.keys(changed).length === 0 ? NOTHING_CHANGED : null);
+      // path, so it has no input to land on and would otherwise vanish. Its
+      // wording is the contract's own rather than a second copy here — the
+      // route refuses an empty patch too, and a form and a handler disagreeing
+      // about why is the drift #74 warns about.
+      setRefusal(formLevelMessage(parsed.error));
 
       return;
     }

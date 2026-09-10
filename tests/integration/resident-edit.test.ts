@@ -633,12 +633,11 @@ describe("an edit is a patch (§39)", () => {
     const after = await rowById(created.id);
 
     expect(after.updatedBy).toBe(actor!.id);
-    // `updated_at` has no `$onUpdate`, so an edit that did not set it would
-    // leave the record claiming it was last touched when it was filed — the
-    // column §52's "updated between" filter reads.
-    expect(after.updatedAt.getTime()).toBeGreaterThanOrEqual(
-      before.updatedAt.getTime(),
-    );
+    // The column's `$onUpdate` stamps `updated_at`, and this is what checks
+    // that it actually fires on this statement: without it the record would
+    // claim it was last touched when it was filed, which is the column §52's
+    // "updated between" filter reads.
+    expect(after.updatedAt.getTime()).toBeGreaterThan(before.updatedAt.getTime());
     expect(after.createdAt).toEqual(before.createdAt);
     expect(after.createdBy).toBe(before.createdBy);
   });
@@ -1088,20 +1087,55 @@ describe("the update and its audit row share one transaction (§46, §84)", () =
     expect(entry!.changedFields).toContain("mobileNumberRecorded");
     expect(entry!.previousValues).toMatchObject({ mobileNumberRecorded: false });
     expect(entry!.newValues).toMatchObject({ mobileNumberRecorded: true });
+    // And the field itself is named, with a marker rather than a value —
+    // "which fields moved" is answerable even where "to what" is not.
+    expect(entry!.changedFields).toContain("mobileNumber");
+    expect(entry!.previousValues).toMatchObject({ mobileNumber: null });
+    expect(entry!.newValues).toMatchObject({ mobileNumber: "[withheld]" });
   });
 
-  it("still records an edit whose every change §73 withholds", async () => {
+  it("names a number replaced by another number, without carrying either", async () => {
     const created = await registeredResident({ mobileNumber: "0917 123 4567" });
 
-    // Replacing one number with another moves no key the trail carries, so
-    // the diff is empty — and the row is written anyway, because that an
-    // actor invoked the mutation is itself the auditable fact (§46).
+    // The presence flag cannot see this change — it is `true` on both sides
+    // — so a trail built from the projection alone would report an edit with
+    // no changed field at all. #74 asks the row to name what moved.
     expect((await edit(created.id, { mobileNumber: "0918 765 4321" })).status).toBe(200);
 
     const [entry] = await editAudit();
 
     expect(entry).toMatchObject({ action: RESIDENT_UPDATED, entityId: created.id });
-    expect(entry!.changedFields).toBeNull();
+    expect(entry!.changedFields).toEqual(["mobileNumber"]);
+    // A marker on both sides, and neither number anywhere in the row (§73).
+    expect(entry!.previousValues).toEqual({ mobileNumber: "[withheld]" });
+    expect(entry!.newValues).toEqual({ mobileNumber: "[withheld]" });
+    expect(JSON.stringify(entry)).not.toContain("0917");
+    expect(JSON.stringify(entry)).not.toContain("0918");
+  });
+
+  it("names a cleared number as cleared, which is not a disclosure", async () => {
+    const created = await registeredResident({ mobileNumber: "0917 123 4567" });
+
+    expect((await edit(created.id, { mobileNumber: "" })).status).toBe(200);
+
+    const [entry] = await editAudit();
+
+    // `null` on the after side rather than the marker: "there is none now" is
+    // a fact the trail may state, and the presence flag states it too.
+    expect(entry!.previousValues).toMatchObject({ mobileNumber: "[withheld]" });
+    expect(entry!.newValues).toMatchObject({ mobileNumber: null });
+    expect(entry!.newValues).toMatchObject({ mobileNumberRecorded: false });
+  });
+
+  it("says nothing about the number when the edit did not touch it", async () => {
+    const created = await registeredResident({ mobileNumber: "0917 123 4567" });
+
+    expect((await edit(created.id, { street: "Mabini Street" })).status).toBe(200);
+
+    const [entry] = await editAudit();
+
+    expect(entry!.changedFields).toEqual(["street"]);
+    expect(entry!.newValues).not.toHaveProperty("mobileNumber");
   });
 
   it("rolls the update back when the audit row cannot be written", async () => {
