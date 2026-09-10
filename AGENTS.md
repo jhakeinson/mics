@@ -171,6 +171,22 @@ by `pnpm clerk:roles:apply` (ADR-0014). The dashboard is not the authority for
 it; that file is. `pnpm clerk:roles:check` reports drift and exits non-zero.
 The script refuses any instance but `dev` — §Phase 12 owns production.
 
+**It reconciles the edges, not the objects.** A permission added to §21.3 does
+not exist on the instance until somebody creates it, and until then both verbs
+stop with `blocker: permission … does not exist on the instance` and exit `2`
+— which is the script working, not failing. Create it first, in the shape the
+others carry, then reconcile:
+
+```bash
+clerk api /organization_permissions --instance dev --yes -X POST \
+  -d '{"name":"setting read","key":"org:setting:read","description":"MICS PRD 21.3"}'
+pnpm clerk:roles:apply
+```
+
+A missing *role* raises the same blocker and is the same fix against
+`/organization_roles`. Both are §16.4's provisioning, done once per instance,
+and ADR-0014 says why the script will not do either silently.
+
 Both CLIs act on real hosted state. `clerk` defaults to whichever instance the
 linked app resolves to, so pass `--instance dev` explicitly rather than trusting
 the default, and never point a destructive command at `prod`.

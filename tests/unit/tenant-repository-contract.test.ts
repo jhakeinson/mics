@@ -125,7 +125,7 @@ const QUERY_BUILDERS: Record<string, string> = {
   "src/modules/residents/repository.ts":
     "a repository, which applies it: the registry's own rows, narrowed by the tenant *and* by the actor's barangay scope through `actorScoped`, on the reads as well as the write — a resident id is unguessable but unguessability is not an access rule (#73, §39, §61, §79). The counter it allocates a code from is tenant-owned too, and `tenantOwned` is what makes `SELECT … FOR UPDATE` reach one municipality's row and no other's",
   "src/modules/settings/repository.ts":
-    "a repository, which applies it: `system_settings` holds a platform default row and a municipality's own value for the same key, so a tenant's applicable settings are both — which `tenantOwnedOrGlobal` is for, exactly as it is for §29's flags (#75, §40, §58)",
+    "a repository, which applies it — and it applies a *different* predicate each way, which is the security-relevant fact about this file (#75, #76, §40, §58). `system_settings` holds a platform default row and a municipality's own value for the same key, so a tenant's applicable settings on the **read** are both, which `tenantOwnedOrGlobal` is for, exactly as it is for §29's flags. The **write** is plain `tenantOwned`: the platform default belongs to no municipality, and a municipal administrator reaching it would be configuring every tenant that inherits it",
   "src/modules/feature-flags/repository.ts":
     "a repository, which applies it: a tenant's applicable flags are its own overrides plus the platform-wide defaults it inherits, which `tenantOwnedOrGlobal` is for (#48, §29)",
 };
