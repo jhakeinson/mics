@@ -164,6 +164,15 @@ async function hasPendingInvitation(
   clerkOrgId: string,
   emailAddress: string,
 ): Promise<boolean> {
+  // Both sides, rather than trusting the caller to have normalized. The route
+  // reaches this through `inviteUserInput`, which lowercases (`./contract`) —
+  // but `OrganizationInvitationIssuer` is exported with a plain `string`, so a
+  // caller that had not would compare `"Ana@example.com"` against Clerk's
+  // `"ana@example.com"`, miss, and issue the second invitation this read
+  // exists to prevent. Clerk revokes the live link when it does, which is the
+  // one outcome §56.1 cannot have.
+  const wanted = emailAddress.toLowerCase();
+
   for (let page = 0; page < MAX_PAGES; page += 1) {
     const { data } = await client.organizations.getOrganizationInvitationList({
       organizationId: clerkOrgId,
@@ -176,7 +185,7 @@ async function hasPendingInvitation(
       offset: page * PAGE_SIZE,
     });
 
-    if (data.some((invitation) => invitation.emailAddress.toLowerCase() === emailAddress)) {
+    if (data.some((invitation) => invitation.emailAddress.toLowerCase() === wanted)) {
       return true;
     }
 

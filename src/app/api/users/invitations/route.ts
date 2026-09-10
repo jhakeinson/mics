@@ -29,9 +29,7 @@ import { invitationPayload, type InvitationPayload } from "./payload";
  * row: the membership webhook (§16.3) stays the mirror's only writer, and
  * `tests/unit/invitation-boundary.test.ts` pins that no route can reach around
  * it.
- */
-
-/**
+ *
  * `201`, because a resource was created — in Clerk, which is where the whole
  * point of §56.1 is that it lives.
  *
@@ -58,9 +56,10 @@ export const POST = apiRoute(async (context, request) => {
   // authority over the tenant actually lives (CODING_STANDARDS 1.1). It also
   // carries the hostname the invitee is sent back to, so one read answers both.
   const resolution = await currentTenant();
-  const clerkOrgId = resolution.kind === "TENANT" ? resolution.tenant.clerkOrgId : null;
+  const municipality = resolution.kind === "TENANT" ? resolution.tenant : null;
+  const clerkOrgId = municipality?.clerkOrgId ?? null;
 
-  if (resolution.kind !== "TENANT" || clerkOrgId === null) {
+  if (municipality === null || clerkOrgId === null) {
     // Unreachable through session resolution, which refuses a tenant with no
     // organization before a handler runs (ADR-0005). Stated anyway rather than
     // asserted away: the alternative is a non-null assertion that would
@@ -73,8 +72,6 @@ export const POST = apiRoute(async (context, request) => {
     // CODING_STANDARDS 7.2).
     throw sessionRefusalError("TENANT_NOT_PROVISIONED");
   }
-
-  const { tenant: municipality } = resolution;
 
   // Parsed before Clerk is reached, so a malformed body is refused with nothing
   // sent and nobody invited (CODING_STANDARDS 2.4). This is also where §21.2's
