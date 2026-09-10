@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
@@ -128,5 +128,32 @@ describe("nothing parses the session token", () => {
       .map((file) => file.path);
 
     expect(offenders).toEqual([]);
+  });
+});
+
+/**
+ * The webhook verifier is handed the request it was given, never a rebuilt one.
+ *
+ * `new NextRequest(request)` type-checks, passes every test in this suite and
+ * the integration suite, and cannot verify a single real webhook: under the
+ * running server the re-wrapped object is not the `NextRequest` the Clerk
+ * bundle closes over, so reading it throws "Cannot read private member #state",
+ * which surfaces as an invalid signature — a refusal that reads like Clerk's
+ * fault rather than ours. Vitest and plain Node resolve one copy of the class
+ * and are therefore blind to it, which is why this is a source pin and not a
+ * behavioural test: the only seam that can catch it here is the spelling.
+ */
+describe("the webhook verifier's request", () => {
+  it("is not reconstructed before verification", () => {
+    const source = readFileSync(
+      resolve(process.cwd(), "src/modules/users/clerk-signature.ts"),
+      "utf8",
+    );
+    // Comments stripped, because the one above the call deliberately names the
+    // spelling this forbids — the pin is about what runs, not what is explained.
+    const code = source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+
+    expect(code).toContain("verifyWebhook(request as NextRequest");
+    expect(code).not.toMatch(/new\s+NextRequest\s*\(/);
   });
 });

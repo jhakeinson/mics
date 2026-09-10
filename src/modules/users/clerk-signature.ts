@@ -1,5 +1,5 @@
 import { verifyWebhook } from "@clerk/nextjs/webhooks";
-import { NextRequest } from "next/server";
+import type { NextRequest } from "next/server";
 
 import { serverEnv } from "@/lib/env";
 import { AppError } from "@/lib/errors/app-error";
@@ -72,12 +72,20 @@ export async function verifyClerkWebhook(request: Request): Promise<VerifiedWebh
   }
 
   try {
-    // Wrapped rather than passed through: `verifyWebhook` accepts a
-    // `NextRequest`, and while the plain web `Request` a handler is typed for is
-    // one at runtime, the declared parameter is narrower. The wrapper transfers
-    // the body stream, and only the verifier reads it — the raw bytes are what
-    // the signature is over, so nothing may consume them first.
-    const verified = await verifyWebhook(new NextRequest(request), { signingSecret });
+    // Passed through, and cast rather than wrapped. `verifyWebhook` declares a
+    // `NextRequest` while the request a route handler receives *is* one at
+    // runtime, so this is a type-level narrowing and nothing more.
+    //
+    // It used to be `new NextRequest(request)`, which type-checks, passes every
+    // test, and cannot verify a single real webhook: under the running server
+    // the re-wrapped object is not the `NextRequest` the SDK's own bundle
+    // closes over, and reading it throws "Cannot read private member #state
+    // from an object whose class did not declare it" — which arrives here as an
+    // invalid signature, the one refusal that looks like Clerk's fault rather
+    // than ours. Vitest and plain Node resolve one copy of the class, so the
+    // wrapper works there; the dev and production servers do not. Nothing may
+    // consume the body first either way: the raw bytes are what is signed.
+    const verified = await verifyWebhook(request as NextRequest, { signingSecret });
 
     return { messageId, payload: verified };
   } catch (cause) {
