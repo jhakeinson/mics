@@ -16,6 +16,13 @@
  * is the whole of what a caller needs, and since #92b it is also the only
  * shape detection has: there is no second entry point that survives a failure.
  *
+ * `lockDuplicateCandidate` and `markDuplicateCandidateDecided` are held back
+ * for the same shape of reason (#95): they are the two halves of §44's
+ * decision, and a caller that could reach either on its own could move a
+ * candidate out of the queue without §46's entry — which is the one outcome
+ * §84 puts them in a transaction to rule out. `reviewDuplicateCandidate` is
+ * that transaction and is the whole of what a route needs.
+ *
  * #98's two halves are here for the reason detection is: both reach
  * `system_settings` through the database. What stayed in `configuration.ts` is
  * what a valid value *is*, which an editor and the unit tests can name without
@@ -23,7 +30,18 @@
  */
 export { DUPLICATE_DETECTION_FLAG } from "./capability";
 export { detectDuplicates, type DuplicateDetectionSubject } from "./detection";
-export { findDuplicateCandidate, recordDuplicateDecisions } from "./repository";
+export {
+  findDuplicateCandidate,
+  listDuplicateCandidates,
+  recordDuplicateDecisions,
+  type DuplicateCandidatePage,
+  type DuplicateCandidatePair,
+} from "./repository";
+export {
+  reviewDuplicateCandidate,
+  DUPLICATE_CANDIDATE_ENTITY_TYPE,
+  DUPLICATE_CANDIDATE_REVIEWED,
+} from "./review";
 export {
   duplicateScoringConfiguration,
   duplicateScoringSeeds,

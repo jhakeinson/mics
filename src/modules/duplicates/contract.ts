@@ -204,3 +204,34 @@ export const duplicateConfirmation = z.object({
 });
 
 export type DuplicateConfirmation = z.infer<typeof duplicateConfirmation>;
+
+/**
+ * §42's stored explanation, read back (§44; #95).
+ *
+ * The signals are written as `jsonb` so the set can be tuned without a
+ * migration, which means a reader gets `unknown` back and has to say what it
+ * will accept. This is that statement, and it is a *parse* rather than a cast
+ * for the reason the column exists: the explanation outlives the weights (#98)
+ * and the signal set itself, so a row raised by an earlier build can hold a
+ * signal this one no longer declares — and an unchecked cast would put it on
+ * screen as a match with no reason, which is exactly what
+ * `DUPLICATE_SIGNALS` being closed is meant to rule out.
+ *
+ * `.catch([])` over the array rather than a refusal: a stored explanation this
+ * build cannot read is a candidate with no reasons, not a queue that cannot be
+ * opened. The score and the threshold are stored in their own columns and
+ * still travel, so the reviewer keeps the number even in the case this drops
+ * the sentence.
+ */
+export const duplicateSignalMatches = z
+  .array(
+    z.object({
+      signal: z.enum(DUPLICATE_SIGNALS),
+      // `int()`, because the weights are whole numbers by construction: the
+      // score is their sum and exact integer arithmetic is what makes a
+      // contribution checkable against the table that declared it
+      // (`./configuration.ts`).
+      contribution: z.number().int(),
+    }),
+  )
+  .catch([]);
