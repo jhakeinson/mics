@@ -62,6 +62,11 @@ slug="$(git -C "$TOP" rev-parse --abbrev-ref HEAD 2>/dev/null | tr '[:upper:]' '
 # that token's deliveries and forwarding them to a port nothing answers on —
 # so Clerk's events are neither handled here nor available to the worktree that
 # mints the token next (docs/runbooks/parallel-worktrees.md).
+#
+# `webhooks-fanout` is named as well as its relay child. Killing the child is
+# usually enough — the parent exits when its relay dies — but a fan-out started
+# with no token has no child to kill, and would outlive the worktree holding
+# port 9200 against a checkout that no longer exists.
 killed=0
 for pid_dir in /proc/[0-9]*; do
   pid="${pid_dir#/proc/}"
@@ -69,7 +74,7 @@ for pid_dir in /proc/[0-9]*; do
   cwd="$(readlink "$pid_dir/cwd" 2>/dev/null)" || continue
   [[ "$cwd" == "$TOP" || "$cwd" == "$TOP"/* ]] || continue
   cmd="$(tr '\0' ' ' < "$pid_dir/cmdline" 2>/dev/null)" || continue
-  [[ "$cmd" =~ (next-server|next\ dev|next\ start|playwright|vitest|clerk\ webhooks\ listen) ]] || continue
+  [[ "$cmd" =~ (next-server|next\ dev|next\ start|playwright|vitest|clerk\ webhooks\ listen|webhooks-fanout) ]] || continue
   kill "$pid" 2>/dev/null && killed=$(( killed + 1 ))
 done
 (( killed > 0 )) && echo "==> stopped $killed process(es) still running in this worktree"

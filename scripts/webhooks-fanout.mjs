@@ -218,6 +218,20 @@ server.listen(PORT, "127.0.0.1", () => {
   console.log(`==> fan-out listening on http://127.0.0.1:${PORT}/`);
   for (const [url, name] of targets()) console.log(`      -> ${name}  ${url}`);
 
+  /*
+    Every worktree's deliveries come through this one process, so where it runs
+    decides what takes them down with it. A worker worktree is archived when its
+    ticket is done — and `scripts/teardown-worktree.sh` stops the fan-out it
+    finds running there, which is correct for that worktree and wrong for every
+    other one still working. The main checkout is the one nobody archives, and
+    it is where the relay token lives.
+  */
+  if (here !== MAIN) {
+    console.warn("\n!!! running from a worktree rather than the main checkout");
+    console.warn("    archiving this worktree stops webhooks for every other one.");
+    console.warn(`    prefer: cd ${MAIN} && pnpm webhooks:fanout\n`);
+  }
+
   if (!token) {
     console.error("\n!!! no CLERK_WEBHOOK_RELAY_TOKEN in this worktree or in the main checkout");
     console.error("    docs/runbooks/local-webhooks.md mints one; the proxy above still works");
