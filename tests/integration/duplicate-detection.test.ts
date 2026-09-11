@@ -66,7 +66,7 @@ const clerk = vi.hoisted(() => ({
   }[],
 }));
 
-/** Set for §86's case: detection failing has to be survivable *and* loud. */
+/** Set for §86's case: detection failing has to be loud *and* fatal (#92b). */
 const detection = vi.hoisted(() => ({ failWith: null as Error | null }));
 
 vi.mock("next/headers", () => ({
@@ -122,8 +122,8 @@ vi.mock("@clerk/nextjs/server", async (importOriginal) => {
  *
  * Faked at the repository rather than at the driver, because the failure §86
  * is about is "the matching did not happen" and there is no input to a healthy
- * database that produces it. Everything above it — the savepoint, the log
- * line, the registration surviving — is the production code.
+ * database that produces it. Everything above it — the log line, the rethrow,
+ * the transaction rolling back — is the production code.
  */
 vi.mock("@/modules/duplicates/repository", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/modules/duplicates/repository")>();
@@ -146,7 +146,9 @@ const { db, closeClient, transactionalDb } = await import("@/db/client");
 const { seed, DEMO_MUNICIPALITIES } = await import("@/db/seed");
 const { trustedRequestHeaders } = await import("@/proxy");
 const { featureFlagRowCache } = await import("@/modules/feature-flags/source");
-const { RESIDENT_REGISTRY_FLAG } = await import("@/modules/residents");
+const { RESIDENT_REGISTRY_FLAG, RESIDENT_REGISTERED } = await import(
+  "@/modules/residents"
+);
 const { DUPLICATE_DETECTION_FLAG } = await import("@/modules/duplicates");
 const { nameSimilarity } = await import("@/modules/duplicates/trigram");
 const { DEFAULT_DUPLICATE_SCORING, DEFAULT_DUPLICATE_THRESHOLD } = await import(
@@ -371,6 +373,26 @@ const rowsOf = (municipalityId: string) =>
 
 const candidateRows = () =>
   db.select().from(duplicateCandidates).orderBy(asc(duplicateCandidates.createdAt));
+
+/** §46's rows for the registrations themselves, ignoring anything else. */
+const registrationAudits = () =>
+  db.select().from(auditLogs).where(eq(auditLogs.action, RESIDENT_REGISTERED));
+
+/**
+ * How many resident codes the municipality has spent.
+ *
+ * The counter is created on demand by the first registration, so no row is
+ * none spent — and a rolled-back registration must leave it exactly where it
+ * was, or the next one skips a number nobody holds.
+ */
+async function allocatedCodes(municipalityId: string): Promise<number> {
+  const [row] = await db
+    .select({ nextValue: residentCodeCounters.nextValue })
+    .from(residentCodeCounters)
+    .where(eq(residentCodeCounters.municipalityId, municipalityId));
+
+  return (row?.nextValue ?? 1) - 1;
+}
 
 async function barangayIdNamed(municipalityId: string, name: string): Promise<string> {
   const [row] = await db
@@ -950,35 +972,90 @@ describe("everything the registration writes commits or rolls back as one (§84)
   });
 });
 
-describe("a detection failure (§86, §7's story 21)", () => {
-  it("is logged, and does not take the registration down with it", async () => {
+describe("a detection failure (§84, §86, §7's story 21)", () => {
+  /** The logged lines, one JSON record per line to `console.log` (§86). */
+  function captureLog(): string[] {
     const lines: string[] = [];
 
-    // The logger writes one JSON record per line to `console.log` (§86), which
-    // the suite otherwise silences.
+    // The suite otherwise silences it.
     vi.spyOn(console, "log").mockImplementation((line: unknown) => {
       lines.push(String(line));
     });
 
-    await registered();
+    return lines;
+  }
+
+  const detectionFailures = (lines: string[]) =>
+    lines.filter((line) => line.includes("Duplicate detection failed"));
+
+  it("takes the registration down with it, writing nothing (#92b)", async () => {
+    const existing = await registered();
 
     detection.failWith = new Error("similarity unavailable");
 
     const { status, body } = await registerBody(residentInput());
 
-    // A clerk with a resident in front of them is filing a record; matching is
-    // a warning about it, not a precondition for it.
-    expect(status).toBe(201);
-    expect(body.data?.outcome).toBe("REGISTERED");
-    expect(await rowsOf(sanRoqueId)).toHaveLength(2);
+    // The matching is part of what commits (§84). A record written past a
+    // detection that never ran is a duplicate entering the registry unflagged,
+    // so the clerk is told instead — §85's generic failure, which discloses
+    // nothing about the fault (CODING_STANDARDS 7.1).
+    expect(status).toBe(500);
+    expect(body.error?.code).toBe("INTERNAL_ERROR");
+    expect(body.error?.correlationId).toBe(CORRELATION_ID);
+    expect(body.data).toBeUndefined();
 
-    // And it is loud, because a detection that silently returns nothing is
-    // indistinguishable from one that found nothing.
-    const logged = lines.filter((line) => line.includes("Duplicate detection failed"));
+    // Nothing at all: not the resident, not its audit row, not a candidate —
+    // and not a resident code, which is the counter the next registration
+    // would find advanced past a number nobody holds.
+    expect((await rowsOf(sanRoqueId)).map((row) => row.id)).toEqual([existing]);
+    expect(await candidateRows()).toEqual([]);
+    expect(await registrationAudits()).toHaveLength(1);
+    expect(await allocatedCodes(sanRoqueId)).toBe(1);
+  });
+
+  it("is still logged at error, naming the capability and the request (§86)", async () => {
+    const lines = captureLog();
+
+    detection.failWith = new Error("similarity unavailable");
+
+    const { status } = await registerBody(residentInput());
+
+    expect(status).toBe(500);
+
+    // A companion to the failed request rather than the only trace of it: the
+    // operator has to be able to tell *this* subsystem failed, not only that
+    // the registration did (§7's story 21).
+    const logged = detectionFailures(lines);
 
     expect(logged).toHaveLength(1);
+    expect(logged[0]).toContain('"level":"error"');
+    expect(logged[0]).toContain(DUPLICATE_DETECTION_FLAG);
     expect(logged[0]).toContain(CORRELATION_ID);
     expect(logged[0]).toContain("similarity unavailable");
+
+    // §73: the line names the fault, never the resident it was matching.
+    expect(logged[0]).not.toContain("Juan");
+    expect(logged[0]).not.toContain("Dela Cruz");
+    expect(logged[0]).not.toContain("1990-01-15");
+  });
+
+  it("cannot happen for a municipality without the capability (§33)", async () => {
+    const lines = captureLog();
+
+    await capability(sanRoqueId, DUPLICATE_DETECTION_FLAG, false);
+
+    // The retrieval query would throw if anything called it. Nothing does: a
+    // tenant without `duplicate_detection` runs no matching at all, which is
+    // the case #92b deliberately does not touch.
+    detection.failWith = new Error("similarity unavailable");
+
+    const { status, body } = await registerBody(residentInput());
+
+    expect(status).toBe(201);
+    expect(body.data?.outcome).toBe("REGISTERED");
+    expect(await rowsOf(sanRoqueId)).toHaveLength(1);
+    expect(await candidateRows()).toEqual([]);
+    expect(detectionFailures(lines)).toEqual([]);
   });
 });
 

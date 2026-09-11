@@ -1,7 +1,7 @@
 import type { SchemaDatabase } from "@/db/client";
 import type { BarangayScopedRequestContext } from "@/lib/auth/tenant-request-context";
 import { buildAuditDiff, writeAuditLog } from "@/modules/audit";
-import { detectDuplicatesOrDegrade, recordDuplicateDecisions } from "@/modules/duplicates";
+import { detectDuplicates, recordDuplicateDecisions } from "@/modules/duplicates";
 import type { DuplicateScoringConfiguration } from "@/modules/duplicates/configuration";
 import type { PossibleDuplicate } from "@/modules/duplicates/contract";
 
@@ -40,7 +40,11 @@ export const RESIDENT_REGISTERED = "resident.created";
  *
  * `null` means the tenant does not have `duplicate_detection`, and a
  * registration then takes the path it took before #92: allocate, insert,
- * audit, and no matching at all. The flag is evaluated at the route boundary
+ * audit, and no matching at all. That is a capability nobody switched on, and
+ * it is not the same thing as matching that was meant to run and failed — a
+ * failure refuses the registration (`detectDuplicates`, #92b).
+ *
+ * The flag is evaluated at the route boundary
  * rather than here because it is a settings read and this runs under the
  * resident code counter's write lock — and because §33 wants the gate checked
  * after the permission, which is where the permission is checked.
@@ -107,6 +111,13 @@ export type ResidentRegistration =
  * names two residents and one of them does not exist yet. The pairs are
  * written on the submission that goes through.
  *
+ * **A detection that fails writes nothing either, and says so** (#92b).
+ * `detectDuplicates` logs and rethrows, so the throw leaves this transaction
+ * and rolls it back: no resident, no code spent, no audit row, no candidates,
+ * and a failure the clerk sees rather than a record filed unmatched. That is
+ * §84's atomicity read strictly — the matching is part of what commits — and
+ * `detectDuplicates` is where the argument is written down.
+ *
  * **Every candidate must have been seen.** A submission is saved only when the
  * clerk acknowledged each candidate detection finds *now* — not when it
  * carries a blanket confirmation. A colleague registering a matching resident
@@ -127,7 +138,7 @@ export async function registerResident(
     const candidates =
       detection === null
         ? []
-        : await detectDuplicatesOrDegrade(
+        : await detectDuplicates(
             context,
             tx,
             {

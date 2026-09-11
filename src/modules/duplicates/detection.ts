@@ -25,6 +25,10 @@ import { scoreDuplicate, type DuplicateSubject } from "./scoring";
  * the resident, its audit row and the candidates it raised commit or roll back
  * together, and there is no outcome in which a resident exists and the
  * candidates it raised do not.
+ *
+ * **A detection that fails takes that transaction down with it** (#92b). It is
+ * logged first and then rethrown, so nothing is written and the clerk is told;
+ * `detectDuplicates` is where the reasoning for that is written down.
  */
 
 /**
@@ -60,6 +64,55 @@ export type DuplicateDetectionSubject = DuplicateSubject & {
  * so the rows are fetched wide, reordered here by what they are actually worth,
  * and only then cut to the number §43's dialog can show
  * (`MAX_DUPLICATE_CANDIDATES`).
+ *
+ * ## A detection that fails fails the registration (#92b)
+ *
+ * This is the one behaviour there is: the failure is logged and rethrown, the
+ * caller's transaction rolls back, and no resident, no audit row and no
+ * candidate rows are written. The clerk is told the registration did not
+ * happen.
+ *
+ * It is a close call and the other side of it was shipped first, so both are
+ * written down. **The rejected argument** is §35's failsafe reasoning, the one
+ * CODING_STANDARDS 5.2 applies to a flag provider: a clerk with a resident in
+ * front of them is trying to file a record, matching is a warning about that
+ * record rather than a precondition for it, and refusing the registration
+ * because a trigram query failed turns a data-quality feature into an outage
+ * of the registry's primary function. Under it detection caught its own
+ * failures, logged them, returned no candidates and let the write proceed.
+ *
+ * **Why it lost.** §84's atomicity, which #92 already claims here — the
+ * resident, its audit row and its candidates commit or roll back as one — is
+ * only worth anything if the matching is part of what commits. A record
+ * written past a detection that never ran is a record whose duplicate can
+ * enter the registry unflagged and be found months later by a human, at the
+ * one moment nobody can act on it (§7's story 1); and the clerk who could have
+ * resolved it saw a success. A log line nobody is watching is not a control.
+ * The trade is deliberate: a fault in the trigram path stops registrations in
+ * that municipality, which is loud, attributable and gets fixed — as against a
+ * quiet, unbounded accumulation of unmatched records that no later query can
+ * tell apart from records that genuinely matched nothing.
+ *
+ * **The failsafe reasoning still holds where it was written.** A tenant
+ * *without* `duplicate_detection` registers exactly as it did before #92 and
+ * runs no matching at all; that is the capability being absent, which the
+ * route decides and `ResidentDuplicateDetection` carries as `null`. This is
+ * about detection *failing*, which is not a state anyone chose.
+ *
+ * **It is still logged** (§86, §7's story 21, CODING_STANDARDS 7.3): at
+ * `error`, naming the capability and carrying the correlation id the rest of
+ * the request carries, so the operator sees which subsystem failed and not
+ * only that the request did. The resident's own details are not logged — they
+ * are §73's data, and the correlation id is what ties this line to the request
+ * that has them. The line is now a companion to a failed request rather than
+ * the only trace of a silent loss, which is why it is a rethrow and not a
+ * report.
+ *
+ * **There is no savepoint.** #92 ran the query in a nested transaction because
+ * a failed statement poisons a PostgreSQL transaction and the enclosing one
+ * had to stay usable for the insert that followed. Nothing follows a failure
+ * now, so a `SAVEPOINT` that is never rolled back to would be machinery
+ * suggesting a recovery that does not exist.
  */
 export async function detectDuplicates(
   context: TenantRequestContext,
@@ -67,20 +120,50 @@ export async function detectDuplicates(
   subject: DuplicateDetectionSubject,
   configuration: DuplicateScoringConfiguration,
 ): Promise<readonly PossibleDuplicate[]> {
-  const rows = await findSimilarResidents(context, tx, {
-    normalizedName: normalizeResidentName(subject),
-    residentId: subject.residentId,
-  });
+  try {
+    const rows = await findSimilarResidents(context, tx, {
+      normalizedName: normalizeResidentName(subject),
+      residentId: subject.residentId,
+    });
 
-  return rows
-    .map((row) => candidateFrom(subject, row, configuration))
-    .filter((candidate): candidate is PossibleDuplicate => candidate !== null)
-    .sort(
-      (one, other) =>
-        other.score - one.score ||
-        one.resident.residentCode.localeCompare(other.resident.residentCode),
-    )
-    .slice(0, MAX_DUPLICATE_CANDIDATES);
+    return rows
+      .map((row) => candidateFrom(subject, row, configuration))
+      .filter((candidate): candidate is PossibleDuplicate => candidate !== null)
+      .sort(
+        (one, other) =>
+          other.score - one.score ||
+          one.resident.residentCode.localeCompare(other.resident.residentCode),
+      )
+      .slice(0, MAX_DUPLICATE_CANDIDATES);
+  } catch (cause) {
+    await reportDetectionFailure(subject, cause);
+
+    throw cause;
+  }
+}
+
+/**
+ * §86's line for a detection that did not happen, and §73's limits on what it
+ * may say.
+ *
+ * Named separately from the rethrow so the two cannot drift: everything here
+ * is fields the operator needs to find the failing subsystem, and nothing here
+ * is the resident. See `detectDuplicates` for why the failure is not survived.
+ */
+async function reportDetectionFailure(
+  subject: DuplicateDetectionSubject,
+  cause: unknown,
+): Promise<void> {
+  const logger = await requestLogger();
+
+  logger.error("Duplicate detection failed; the registration was refused", {
+    featureFlag: DUPLICATE_DETECTION_FLAG,
+    // The resident the detection was *for*, when there is one. On the create
+    // path there is not, which is itself worth seeing in the line.
+    subjectResidentId: subject.residentId,
+    errorMessage: cause instanceof Error ? cause.message : String(cause),
+    errorName: cause instanceof Error ? cause.name : typeof cause,
+  });
 }
 
 /** One fetched row scored against the subject, or nothing if it fell short. */
@@ -114,58 +197,4 @@ function candidateFrom(
     threshold: score.threshold,
     signals: score.signals,
   };
-}
-
-/**
- * Detection that degrades instead of taking the registration down with it
- * (§35's failsafe, §86; #92, §7's story 21).
- *
- * **Why a failure is survivable here.** A clerk with a resident in front of
- * them is trying to file a record; matching is a warning about that record and
- * not a precondition for it. Refusing the registration because the trigram
- * query failed would turn a data-quality feature into an outage of the
- * registry's primary function, which is the same reasoning
- * CODING_STANDARDS 5.2 applies to a flag provider failing.
- *
- * **Why it must still be loud.** A detection that silently returns nothing is
- * indistinguishable from a detection that found nothing, and nothing else in
- * the system would ever report it — the registration succeeds, the clerk sees
- * no warning, and the duplicate is found months later by a human. So the
- * failure is logged at `error` with the correlation id the rest of the request
- * carries (§86, CODING_STANDARDS 7.3), naming the capability and the
- * transaction it happened in. The resident's own details are not logged: they
- * are §73's data, and the correlation id is what ties the line to the request
- * that has them.
- *
- * **The savepoint is load-bearing.** A statement that fails inside a
- * PostgreSQL transaction poisons it — every statement after it is refused
- * until a rollback — so catching the error is not enough to keep the
- * registration alive. Running detection in a nested transaction makes it a
- * `SAVEPOINT`, and the failure rolls back to there, leaving the enclosing
- * transaction usable for the insert and the audit row that follow.
- */
-export async function detectDuplicatesOrDegrade(
-  context: TenantRequestContext,
-  tx: SchemaDatabase,
-  subject: DuplicateDetectionSubject,
-  configuration: DuplicateScoringConfiguration,
-): Promise<readonly PossibleDuplicate[]> {
-  try {
-    return await tx.transaction((savepoint) =>
-      detectDuplicates(context, savepoint, subject, configuration),
-    );
-  } catch (cause) {
-    const logger = await requestLogger();
-
-    logger.error("Duplicate detection failed; the registration was not matched", {
-      featureFlag: DUPLICATE_DETECTION_FLAG,
-      // The resident the detection was *for*, when there is one. On the create
-      // path there is not, which is itself worth seeing in the line.
-      subjectResidentId: subject.residentId,
-      errorMessage: cause instanceof Error ? cause.message : String(cause),
-      errorName: cause instanceof Error ? cause.name : typeof cause,
-    });
-
-    return [];
-  }
 }

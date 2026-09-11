@@ -13,12 +13,9 @@
  * with no scores and no threshold applied — and a caller that could reach it
  * would be able to read a page of the municipality's residents through a
  * surface whose authorization was written for a *warning*. `detectDuplicates`
- * and the degrading wrapper beside it are the whole of what a caller needs.
+ * is the whole of what a caller needs, and since #92b it is also the only
+ * shape detection has: there is no second entry point that survives a failure.
  */
 export { DUPLICATE_DETECTION_FLAG } from "./capability";
-export {
-  detectDuplicates,
-  detectDuplicatesOrDegrade,
-  type DuplicateDetectionSubject,
-} from "./detection";
+export { detectDuplicates, type DuplicateDetectionSubject } from "./detection";
 export { findDuplicateCandidate, recordDuplicateDecisions } from "./repository";

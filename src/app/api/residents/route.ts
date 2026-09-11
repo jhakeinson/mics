@@ -154,7 +154,10 @@ export const GET = apiRoute(async (context, request) => {
  * identically whether `duplicate_detection` is on or off, and switching it on
  * grants nobody anything. `availableFeature` rather than `requireFeature`,
  * because a tenant without the capability is not refused: the registration
- * saves exactly as it did before #92 and no matching runs.
+ * saves exactly as it did before #92 and no matching runs. A tenant that
+ * *has* it and whose matching then fails is a different case and is refused —
+ * `detectDuplicates` throws, the transaction rolls back with nothing written,
+ * and `apiRoute` answers §85's generic `INTERNAL_ERROR` (#92b).
  *
  * **Detection needs no permission of its own on this path.** The warning is
  * part of the registration the actor already holds `org:resident:create` for,
