@@ -72,6 +72,12 @@ mapping — were 0.8 ms for the list, 5.5 ms for the search, 0.9 ms for the
 filtered page and 0.7 ms for the barangay page. The suite prints this table
 itself on every run, green or not.
 
+These are one representative run. The `OBSERVED` figures the test derives its
+budgets from are deliberately a little higher — the worst of several runs,
+rounded up — so a figure here that is lower than the one the suite prints
+beside it is the two being measured for different purposes rather than a
+disagreement.
+
 **The list row changed in #81 and the two before it are what it changed from.**
 #80 measured the list's total as a `Seq Scan` at 1.68 ms and the whole call at
 2.0 ms; the partial index below is why it is now an index-only scan at 0.62 ms
@@ -91,10 +97,19 @@ the barangay index" is true of the *total* and not of the rows.
 Of the six indexes on `residents` that begin `municipality_id` — §83's five and
 #81's partial one — exactly one is chosen by any of the four queries, and since
 #81 it is the partial index rather than
-`residents_municipality_id_barangay_id_idx`. It serves both totals that name a
-barangay (the filtered page's and the barangay employee's) as well as the
-municipality-wide one, because every one of those predicates carries
-`deleted_at is null` and so falls inside the index's own `WHERE`.
+`residents_municipality_id_barangay_id_idx`. It answers the municipality-wide
+and the barangay-scoped totals from the index alone, and it also takes the
+filtered page's total, which before #81 was the one plan §83's composite
+appeared in.
+
+**That last one is a tie rather than a defeat**, and the suite asserts it as
+one. The filtered predicate carries `deleted_at is null`, so both indexes find
+exactly the same rows; the partial one is smaller, so the planner prices it a
+little cheaper and picks it, but the measured figure is the same either way
+because the work is the heap visit the sex, the age and the status still need.
+`tests/scale/resident-registry-scale.test.ts` therefore requires *a*
+tenant-and-barangay index there rather than a named one — pinning the winner of
+a tie would report a regression the day the statistics moved it.
 
 `residents_municipality_id_barangay_id_idx` is therefore chosen by nothing
 here, where before #81 it was chosen by one. **That is a narrower statement
@@ -205,13 +220,25 @@ plans rather than arguing it:
 
 The pair answers the municipality-wide count exactly as well — the leading
 column is the same, and a scan of it reads the same entries — and turns the
-barangay employee's count into an index-only scan as well, where the single
-column leaves it visiting the heap for 2,501 rows to test a barangay it does
-not hold. It costs nothing for that: the two columns take the same 120 kB,
-because eight distinct pairs across the table deduplicate into the same number
-of B-tree pages that two distinct municipality ids do. A barangay employee's
-registry is the narrower scope and the more common reader, so an index that
-served only the wider one would have been the worse of two equals.
+barangay employee's count into an index-only scan too. The single column
+cannot: it holds no barangay to test, so the planner leaves that count on
+`residents_municipality_id_barangay_id_idx` and a heap visit for each of the
+2,501 rows, which is the 1.61 ms.
+
+**And the second column is free**, which is the part worth checking rather than
+assuming. Built side by side on the same population, the two candidates
+measured the same 120 kB, because B-tree deduplication stores a repeated key
+once with a posting list and the second column adds only eight distinct pairs
+where the first has two distinct ids. A third index built the same way but on
+`(municipality_id, id)` — every key distinct, so nothing to deduplicate — took
+720 kB, which is what the pair would have cost if the mechanism were not doing
+the work. (Both figures are a fresh `CREATE INDEX` over a loaded table; an
+index created empty by the migration and then filled settles a little lower.)
+
+So between two indexes of the same size, one answers both counts from the
+index alone and the other answers one of them and leaves the narrower scope
+where it was. That is what settled it; no argument about which reader is more
+common was needed, and none is made.
 
 Both halves are asserted by name in
 `tests/scale/resident-registry-scale.test.ts` — "counts the registry through

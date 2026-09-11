@@ -177,6 +177,22 @@ const BASIS = {
  */
 const OTHER_MUNICIPALITY_RESIDENT_COUNT = 5_000;
 
+/**
+ * The two indexes that begin `(municipality_id, barangay_id)` — §83's and
+ * #81's partial one (#81).
+ *
+ * Named as a set because §52's filtered total may be served by either: it
+ * carries `deleted_at is null`, so both find the same rows and the choice
+ * between them is a tie the planner breaks on size. A plan that reached
+ * *neither* is the regression worth failing on, and the two counts that
+ * genuinely depend on the partial index — the list's and a barangay
+ * employee's — name it on its own further down.
+ */
+const TENANT_BARANGAY_INDEXES: ReadonlySet<string> = new Set([
+  "residents_municipality_id_barangay_id_idx",
+  "residents_municipality_id_barangay_id_not_deleted_idx",
+]);
+
 const READ = "org:resident:read";
 /** §51's mobile-number path is a permission (`mobileNumberSearchable`). Held
  * here so the search measured is the whole search rather than the half a
@@ -653,39 +669,37 @@ describe("a search: §51's one box (§51, §82)", () => {
 });
 
 describe("a filtered page: §52's filters together (§52, §82)", () => {
-  it("reaches §83's composite tenant index, and no filter costs a scan", () => {
+  it("reaches a composite tenant index, and no filter costs a scan", () => {
     const filtered = measured("a filtered page");
 
     expect(filtered.matched).toBeGreaterThan(0);
     expect(filtered.matched).toBeLessThan(SCALE_RESIDENT_COUNT / 10);
 
     /*
-      The tenant-and-barangay index, by name. It serves the total, where the
-      whole filtered set has to be found; the page of rows reaches the same
-      rows through the ordering index instead, because `LIMIT 20` over an
-      already-ordered index stops after twenty and never has to find the rest.
-      Both are asserted, each for what it actually does — asserting a composite
-      on the page of rows would be asserting a worse plan.
+      A tenant-and-barangay index on the total, where the whole filtered set
+      has to be found; the page of rows reaches the same rows through the
+      ordering index instead, because `LIMIT 20` over an already-ordered index
+      stops after twenty and never has to find the rest. Both are asserted,
+      each for what it actually does — asserting a composite on the page of
+      rows would be asserting a worse plan.
 
-      **The one named is #81's partial index and not §83's
-      `residents_municipality_id_barangay_id_idx`**, which is a change #81
-      made and measured rather than an accident. This filter carries
-      `deleted_at is null` (`residentLifecycle`), so both indexes can find the
-      same rows and the partial one is smaller, and PostgreSQL prices it very
-      slightly cheaper; the two measured the same figure, because the work here
-      is the heap visit for the sex, the age and the status, which neither
-      index avoids. §83's composite stays for the read this filter is not — the
-      archived rows, where `deleted_at is null` is exactly the predicate that
-      does not hold.
-
-      Which of §83's composites appear in any of the four plans and which do
-      not is in `docs/runbooks/scale-proof.md`, because "§83 lists an index
-      nothing chooses" is a finding and not something to fix here.
+      **Either of the two, and deliberately not one by name.** This filter
+      carries `deleted_at is null` (`residentLifecycle`), so §83's
+      `residents_municipality_id_barangay_id_idx` and #81's partial index find
+      exactly the same rows; the partial one is smaller, so PostgreSQL prices
+      it a little cheaper and chooses it, but the two measured the same figure
+      because the work here is the heap visit for the sex, the age and the
+      status, which neither avoids. Pinning the winner of a tie would make this
+      test report a regression the day the statistics move it, and there would
+      be no regression: what this page needs is *a* tenant-and-barangay index
+      rather than a scan, and that is what is asserted. The counts that have to
+      name #81's index by name are the two that can be answered from it
+      alone — the list's and the barangay employee's — and they do.
     */
     expect(
-      indexesUsed(filtered.total),
-      withPlan("the filtered total must reach a composite tenant index", filtered.total),
-    ).toContain("residents_municipality_id_barangay_id_not_deleted_idx");
+      indexesUsed(filtered.total).filter((name) => TENANT_BARANGAY_INDEXES.has(name)),
+      withPlan("the filtered total must reach a tenant-and-barangay index", filtered.total),
+    ).not.toHaveLength(0);
     expect(
       indexesUsed(filtered.rows),
       withPlan("the filtered page must reach an index for its order", filtered.rows),

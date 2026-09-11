@@ -274,50 +274,38 @@ export const residents = pgTable(
      * `residents_last_name_idx`; the total has to find *every* row the
      * predicate matches, and for an unfiltered read that predicate is the
      * tenant and `deleted_at is null` and nothing else (`residentLifecycle`).
-     * No index above serves it: `(municipality_id, status)` can find the
-     * tenant's rows by its leading column, but `deleted_at` is not in it, so
-     * each one needs a heap visit to be tested — which is more expensive than
-     * reading the table, and the planner was right to read the table instead.
+     * None of the indexes above can answer that: each of them can find the
+     * tenant's rows by its leading column, but not one holds `deleted_at`, so
+     * every row found needs a heap visit to be tested — which is more
+     * expensive than reading the table, and the planner was right to read the
+     * table instead.
      *
      * **What made that worth an index rather than a note is that the cost was
      * the whole table's and not the tenant's.** #80 measured a sequential scan
      * reading 15,000 rows to count 9,697, so one large municipality slowed the
      * first list page of every *other* municipality on the deployment. The
      * partial index removes that coupling: the rows it holds are the tenant's
-     * own, and the count is an index-only scan over them (`Heap Fetches: 0`,
+     * own, and the count is an index-only scan over them — `Heap Fetches: 0`,
      * because `deleted_at is null` is the index's own predicate and nothing is
-     * left to recheck).
+     * left to recheck.
      *
-     * **Why the barangay is the second column, measured rather than assumed.**
-     * A barangay actor's total carries `barangay_id` too — `actorScoped` adds
-     * it to every read — so the choice was between `(municipality_id)` and
-     * this pair, and #81 built both against 15,000 rows and read the plans:
+     * **The barangay is the second column because it was measured and not
+     * assumed.** A barangay actor's total carries `barangay_id` too —
+     * `actorScoped` adds it to every read — so `(municipality_id)` alone was
+     * the other candidate, and it answers that count no better than the
+     * indexes above do. The pair answers both, from the index alone, and costs
+     * nothing extra in pages for the second column. The two candidates' plans
+     * and figures are in `docs/runbooks/scale-proof.md`, which is where they
+     * belong rather than copied here; `pnpm test:scale` holds both counts to
+     * the index by name, so the column has a test to lose if it stops earning
+     * its place.
      *
-     * | | municipal total | barangay total | size |
-     * | --- | --- | --- | --- |
-     * | `(municipality_id)` | index-only, 0.66 ms | bitmap heap scan, 1.61 ms | 120 kB |
-     * | `(municipality_id, barangay_id)` | index-only, 0.66 ms | **index-only, 0.22 ms** | 120 kB |
-     *
-     * The pair serves the municipality-wide count exactly as well — the
-     * leading column is the same, and a scan of it reads the same entries —
-     * and turns the barangay-scoped count into an index-only scan as well. It
-     * costs nothing for it: the two columns hold eight distinct pairs across
-     * the whole table, so B-tree deduplication stores them in the same number
-     * of pages as the single column does. A barangay employee's registry is
-     * the narrower scope and the more common reader (§22.1), so an index that
-     * serves only the wider one would have been the worse of two equals.
-     *
-     * **It does not replace `(municipality_id, barangay_id)` above**, although
-     * it now wins the filtered page's total from it (at an equal measured
-     * figure — the work there is the heap visit for the sex, age and status
-     * filters, which neither index avoids). That one is not partial, so it is
-     * what serves a read of the *archived* rows, where `deleted_at is null` is
-     * precisely the predicate that does not hold (§47, `residentLifecycle`).
-     * Dropping it would be a decision about Phase 7's archive screens on
-     * evidence from three queries that never ask for one.
-     *
-     * `pnpm test:scale` holds both halves of this to the plan by name, and
-     * `docs/runbooks/scale-proof.md` records the figures.
+     * **It does not replace `(municipality_id, barangay_id)` above.** That one
+     * is not partial, so it is what serves a read of the *archived* rows,
+     * where `deleted_at is null` is precisely the predicate that does not hold
+     * (§47, `residentLifecycle`). Dropping it would be a decision about Phase
+     * 7's archive screens taken on evidence from queries that never ask for
+     * one.
      */
     index("residents_municipality_id_barangay_id_not_deleted_idx")
       .on(table.municipalityId, table.barangayId)
