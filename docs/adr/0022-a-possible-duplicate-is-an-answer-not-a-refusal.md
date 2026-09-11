@@ -43,26 +43,17 @@ holding the duplicate in the meantime.
 
 ## A detection that *fails* is a failure
 
-The rule above is about matching that ran and found something. Matching that
-did not run at all is the opposite case and gets the opposite answer: the
-failure is logged at `error` and rethrown, the registration's transaction rolls
-back with no resident, no audit row and no candidate rows, and the caller gets
-§85's `INTERNAL_ERROR`.
+The rule above is about matching that ran. Matching that did not run at all is
+the opposite case and gets the opposite answer: the failure is logged at
+`error` and rethrown, the transaction rolls back, and the caller gets §85's
+`INTERNAL_ERROR`.
 
-#92 shipped the other choice — catch the failure in a savepoint, log it, return
-no candidates and let the write commit — on §35's failsafe reasoning, that
-matching is a warning about a record rather than a precondition for filing it.
-That was reversed. Atomicity is only worth claiming if the matching is part of
-what commits: a record written past a detection that never ran is a record
-whose duplicate enters the registry unflagged, to be found months later by a
-human, long after story 1's "while the resident is in front of me". A log line
-nobody is watching is not a control, and an outage that stops registrations in
-one municipality is loud and gets fixed.
-
-None of this touches a tenant *without* `duplicate_detection`, which registers
-as it did before #92 and runs no matching at all.
-`src/modules/duplicates/detection.ts` carries the long form of the argument,
-including the side that lost.
+#92 shipped the other choice — catch it in a savepoint, log it, return no
+candidates and let the write commit — and it was reversed. The argument on both
+sides is in `src/modules/duplicates/detection.ts`; it is recorded here only so
+that "a duplicate is not a refusal" is not read as "nothing about duplicates
+refuses". A tenant *without* `duplicate_detection` is a third case again, and
+registers as it did before #92.
 
 ## Proceeding is an acknowledgement of named candidates
 

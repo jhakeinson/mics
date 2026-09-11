@@ -26,8 +26,7 @@ import { scoreDuplicate, type DuplicateSubject } from "./scoring";
  * together, and there is no outcome in which a resident exists and the
  * candidates it raised do not.
  *
- * **A detection that fails takes that transaction down with it** (#92b). It is
- * logged first and then rethrown, so nothing is written and the clerk is told;
+ * **A detection that fails takes that transaction down with it** (#92b);
  * `detectDuplicates` is where the reasoning for that is written down.
  */
 
@@ -67,13 +66,10 @@ export type DuplicateDetectionSubject = DuplicateSubject & {
  *
  * ## A detection that fails fails the registration (#92b)
  *
- * This is the one behaviour there is: the failure is logged and rethrown, the
- * caller's transaction rolls back, and no resident, no audit row and no
- * candidate rows are written. The clerk is told the registration did not
- * happen.
+ * There is one behaviour and no way to configure a second. It is a close call
+ * and the side that lost shipped first, so both are written down.
  *
- * It is a close call and the other side of it was shipped first, so both are
- * written down. **The rejected argument** is §35's failsafe reasoning, the one
+ * **The rejected argument** is §35's failsafe reasoning, the one
  * CODING_STANDARDS 5.2 applies to a flag provider: a clerk with a resident in
  * front of them is trying to file a record, matching is a warning about that
  * record rather than a precondition for it, and refusing the registration
@@ -146,24 +142,34 @@ export async function detectDuplicates(
  * §86's line for a detection that did not happen, and §73's limits on what it
  * may say.
  *
- * Named separately from the rethrow so the two cannot drift: everything here
- * is fields the operator needs to find the failing subsystem, and nothing here
- * is the resident. See `detectDuplicates` for why the failure is not survived.
+ * **It never throws.** Reporting runs on the way to a rethrow, so a fault in
+ * the reporting — `requestLogger` reads `headers()`, which a caller outside a
+ * request scope does not have — would otherwise replace `cause` and lose the
+ * detection failure it was called about. A missing log line costs the operator
+ * one line; a swallowed `cause` costs them the fault.
+ *
+ * The message says what this function knows. It does not say the registration
+ * was refused: the caller decides what a throw means to it, and #94's edit and
+ * #95's queue reach the same detection.
  */
 async function reportDetectionFailure(
   subject: DuplicateDetectionSubject,
   cause: unknown,
 ): Promise<void> {
-  const logger = await requestLogger();
+  try {
+    const logger = await requestLogger();
 
-  logger.error("Duplicate detection failed; the registration was refused", {
-    featureFlag: DUPLICATE_DETECTION_FLAG,
-    // The resident the detection was *for*, when there is one. On the create
-    // path there is not, which is itself worth seeing in the line.
-    subjectResidentId: subject.residentId,
-    errorMessage: cause instanceof Error ? cause.message : String(cause),
-    errorName: cause instanceof Error ? cause.name : typeof cause,
-  });
+    logger.error("Duplicate detection failed; the failure was not survived", {
+      featureFlag: DUPLICATE_DETECTION_FLAG,
+      // The resident the detection was *for*, when there is one. On the create
+      // path there is not, which is itself worth seeing in the line.
+      subjectResidentId: subject.residentId,
+      errorMessage: cause instanceof Error ? cause.message : String(cause),
+      errorName: cause instanceof Error ? cause.name : typeof cause,
+    });
+  } catch {
+    // Deliberately nothing: see above.
+  }
 }
 
 /** One fetched row scored against the subject, or nothing if it fell short. */

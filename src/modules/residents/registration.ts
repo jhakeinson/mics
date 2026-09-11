@@ -44,10 +44,10 @@ export const RESIDENT_REGISTERED = "resident.created";
  * it is not the same thing as matching that was meant to run and failed — a
  * failure refuses the registration (`detectDuplicates`, #92b).
  *
- * The flag is evaluated at the route boundary
- * rather than here because it is a settings read and this runs under the
- * resident code counter's write lock — and because §33 wants the gate checked
- * after the permission, which is where the permission is checked.
+ * The flag is evaluated at the route boundary rather than here because it is a
+ * settings read and this runs under the resident code counter's write lock —
+ * and because §33 wants the gate checked after the permission, which is where
+ * the permission is checked.
  *
  * `configuration` is a parameter for the same reason it is a parameter of the
  * scorer: #98 layers municipality → platform → compiled-in over exactly this
@@ -111,12 +111,10 @@ export type ResidentRegistration =
  * names two residents and one of them does not exist yet. The pairs are
  * written on the submission that goes through.
  *
- * **A detection that fails writes nothing either, and says so** (#92b).
- * `detectDuplicates` logs and rethrows, so the throw leaves this transaction
- * and rolls it back: no resident, no code spent, no audit row, no candidates,
- * and a failure the clerk sees rather than a record filed unmatched. That is
- * §84's atomicity read strictly — the matching is part of what commits — and
- * `detectDuplicates` is where the argument is written down.
+ * **A detection that fails writes nothing either** (#92b). `detectDuplicates`
+ * rethrows, so the throw leaves this transaction and rolls it back — §84's
+ * atomicity read strictly, the matching being part of what commits. The
+ * argument, including the side of it that lost, is in `detectDuplicates`.
  *
  * **Every candidate must have been seen.** A submission is saved only when the
  * clerk acknowledged each candidate detection finds *now* — not when it
