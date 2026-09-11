@@ -56,6 +56,12 @@ slug="$(git -C "$TOP" rev-parse --abbrev-ref HEAD 2>/dev/null | tr '[:upper:]' '
 # by working directory rather than by port, so it cannot reach a process that
 # merely happens to be on a similar one — and narrowed to the commands this
 # repo starts, so an editor or a shell sitting in the directory is left alone.
+#
+# `clerk webhooks listen` is in that list for a different reason: it holds a
+# relay inbox open. Left running after the worktree is gone it keeps consuming
+# that token's deliveries and forwarding them to a port nothing answers on —
+# so Clerk's events are neither handled here nor available to the worktree that
+# mints the token next (docs/runbooks/parallel-worktrees.md).
 killed=0
 for pid_dir in /proc/[0-9]*; do
   pid="${pid_dir#/proc/}"
@@ -63,7 +69,7 @@ for pid_dir in /proc/[0-9]*; do
   cwd="$(readlink "$pid_dir/cwd" 2>/dev/null)" || continue
   [[ "$cwd" == "$TOP" || "$cwd" == "$TOP"/* ]] || continue
   cmd="$(tr '\0' ' ' < "$pid_dir/cmdline" 2>/dev/null)" || continue
-  [[ "$cmd" =~ (next-server|next\ dev|next\ start|playwright|vitest) ]] || continue
+  [[ "$cmd" =~ (next-server|next\ dev|next\ start|playwright|vitest|clerk\ webhooks\ listen) ]] || continue
   kill "$pid" 2>/dev/null && killed=$(( killed + 1 ))
 done
 (( killed > 0 )) && echo "==> stopped $killed process(es) still running in this worktree"
@@ -93,6 +99,25 @@ for db in "mics_test_${slug}" "mics_dev_${slug}"; do
     warn "could not drop $db — run: pnpm db:test:prune --yes"
   fi
 done
+
+# ── 3. the one thing no script can release ──────────────────────────────────
+#
+# A worktree that minted its own relay token also has a Svix endpoint pointing
+# at that inbox, and the endpoint outlives the worktree. `clerk webhooks`
+# offers `listen`, `token` and `verify` and nothing else — an endpoint is made
+# and removed in the Svix dashboard, which is why the setup runbook says so
+# too. Left behind it posts to an inbox nobody consumes until Svix disables it
+# after enough consecutive failures, which is noise in a shared instance rather
+# than damage. So this is a reminder, not a repair.
+#
+# The token is not printed: it is the inbox's address.
+token="$(grep -E '^CLERK_WEBHOOK_RELAY_TOKEN=' "$TOP/.env" 2>/dev/null | cut -d= -f2- | tr -d '"'"'"' \r' || true)"
+
+if [[ -n "$token" ]]; then
+  warn "this worktree had its own relay inbox (token ending ${token: -4})"
+  warn "    delete its endpoint in the Svix dashboard — no CLI can:"
+  warn "    clerk api /webhooks/svix_url -X POST -d '{}' --yes --instance dev"
+fi
 
 echo "==> released $(basename "$TOP")"
 exit 0
