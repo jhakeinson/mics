@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 #
-# Drop per-worktree test databases whose worktree is gone.
+# Drop per-worktree databases whose worktree is gone — both of them.
 #
 #   pnpm db:test:prune          # report what would be dropped
 #   pnpm db:test:prune --yes    # actually drop them
 #
-# `git worktree remove` has no hook, so these databases outlive their worktree
-# and accumulate. Dropping is irreversible, hence the explicit flag.
+# A worktree gets two databases from scripts/setup-worktree.sh: mics_test_<slug>
+# for the integration suite and mics_dev_<slug> for `pnpm dev` and a local
+# browser run. Both are pruned here, because both outlive the worktree —
+# `git worktree remove` has no hook. Dropping is irreversible, hence the
+# explicit flag.
 set -euo pipefail
 
 MAIN="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
@@ -25,11 +28,11 @@ while read -r dir; do
   [[ "$dir" == "$MAIN" ]] && continue
   branch="$(git -C "$dir" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
   slug="$(printf '%s' "$branch" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9' '_' | sed 's/^_//;s/_$//' | cut -c1-40)"
-  [[ -n "$slug" ]] && live+=("mics_test_${slug}")
+  [[ -n "$slug" ]] && live+=("mics_test_${slug}" "mics_dev_${slug}")
 done < <(git worktree list --porcelain | awk '/^worktree /{print $2}')
 
 mapfile -t all < <(docker exec -i "$CONTAINER" psql -U mics -d postgres -tAc \
-  "select datname from pg_database where datname like 'mics\_test\_%' order by datname")
+  "select datname from pg_database where datname like 'mics\_test\_%' or datname like 'mics\_dev\_%' order by datname")
 
 orphans=()
 for db in "${all[@]}"; do

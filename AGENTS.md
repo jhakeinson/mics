@@ -212,10 +212,23 @@ git worktree add ../mics-feature -b feat/thing
 cd ../mics-feature && bash ../mics/scripts/setup-worktree.sh
 ```
 
-That copies the env files, installs dependencies, and creates a test database
-named after the branch, so concurrent test runs in different worktrees cannot
-truncate each other's tables. `pnpm db:test:prune` drops databases whose
-worktree is gone.
+That copies the env files, installs dependencies, and then hands the worktree
+its own copy of everything two agents would otherwise fight over: a test
+database and a **dev** database named after the branch, and an HTTP port in
+3001–3099. `pnpm dev` and `pnpm test:e2e` pick that port up on their own —
+there is no flag to remember — because it is written into `PLATFORM_HOSTNAMES`
+and read from there by the app, by Playwright and by `scripts/dev.sh`. (`PORT`
+in `.env` cannot work: Next boots the server before loading env files.)
+It is idempotent, and deliberately does **not** re-copy an `.env` the worktree
+already has — the copy in main still points at Neon and at port 3000.
+`pnpm db:test:prune` drops both databases once the worktree is gone.
+
+**Run it in every worktree before working there.** Without it a worktree
+inherits main's `.env` and writes to the shared Neon `dev` branch on port 3000,
+silently sharing rows with every other agent. Clerk's `dev` instance is shared
+regardless and cannot be forked, so membership work stays one agent at a time —
+`docs/runbooks/parallel-worktrees.md` is the whole picture, including why the
+relay inbox is not shared and what a fresh dev database does and does not have.
 
 ## Traps
 

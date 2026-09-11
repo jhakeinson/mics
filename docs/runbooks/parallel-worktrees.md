@@ -1,0 +1,120 @@
+# Runbook: several agents, several worktrees, no collisions
+
+Two agents working in two worktrees share more than the repository. Everything
+below was a shared resource until `scripts/setup-worktree.sh` started handing
+out one of each:
+
+| Resource | Was | Now |
+| --- | --- | --- |
+| Dev database | main's Neon `dev` branch, in every worktree | `mics_dev_<slug>`, local |
+| Test database | `mics_test` unless the script had been run | `mics_test_<slug>`, local |
+| HTTP port | 3000 for everybody | 3001–3099, one per worktree |
+| Webhook forward target | `localhost:3000` | the worktree's own port |
+| Webhook relay inbox | one token, copied into every `.env` | dropped; mint your own |
+| Clerk `dev` instance | shared | **still shared — see below** |
+
+## Setting a worktree up
+
+```bash
+git worktree add ../mics-feature -b feat/thing
+cd ../mics-feature && bash ../mics/scripts/setup-worktree.sh
+```
+
+It is idempotent: re-running it keeps the port and the databases the worktree
+already has, and **does not** re-copy `.env` over them. That matters — the copy
+in main still points at Neon and at port 3000, so a re-copy mid-task would
+silently move a running worker onto another worktree's data. Delete the file if
+you genuinely want a fresh copy.
+
+The script must exist *in the worktree's own checkout* for `pnpm
+setup:worktree` to find it. A worktree branched from a commit older than this
+runbook has the old script, allocates nothing, and lands back on 3000 and
+Neon — branch from a commit that has this file.
+
+## The port
+
+`PLATFORM_HOSTNAMES` in `.env` is the only place the port is written. Three
+readers derive from it and cannot disagree:
+
+- the application, which treats that hostname as the platform (§8.1);
+- `playwright.config.ts`, for its base URL and the `--port` it starts the
+  server with — and `withPlatformPort` for a tenant subdomain;
+- `scripts/dev.sh`, which passes it to `next dev`.
+
+`scripts/dev.sh` exists because **`PORT` in `.env` does not work**: Next boots
+the HTTP server before it loads any env file (its CLI reference says so
+outright). Without the script every worktree would race for 3000 and the loser
+would quietly take 3001 while every one of the three readers above still said
+3000.
+
+`NEXT_PUBLIC_ROOT_DOMAIN` keeps whatever port it was copied with, and that is
+correct rather than an oversight: `resolveHostname` normalizes the port off
+both sides before comparing, so the root domain is port-independent. Only
+`PLATFORM_HOSTNAMES` needs the real one.
+
+## The databases
+
+Both live in the one shared container (`mics-postgres-test`, compose project
+pinned to `mics`) — what is per-worktree is the *database*, not the container.
+One container, one port 5434, `docker compose -p mics` from any worktree.
+
+The dev database is local rather than a Neon branch on purpose: it needs no
+quota, works offline, and `createClient` picks `node-postgres` for a
+non-`neon.tech` host by itself, so nothing in the application knows the
+difference. The main checkout keeps the Neon `dev` branch.
+
+```bash
+pnpm db:test:prune          # report orphans — both databases, every dead worktree
+pnpm db:test:prune --yes    # drop them
+```
+
+## Webhooks, and what is still shared
+
+Clerk's relay inbox is a **single-consumer** stream keyed by
+`CLERK_WEBHOOK_RELAY_TOKEN`. Two relays on one token split the deliveries
+between them with nothing reporting an error — the same silent half-mirror the
+unpinned-token trap in `local-webhooks.md` produces, reached from the other
+direction. So:
+
+- `setup-worktree.sh` blanks the inherited token. `pnpm webhooks` then refuses
+  with the message that says how to mint one — loud, rather than a mirror that
+  quietly stops updating.
+- `webhooks-listen.sh` refuses to start a second relay on a token another
+  process is already listening on.
+- A worktree that genuinely needs the relay mints its own (`clerk webhooks
+  token`) and gets its own Svix endpoint pointed at it. Deliveries then fan out
+  to every endpoint, so each worktree sees every event — fine for reading,
+  worth remembering when two worktrees share the Clerk instance's state.
+
+**The Clerk `dev` instance itself cannot be forked.** Users, organizations,
+memberships, roles and the invitation state are instance-wide, and
+`clerk:roles:apply` reconciles the whole instance. Two agents doing membership
+work at once *will* see each other's fixtures.
+
+Also note the seed creates its municipalities with **no `clerk_org_id`** — it
+never reaches out to Clerk. So a fresh per-worktree dev database has demo
+tenants, barangays and residents, but no organization behind them: anything
+that invites, changes a role or assigns a barangay needs an organization
+linked by hand first, on the shared instance.
+
+The practical rule, and it covers most work:
+
+- Pages, styling, residents, barangays, flags, reports, the audit trail — fully
+  parallel, nothing shared, no relay needed.
+- Invitations, role changes, barangay assignment, deactivation — one agent at a
+  time, with the relay, and say so in the task spec.
+
+## Verifying isolation before trusting a parallel run
+
+```bash
+# every worktree's allocations, side by side
+git worktree list --porcelain | awk '/^worktree /{print $2}' | while read -r w; do
+  [ -f "$w/.env" ] || continue
+  printf '%-45s %s  %s\n' "$(basename "$w")" \
+    "$(grep -E '^PLATFORM_HOSTNAMES=' "$w/.env" | cut -d= -f2-)" \
+    "$(grep -E '^DATABASE_URL=' "$w/.env" | sed -E 's#.*/##')"
+done
+```
+
+Two rows sharing a port or a database name means the second worktree was never
+set up — run the script there before starting work in it.
