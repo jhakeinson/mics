@@ -39,6 +39,7 @@ carries a numbered "What it needs" list, and the lists differ:
 | `user-management.spec.ts` | an `org:municipal_admin` of one municipality, **mirrored** |
 | `user-invitation.spec.ts` | the same, plus bot protection off (it drives Clerk's `<SignUp/>`) |
 | `feature-flag-gating.spec.ts` | a `super_admin` (§21.1) *and* `org:municipal_admin` of **two** municipalities |
+| `resident-registration.spec.ts` | the same `super_admin`, to switch `resident_registry` on, **plus a second account** (`E2E_BARANGAY_CLERK_USER_EMAIL`): an `org:barangay_employee` of the enabled municipality whose mirror row carries a `barangay_id` |
 
 A spec added later will have its own list. The variables the harness reads are
 `clerkSessionConfig`'s, and a spec skips — rather than fails — when any is
@@ -123,6 +124,22 @@ pnpm db:mirror:check --municipality <id>       # reports drift, writes nothing
 pnpm db:mirror:reconcile --municipality <id>   # the same plan, applied
 ```
 
+A **barangay** actor then needs one thing more, and it is the one thing neither
+the CLI nor the webhook can supply: §22.1's scope is MICS's rather than Clerk's,
+so the mirror row has to name a barangay or the account resolves to no access at
+all — which denies rather than widens, and reads as a broken page
+(CODING_STANDARDS 1.4, §56.1). Assign it through §56.1's screen at
+`/settings/users`, or directly:
+
+```bash
+psql "$DATABASE_URL_UNPOOLED" -c \
+  "update users set barangay_id = (
+       select id from barangays
+        where municipality_id = users.municipality_id and status = 'ACTIVE'
+        order by name limit 1)
+     where clerk_user_id = '<user_id>'"
+```
+
 ## 4. Always run the relay beside the suite
 
 ```bash
@@ -153,6 +170,8 @@ port:
 E2E_CLERK_USER_EMAIL=<the address you verified>
 E2E_ENABLED_TENANT_HOSTNAME=<hostname>
 E2E_DISABLED_TENANT_HOSTNAME=<a second hostname>
+# Only `resident-registration.spec.ts` reads this one.
+E2E_BARANGAY_CLERK_USER_EMAIL=<a barangay employee of the enabled municipality>
 ```
 
 None of the three is a secret (CODING_STANDARDS 3.3): the impersonation ticket

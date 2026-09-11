@@ -40,7 +40,10 @@ const BARANGAY_EMPLOYEE_PERMISSIONS = [
  *
  * No `org:user:invite`, `update` or `deactivate`: membership is the
  * municipality's to grant (§56), so this role reads its users and changes none
- * of them.
+ * of them. No `org:setting:*` either, in neither direction: §40's thresholds
+ * are the whole municipality's policy and a barangay does not hold one of its
+ * own, so a barangay administrator who is otherwise accountable for their unit
+ * still reaches nothing here (#76, ADR-0021).
  */
 const BARANGAY_ADMIN_PERMISSIONS = [
   ...BARANGAY_EMPLOYEE_PERMISSIONS,
@@ -60,6 +63,13 @@ const BARANGAY_ADMIN_PERMISSIONS = [
  * `org:duplicate:read` without `review`, because they are the readers who
  * *find* the cross-barangay duplicate and the barangay that owns the records
  * decides it.
+ *
+ * `org:setting:read` without `update` for the same shape of reason, and it is
+ * the case that made §21.3 need two keys rather than one (#76, ADR-0021):
+ * §40's classification is derived from the municipality's thresholds and is
+ * stored nowhere (ADR-0020), so a consolidator reading a Senior has no way to
+ * check the number that produced it unless they may read the setting. Moving
+ * it is policy, and policy is the administrator's.
  */
 const MUNICIPAL_EMPLOYEE_PERMISSIONS = [
   "org:resident:read",
@@ -67,14 +77,16 @@ const MUNICIPAL_EMPLOYEE_PERMISSIONS = [
   "org:report:export",
   "org:duplicate:read",
   "org:audit:read",
+  "org:setting:read",
 ] as const satisfies readonly OrganizationPermission[];
 
 /**
  * The tenant's administrator: every organization permission §21.3 declares.
  *
- * Derived, so a twenty-eighth permission reaches the role whose whole
- * definition is *all of them* by being declared rather than by being
- * remembered here.
+ * Derived, so a further permission reaches the role whose whole definition is
+ * *all of them* by being declared rather than by being remembered here — which
+ * is how §21.3's two `org:setting:*` keys arrived at it in #76 without this
+ * line changing.
  */
 const MUNICIPAL_ADMIN_PERMISSIONS = ORGANIZATION_PERMISSIONS;
 

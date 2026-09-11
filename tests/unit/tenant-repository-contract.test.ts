@@ -105,6 +105,8 @@ const QUERY_BUILDERS: Record<string, string> = {
   "src/db/schema/municipality-domains.ts": "a column default, not a query",
   "src/db/schema/pending-invitations.ts":
     "a partial index predicate, not a query: the two unique indexes are conditional, and `sql` is how drizzle spells the condition (#66)",
+  "src/db/schema/residents.ts":
+    "an index *expression*, not a query: §51's address search is over the four address columns joined, so `residents_address_trgm_idx` is a GIN trigram index on that expression and `sql` is how drizzle spells one (#78). `residentAddressText` is exported from here rather than written in the repository for the reason the index exists — the predicate and the index have to be the same text or the planner will not use it (§83) — and it takes the columns as a parameter, so it names no tenant and cannot be a predicate",
   "src/db/seed.ts": "bootstraps the tenants, so it predates having one",
   "src/modules/audit/writer.ts":
     "an insert: it writes the tenant the context names rather than filtering by it",
@@ -122,6 +124,10 @@ const QUERY_BUILDERS: Record<string, string> = {
     "the mirror's storage and its webhook ledger, plus §56's request-time reads and writes: the webhook half has no request context to take a tenant from, so it resolves the municipality from the organization id Clerk signed and then writes it rather than filtering by it (#58, §16.2, ADR-0005), while everything from `listMunicipalityUsers` down is an ordinary repository that takes the context and applies the predicate (#61, §56, §61)",
   "src/modules/users/pending-invitations.ts":
     "a repository, which applies it: the scope chosen for somebody who has no `users` row yet (#66, ADR-0017). Its request-time writes take the context and filter by it; its webhook-side reads and writes take the municipality `findMunicipalityIdByClerkOrgId` resolved from the organization id Clerk signed, for the same reason the mirror's writer does. `discardPendingInvitation` is the one function with no tenant predicate, and it is keyed by Clerk's own invitation id from a Svix-verified payload — the revocation event names an invitation and nothing a tenant is resolved from",
+  "src/modules/residents/repository.ts":
+    "a repository, which applies it: the registry's own rows, narrowed by the tenant *and* by the actor's barangay scope through `actorScoped`, on the reads as well as the write — a resident id is unguessable but unguessability is not an access rule (#73, §39, §61, §79). The counter it allocates a code from is tenant-owned too, and `tenantOwned` is what makes `SELECT … FOR UPDATE` reach one municipality's row and no other's",
+  "src/modules/settings/repository.ts":
+    "a repository, which applies it — and it applies a *different* predicate each way, which is the security-relevant fact about this file (#75, #76, §40, §58). `system_settings` holds a platform default row and a municipality's own value for the same key, so a tenant's applicable settings on the **read** are both, which `tenantOwnedOrGlobal` is for, exactly as it is for §29's flags. The **write** is plain `tenantOwned`: the platform default belongs to no municipality, and a municipal administrator reaching it would be configuring every tenant that inherits it",
   "src/modules/feature-flags/repository.ts":
     "a repository, which applies it: a tenant's applicable flags are its own overrides plus the platform-wide defaults it inherits, which `tenantOwnedOrGlobal` is for (#48, §29)",
 };

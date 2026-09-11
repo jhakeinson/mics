@@ -59,7 +59,40 @@ export type FeatureFlagEvaluationScope = {
   readonly reads: FeatureFlagReadTally;
 };
 
-const storage = new AsyncLocalStorage<FeatureFlagEvaluationScope>();
+/**
+ * One storage per *process*, not per module instance — and the distinction is
+ * load-bearing rather than defensive (#73).
+ *
+ * Next gives a server component and a route handler separate module graphs, so
+ * `@/modules/feature-flags` is instantiated more than once in one server. The
+ * OpenFeature provider, though, is registered into the SDK's single global
+ * registry, so the *last* instance to register is the one that answers every
+ * evaluation from then on. With an `AsyncLocalStorage` per module instance
+ * that combination silently fails closed: a page enters its own instance's
+ * scope, the provider — belonging to whichever instance registered last, in
+ * practice a route handler — reads its own empty one, finds no tenant it can
+ * prove, and resolves §35's safe default. Every capability then reads as
+ * switched off on that page, with no error anywhere: the page 404s and looks
+ * exactly like a municipality that does not have the module.
+ *
+ * `Symbol.for` is the process-wide symbol registry, so every instance of this
+ * file resolves the same key and therefore the same storage. Nothing about the
+ * tenancy guarantee changes — the storage still holds one request's scope for
+ * the duration of one accessor call, and the scope is still entered and left
+ * around it; what changes is that the instance reading it is the instance that
+ * wrote it. `tests/unit/feature-flag-evaluation-scope-sharing.test.ts` pins it
+ * by loading this module twice.
+ */
+const STORAGE_KEY = Symbol.for("mics.feature-flags.evaluation-scope");
+
+type ScopeRegistry = {
+  [STORAGE_KEY]?: AsyncLocalStorage<FeatureFlagEvaluationScope>;
+};
+
+const registry = globalThis as typeof globalThis & ScopeRegistry;
+
+const storage = (registry[STORAGE_KEY] ??=
+  new AsyncLocalStorage<FeatureFlagEvaluationScope>());
 
 /**
  * The first of §34's two cache layers: the rows one request has already read.

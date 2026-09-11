@@ -38,6 +38,7 @@ pnpm test:run           # both Vitest projects; needs the test database up
 pnpm test:unit          # tests/unit; no database, no environment
 pnpm test:integration   # tests/integration; needs the test database up
 
+pnpm test:scale         # tests/scale; the registry's query plans at 10,000 residents
 pnpm test:e2e           # tests/e2e in Playwright; starts the app itself
 pnpm test:e2e:headed    # the same run, in a visible browser
 pnpm test:e2e:ui        # Playwright's watch UI
@@ -83,6 +84,19 @@ while the relay was down.
 An empty database reaches a working local state with `pnpm db:migrate && pnpm
 db:seed`. The test database gets there on its own: `tests/global-setup.ts`
 applies the same migrations before the suite runs.
+
+`pnpm test:scale` is #80's scale proof and is not in `pnpm test:run` either:
+it seeds 10,000 residents into one municipality (and 5,000 into a second, so
+the tenant predicate has something to exclude) and reads PostgreSQL's plans for
+§50's list, §51's search and §52's filters, so it runs deliberately against a
+warm local database rather than in the gate's service container. It has its own
+configuration (`vitest.scale.config.mts`) for that reason, and
+`docs/runbooks/scale-proof.md` is how to run it and what it found. Of its two
+findings the first is fixed — the unfiltered list's total was a sequential scan
+of the whole `residents` table and is now an index-only scan over the tenant's
+own entries (#81's partial index) — and the second is **not**: a bulk load
+costs the `pg_trgm` indexes their place in the plan until the table is
+vacuumed.
 
 `pnpm test:run` does not include the browser suite, and neither does the
 pull-request gate. Playwright needs its engine once per machine — `pnpm exec
@@ -170,6 +184,22 @@ The role-to-permission matrix (§21.3) is declared in
 by `pnpm clerk:roles:apply` (ADR-0014). The dashboard is not the authority for
 it; that file is. `pnpm clerk:roles:check` reports drift and exits non-zero.
 The script refuses any instance but `dev` — §Phase 12 owns production.
+
+**It reconciles the edges, not the objects.** A permission added to §21.3 does
+not exist on the instance until somebody creates it, and until then both verbs
+stop with `blocker: permission … does not exist on the instance` and exit `2`
+— which is the script working, not failing. Create it first, in the shape the
+others carry, then reconcile:
+
+```bash
+clerk api /organization_permissions --instance dev --yes -X POST \
+  -d '{"name":"setting read","key":"org:setting:read","description":"MICS PRD 21.3"}'
+pnpm clerk:roles:apply
+```
+
+A missing *role* raises the same blocker and is the same fix against
+`/organization_roles`. Both are §16.4's provisioning, done once per instance,
+and ADR-0014 says why the script will not do either silently.
 
 Both CLIs act on real hosted state. `clerk` defaults to whichever instance the
 linked app resolves to, so pass `--instance dev` explicitly rather than trusting

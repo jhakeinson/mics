@@ -50,6 +50,41 @@
       "when": 1789060560955,
       "tag": "0006_platform_initiated_invitations",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1789073120206,
+      "tag": "0007_residents",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1789077630261,
+      "tag": "0008_system_settings_municipality_scope",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1789083494182,
+      "tag": "0009_resident_address_search",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1789087197830,
+      "tag": "0010_resident_filter_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1789100526931,
+      "tag": "0011_resident_list_total_index",
+      "breakpoints": true
     }
   ]
 }

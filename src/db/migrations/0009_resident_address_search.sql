@@ -1,0 +1,19 @@
+-- §51's address search, given an index (#78).
+--
+-- The text a staff member types is matched against `normalized_name` by
+-- trigram similarity *or* against the four address columns of §39, and an `or`
+-- whose second branch has no index is a sequential scan over the whole tenant
+-- however good the first index is. At §82's hundreds of thousands of residents
+-- that is the search being slow rather than the address search being slow, so
+-- both branches are indexed.
+--
+-- `src/db/schema/residents.ts` argues the shape — why one expression over the
+-- four columns rather than four indexes, why `coalesce` and `||` rather than
+-- `concat_ws`, and why `unaccent` is not in it — and `residentAddressText`
+-- there is the single spelling of the expression that this index and the
+-- repository's predicate both read. A character's difference between them is
+-- an index PostgreSQL will not use.
+--
+-- `pg_trgm` is declared by `0007_residents.sql`, so a database built from the
+-- committed migrations alone has the operator class this needs.
+CREATE INDEX "residents_address_trgm_idx" ON "residents" USING gin ((coalesce("purok_sitio", '') || ' ' || coalesce("house_number", '') || ' ' || coalesce("street", '') || ' ' || coalesce("additional_address", '')) gin_trgm_ops);
