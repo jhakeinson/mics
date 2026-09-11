@@ -26,6 +26,8 @@ export function DuplicateQueuePagination({
   query,
   total,
   shown,
+  label,
+  href,
 }: {
   /**
    * The query, carrying **the window the answer used** rather than the one the
@@ -40,6 +42,23 @@ export function DuplicateQueuePagination({
    */
   total: number;
   shown: number;
+  /**
+   * What this nav is called, for a reader who reaches it by landmark.
+   *
+   * A parameter because two screens use it (#96): §44's queue and §53's
+   * outstanding merges are different backlogs, and one label for both would
+   * announce the second as the first to somebody navigating by region.
+   */
+  label: string;
+  /**
+   * The path the window is applied to.
+   *
+   * `duplicateQueueParams` builds the query string and the two screens have
+   * different paths, so the path is the caller's — a relative `?offset=…` would
+   * resolve against whichever page is being rendered, which happens to be
+   * right and is right by accident.
+   */
+  href: string;
 }) {
   const first = query.offset + 1;
   const last = query.offset + shown;
@@ -47,10 +66,7 @@ export function DuplicateQueuePagination({
   const hasNext = last < total;
 
   return (
-    <nav
-      aria-label="Review queue pages"
-      className="flex flex-wrap items-center justify-between gap-4"
-    >
+    <nav aria-label={label} className="flex flex-wrap items-center justify-between gap-4">
       <p className="text-sm text-muted-foreground" role="status">
         {/*
           The range is only spoken when this page has candidates on it. A window
@@ -77,10 +93,10 @@ export function DuplicateQueuePagination({
               does not mean what it says is a link that lies about where it goes.
             */}
             <Link
-              href={duplicateQueueParams({
+              href={`${href}${duplicateQueueParams({
                 ...query,
                 offset: Math.max(query.offset - query.limit, 0),
-              })}
+              })}`}
             >
               Previous
             </Link>
@@ -88,7 +104,7 @@ export function DuplicateQueuePagination({
         ) : null}
         {hasNext ? (
           <Button asChild variant="outline" size="sm">
-            <Link href={duplicateQueueParams({ ...query, offset: last })}>
+            <Link href={`${href}${duplicateQueueParams({ ...query, offset: last })}`}>
               Next
             </Link>
           </Button>

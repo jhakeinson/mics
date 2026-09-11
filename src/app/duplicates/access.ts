@@ -1,4 +1,5 @@
 import {
+  mayMergeDuplicates,
   mayReadDuplicates,
   mayReviewDuplicates,
 } from "@/app/api/duplicates/authorize";
@@ -8,16 +9,17 @@ import { DUPLICATE_DETECTION_FLAG } from "@/modules/duplicates";
 import { availableFeature } from "@/modules/feature-flags";
 
 /**
- * What §44's review queue asks of a caller, in the pairing
- * `src/app/api/duplicates/authorize.ts` applies to the routes behind it
- * (PRD §21.3, §33, §44, §63; #95).
+ * What §44's review queue and §53's merge ask of a caller, in the pairing
+ * `src/app/api/duplicates/authorize.ts` applies to the routes behind them
+ * (PRD §21.3, §33, §44, §53, §63; #95, #96).
  *
  * The permissions come from the route's own authorizer rather than from a copy,
  * so the screen cannot offer a control the route would refuse nor withhold one
  * it would accept (CODING_STANDARDS 1.3, 1.6).
  *
- * The UX half, and only that. Both routes refuse the same caller independently,
- * on their own checks (§63) — hiding a button is not what stops anybody.
+ * The UX half, and only that. Every route refuses the same caller
+ * independently, on its own checks (§63) — hiding a button is not what stops
+ * anybody.
  */
 
 export type DuplicateReviewAccess = {
@@ -33,6 +35,16 @@ export type DuplicateReviewAccess = {
    * decision control to somebody the route would refuse", stated as a type.
    */
   readonly mayReview: boolean;
+  /**
+   * Whether they may perform §53's merge (§21.3's `org:duplicate:merge`).
+   *
+   * A third field and not `mayReview` read twice, because §21.3 splits them
+   * the other way round from the pair above: a barangay *employee* records the
+   * judgement and does not perform the merge, so a screen reading one flag for
+   * both would offer them a "Merge" control whose every press is a 403 (#96,
+   * `role-matrix.ts`).
+   */
+  readonly mayMerge: boolean;
 };
 
 /**
@@ -74,5 +86,6 @@ export async function duplicateReviewAccess(): Promise<DuplicateReviewAccess | n
   return {
     mayRead: mayReadDuplicates(context),
     mayReview: mayReviewDuplicates(context),
+    mayMerge: mayMergeDuplicates(context),
   };
 }

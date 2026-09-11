@@ -24,7 +24,7 @@ import {
   type ResidentField,
 } from "@/modules/residents/contract";
 
-import { CIVIL_STATUS_LABELS, SEX_LABELS } from "./labels";
+import { CIVIL_STATUS_LABELS, RESIDENT_FIELD_LABELS, SEX_LABELS } from "./labels";
 import type { ResidentFieldErrors, ResidentFormValues } from "./resident-form";
 
 /**
@@ -85,52 +85,71 @@ const CIVIL_STATUS_OPTIONS: readonly FieldOption[] = CIVIL_STATUSES.map((value) 
   label: CIVIL_STATUS_LABELS[value],
 }));
 
+/**
+ * The label is `../labels`'s and the rest is this file's, which is the split
+ * #96 needed: §53's merge screen is a server component and names the same
+ * fourteen fields, so what a field is *called* moved to the pure labels module
+ * both can import, while the placeholder, the description and the control kind
+ * stayed here because they are about entering a value rather than reading one.
+ */
 const COPY: Record<ResidentField, FieldCopy> = {
-  firstName: { label: "First name", placeholder: "Juan", required: true },
-  middleName: { label: "Middle name", placeholder: "Santos" },
-  lastName: { label: "Last name", placeholder: "Dela Cruz", required: true },
+  firstName: {
+    label: RESIDENT_FIELD_LABELS.firstName,
+    placeholder: "Juan",
+    required: true,
+  },
+  middleName: { label: RESIDENT_FIELD_LABELS.middleName, placeholder: "Santos" },
+  lastName: {
+    label: RESIDENT_FIELD_LABELS.lastName,
+    placeholder: "Dela Cruz",
+    required: true,
+  },
   suffix: {
-    label: "Suffix",
+    label: RESIDENT_FIELD_LABELS.suffix,
     placeholder: "Jr.",
     description: "Jr., Sr., III — leave blank if there is none.",
   },
   dateOfBirth: {
-    label: "Date of birth",
+    label: RESIDENT_FIELD_LABELS.dateOfBirth,
     kind: "date",
     required: true,
     description: "Age and senior or minor status are worked out from this.",
   },
   sex: {
-    label: "Sex",
+    label: RESIDENT_FIELD_LABELS.sex,
     kind: "select",
     options: SEX_OPTIONS,
     required: true,
   },
   civilStatus: {
-    label: "Civil status",
+    label: RESIDENT_FIELD_LABELS.civilStatus,
     kind: "select",
     options: CIVIL_STATUS_OPTIONS,
     required: true,
   },
   citizenship: {
-    label: "Citizenship",
+    label: RESIDENT_FIELD_LABELS.citizenship,
     placeholder: "Filipino",
     description: "Left blank, this is recorded as Filipino.",
   },
-  purokSitio: { label: "Purok / Sitio", placeholder: "Purok 3" },
-  houseNumber: { label: "House number", placeholder: "12-A" },
-  street: { label: "Street", placeholder: "Rizal Street" },
+  purokSitio: { label: RESIDENT_FIELD_LABELS.purokSitio, placeholder: "Purok 3" },
+  houseNumber: { label: RESIDENT_FIELD_LABELS.houseNumber, placeholder: "12-A" },
+  street: { label: RESIDENT_FIELD_LABELS.street, placeholder: "Rizal Street" },
   additionalAddress: {
-    label: "Additional address information",
+    label: RESIDENT_FIELD_LABELS.additionalAddress,
     placeholder: "Beside the covered court",
   },
   mobileNumber: {
-    label: "Mobile number",
+    label: RESIDENT_FIELD_LABELS.mobileNumber,
     kind: "tel",
     placeholder: "0917 123 4567",
     description: "Optional. Only staff who maintain records can see it.",
   },
-  email: { label: "Email", kind: "email", placeholder: "juan@example.com" },
+  email: {
+    label: RESIDENT_FIELD_LABELS.email,
+    kind: "email",
+    placeholder: "juan@example.com",
+  },
 };
 
 /** The three groups, with the heading each one carries on the form (§39). */

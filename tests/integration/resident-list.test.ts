@@ -364,6 +364,16 @@ type Fixture = {
   barangayId: string;
   municipalityId: string;
   status?: "ACTIVE" | "ARCHIVED" | "MERGED";
+  /**
+   * §44's survivor, required exactly when the status is `MERGED` (#96).
+   *
+   * `residents_merged_into_id_status` makes the pointer and the status one
+   * fact, so a fixture cannot label a row merged without saying what absorbed
+   * it — which is the constraint working: a merged record with nothing to
+   * resolve to is the state that would turn an old resident code on a form
+   * into a dead end.
+   */
+  mergedIntoId?: string;
   deleted?: boolean;
   /**
    * §52's registration and update instants, written rather than defaulted
@@ -402,6 +412,7 @@ async function writeResidents(fixtures: readonly Fixture[]): Promise<void> {
       }),
       normalizedPhone: null,
       status: fixture.status ?? ("ACTIVE" as const),
+      mergedIntoId: fixture.mergedIntoId ?? null,
       deletedAt: fixture.deleted === true ? new Date() : null,
       ...(fixture.createdAt === undefined ? {} : { createdAt: fixture.createdAt }),
       ...(fixture.updatedAt === undefined ? {} : { updatedAt: fixture.updatedAt }),
@@ -438,6 +449,23 @@ const BY_SURNAME = [
   "RES-000004", // Reyes, Dino
   "RES-000001", // Villanueva
 ];
+
+/**
+ * One of the roster's residents by their code — what a fixture needs to point
+ * a merged row at a survivor (#96).
+ *
+ * By code rather than by a captured id, because the roster is written fresh in
+ * `beforeEach` and the codes are the stable names this file already refers to
+ * its rows by.
+ */
+async function residentIdWithCode(code: string): Promise<string> {
+  const [row] = await db
+    .select({ id: residents.id })
+    .from(residents)
+    .where(and(eq(residents.municipalityId, sanRoqueId), eq(residents.residentCode, code)));
+
+  return row!.id;
+}
 
 async function barangayIdNamed(
   municipalityId: string,
@@ -1232,6 +1260,15 @@ describe("§52's filters, applied in SQL (#79)", () => {
           to exclude rather than one a soft-delete would have excluded anyway.
         */
         status: "MERGED",
+        /*
+          Pointing at a resident who is still in circulation, because since #96
+          a merged row cannot exist without one: `merged_into_id` and the
+          status are held together by a check constraint, and the survivor is
+          what makes the withdrawn record's id still resolve (ADR-0006). The
+          column takes no part in any predicate below — this case is about the
+          status — but the row has to be one the table can hold.
+        */
+        mergedIntoId: await residentIdWithCode(BY_SURNAME[0]!),
       },
     ]);
     await asMunicipalEmployee();

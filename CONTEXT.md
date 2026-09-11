@@ -42,7 +42,10 @@ _Avoid_: Weights (names only part of it), tuning, matching rules, algorithm
 
 **Survivor**:
 The resident record retained as authoritative when a duplicate candidate is
-merged. The other record persists with status `MERGED`.
+merged. Chosen by the administrator and never computed — it keeps its own
+resident code, which is what is already written on forms. The other record
+persists with status `MERGED`, pointing at the survivor, and its id still
+resolves there.
 _Avoid_: Master, primary, winner
 
 **Barangay**:

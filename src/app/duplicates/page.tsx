@@ -10,6 +10,7 @@ import { duplicateQueueQuery } from "@/modules/duplicates/review-contract";
 
 import { duplicateReviewAccess } from "./access";
 import { DuplicateCandidateCard } from "./candidate-card";
+import { DuplicateDecisionActions } from "./decision-actions";
 import { duplicateQueueParams } from "./query";
 import { DuplicateQueuePagination } from "./queue-pagination";
 
@@ -109,6 +110,19 @@ export default async function DuplicateReviewPage({
           duplicate records the judgement and takes the pair off this list; it
           does not merge the two records.
         </p>
+        {/*
+          Where a confirmed pair goes, offered only to somebody who can act on
+          it (§21.3's `org:duplicate:merge`; #96). It is the answer to the
+          question the sentence above raises: a reviewer told that confirming
+          does not merge will ask who does and where, and without this link a
+          pair confirmed yesterday is reachable only by an administrator who
+          happens to know its id.
+        */}
+        {access.mayMerge ? (
+          <Link href="/duplicates/merges" className="text-sm underline">
+            Confirmed duplicates waiting to be merged
+          </Link>
+        ) : null}
       </header>
 
       {queue.ok ? (
@@ -130,7 +144,7 @@ export default async function DuplicateReviewPage({
                 <>
                   There is nothing on this page of the queue.{" "}
                   <Link
-                    href={duplicateQueueParams({ ...query, offset: 0 })}
+                    href={`/duplicates${duplicateQueueParams({ ...query, offset: 0 })}`}
                     className="underline"
                   >
                     Go to the first page
@@ -145,7 +159,11 @@ export default async function DuplicateReviewPage({
                 <DuplicateCandidateCard
                   key={candidate.id}
                   candidate={candidate}
-                  mayReview={access.mayReview}
+                  actions={
+                    access.mayReview ? (
+                      <DuplicateDecisionActions candidate={candidate} />
+                    ) : undefined
+                  }
                 />
               ))}
             </div>
@@ -162,6 +180,8 @@ export default async function DuplicateReviewPage({
               query={{ ...query, limit: queue.data.limit, offset: queue.data.offset }}
               total={queue.data.total}
               shown={queue.data.candidates.length}
+              label="Review queue pages"
+              href="/duplicates"
             />
           ) : null}
         </>

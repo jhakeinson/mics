@@ -105,6 +105,17 @@ export type ResidentEdit =
  * archived record, and the route refuses independently of the screen
  * (CODING_STANDARDS 1.6).
  *
+ * **A merged record is refused as well, and §47's check does not catch it**
+ * (§44, §53; ADR-0006; #96). It is not soft-deleted — §44's merge keeps the
+ * absorbed row whole — so `archived` is null for it and `updateResident`'s own
+ * `deleted_at is null` would let the statement through. An edit would then
+ * silently correct a record the registry has consolidated into another, under
+ * a name a merge already resolved, and the correction would be invisible in
+ * every list. The record the caller means is the survivor, which
+ * `GET /api/residents/<id>` already answers with, so `CONFLICT` rather than
+ * `NOT_FOUND`: they can read this row, and "correct the surviving record
+ * instead" is an answer they can act on.
+ *
  * ## §42's matching, on the correction (#94)
  *
  * **It scores the patched record, not the stored one.** A clerk fixing a
@@ -171,6 +182,13 @@ export async function editResident(
       throw new AppError("CONFLICT", {
         detail: "An archived resident's record cannot be edited",
         logFields: { residentId: id },
+      });
+    }
+
+    if (current.mergedIntoId !== null) {
+      throw new AppError("CONFLICT", {
+        detail: "A merged resident's record cannot be edited",
+        logFields: { residentId: id, mergedIntoId: current.mergedIntoId },
       });
     }
 

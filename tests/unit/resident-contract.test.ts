@@ -313,6 +313,8 @@ const RECORD: ResidentRecord = {
   updatedAt: new Date("2026-01-02T03:04:05.000Z"),
   /** §47's archival, absent: this record is in circulation (#97). */
   archived: null,
+  /** §44's merge, absent: nothing has absorbed this record (#96). */
+  mergedIntoId: null,
 };
 
 /**

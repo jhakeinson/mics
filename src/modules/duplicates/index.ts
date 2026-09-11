@@ -23,6 +23,17 @@
  * §84 puts them in a transaction to rule out. `reviewDuplicateCandidate` is
  * that transaction and is the whole of what a route needs.
  *
+ * `merge-contract.ts` stays out with the other pure files and for their
+ * reason: §53's screen chooses field by field in `"use client"` code, so what
+ * a choice *is* has to be importable without the driver. `mergeDuplicateCandidate`
+ * and `findDuplicateMerge` are here, and the repository halves they are built
+ * from — `findDuplicateCandidateById`, `lockDuplicateCandidate`,
+ * `markDuplicateCandidateMerged`, `markCandidatesNamingResidentMerged` — are
+ * withheld exactly as the decision's are (#96): each is one part of §53's
+ * transaction, and a caller reaching any of them alone could withdraw a
+ * resident from the register with no survivor holding the chosen values, or
+ * settle a candidate with nothing in §46's trail saying which record survived.
+ *
  * #98's two halves are here for the reason detection is: both reach
  * `system_settings` through the database. What stayed in `configuration.ts` is
  * what a valid value *is*, which an editor and the unit tests can name without
@@ -33,10 +44,19 @@ export { detectDuplicates, type DuplicateDetectionSubject } from "./detection";
 export {
   findDuplicateCandidate,
   listDuplicateCandidates,
+  listDuplicateMerges,
   recordDuplicateDecisions,
   type DuplicateCandidatePage,
   type DuplicateCandidatePair,
 } from "./repository";
+export {
+  findDuplicateMerge,
+  mergeDuplicateCandidate,
+  residentMergeValues,
+  RESIDENT_MERGED,
+  type DuplicateMergeSubject,
+  type ResidentMerge,
+} from "./merge";
 export {
   reviewDuplicateCandidate,
   DUPLICATE_CANDIDATE_ENTITY_TYPE,

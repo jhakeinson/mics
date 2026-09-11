@@ -68,9 +68,19 @@ vi.mock("@/lib/api/server-fetch", () => ({
  */
 const NOT_FOUND = "NEXT_NOT_FOUND";
 
+/**
+ * `redirect()` throws in Next too, and a test has to be able to tell where it
+ * was sent (#96): the resident's page redirects to the survivor when the route
+ * answered with a different record than the id asked about.
+ */
+const REDIRECTED = "NEXT_REDIRECT";
+
 vi.mock("next/navigation", () => ({
   notFound: () => {
     throw new Error(NOT_FOUND);
+  },
+  redirect: (destination: string) => {
+    throw new Error(`${REDIRECTED}:${destination}`);
   },
   useRouter: () => ({ push: () => {} }),
 }));
@@ -446,6 +456,34 @@ describe("the resident's own page (§39, §43)", () => {
 
     expect(rendered).toContain("This page is not available");
     expect(reads).toEqual([]);
+  });
+});
+
+describe("a merged-away record's id (§44, §53; ADR-0006; #96)", () => {
+  it("redirects to the record that absorbed it", async () => {
+    /*
+      The route answers a merged id with the *survivor*, so an answer whose id
+      is not the id in the address is this page having been reached by a record
+      that was absorbed into another — an old resident code on a form, or a
+      bookmark from before the consolidation. ADR-0006's promise is that such
+      an id keeps resolving to the person it was always about.
+    */
+    const survivorId = "0192f0e1-4c2a-7f3b-8a11-0000000000a9";
+
+    api.read.mockResolvedValue({ ok: true, data: { ...RESIDENT, id: survivorId } });
+
+    await expect(residentMarkup()).rejects.toThrow(
+      `${REDIRECTED}:/residents/${survivorId}`,
+    );
+    // The id in the address is what was asked for; the redirect is the page
+    // acting on the answer rather than on a second lookup of its own.
+    expect(reads[0]?.path).toBe(`/api/residents/${RESIDENT_ID}`);
+  });
+
+  it("renders in place when the answer is the record that was asked for", async () => {
+    // The ordinary case, asserted beside it so the comparison cannot become a
+    // redirect that fires on every page.
+    expect(await residentMarkup()).toContain("RES-000123");
   });
 });
 

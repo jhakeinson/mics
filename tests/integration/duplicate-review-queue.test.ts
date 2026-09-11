@@ -142,7 +142,18 @@ const BARANGAY_EMPLOYEE_GRANTS = [
 ];
 /** §78's consolidator: reads the queue across barangays, judges nothing. */
 const MUNICIPAL_EMPLOYEE_GRANTS = ["org:resident:read", "org:duplicate:read"];
-const MUNICIPAL_ADMIN_GRANTS = [...BARANGAY_EMPLOYEE_GRANTS, "org:duplicate:merge"];
+/**
+ * `org:resident:update` is on this list beside the merge, and §21.3 puts it
+ * there: it is §51's contact grant, which `requireDuplicateMerger` requires
+ * alongside `org:duplicate:merge` because §53's comparison shows a resident's
+ * mobile number and a merger who may not see one cannot choose between two
+ * (#96, §73).
+ */
+const MUNICIPAL_ADMIN_GRANTS = [
+  ...BARANGAY_EMPLOYEE_GRANTS,
+  "org:resident:update",
+  "org:duplicate:merge",
+];
 
 let sanRoqueId = "";
 let exampleCityId = "";
@@ -722,11 +733,21 @@ describe("the two permissions (§21.3)", () => {
   it("offers the screen no decision control to somebody the route would refuse (§63)", async () => {
     await asMunicipalEmployee();
     beginRequest(SAN_ROQUE_HOST, "/duplicates");
-    expect(await duplicateReviewAccess()).toEqual({ mayRead: true, mayReview: false });
+    // `mayMerge` is false here too, and for its own key: §21.3 gives §78's
+    // consolidator neither the review nor §53's merge (#96).
+    expect(await duplicateReviewAccess()).toEqual({
+      mayRead: true,
+      mayReview: false,
+      mayMerge: false,
+    });
 
     await asMunicipalAdmin();
     beginRequest(SAN_ROQUE_HOST, "/duplicates");
-    expect(await duplicateReviewAccess()).toEqual({ mayRead: true, mayReview: true });
+    expect(await duplicateReviewAccess()).toEqual({
+      mayRead: true,
+      mayReview: true,
+      mayMerge: true,
+    });
   });
 });
 

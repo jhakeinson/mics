@@ -66,6 +66,42 @@ export const DUPLICATE_CANDIDATE_PENDING = "PENDING" as const satisfies Duplicat
 /** The judgement §7's story 4 records: two real people who happen to match. */
 export const DUPLICATE_CANDIDATE_NOT_DUPLICATE =
   "NOT_DUPLICATE" as const satisfies DuplicateCandidateStatus;
+/**
+ * §44's confirmation: these two records are one person, and the consolidation
+ * is still to do (#95, #96).
+ *
+ * The state a merge is performed *from* and the only one it may be performed
+ * from, which is why the constant is here rather than spelled at the two call
+ * sites that need it: the review writes it and the merge reads it, and a
+ * literal in either would be the comparison that survives the value being
+ * renamed.
+ */
+export const DUPLICATE_CANDIDATE_CONFIRMED_DUPLICATE =
+  "CONFIRMED_DUPLICATE" as const satisfies DuplicateCandidateStatus;
+/**
+ * The state a candidate leaves the register in once the two records behind it
+ * have been consolidated (§44, §53; #96).
+ *
+ * Reached by performing a merge and never by asserting one — `DUPLICATE_DECISIONS`
+ * in `@/modules/duplicates/review-contract` deliberately excludes it — and
+ * written to two different sets of rows by one transaction: the candidate the
+ * merge was taken against, and every other pending candidate naming the record
+ * that was absorbed, which would otherwise sit on the queue pointing at a row
+ * no list will show (`mergeDuplicateCandidate`).
+ */
+export const DUPLICATE_CANDIDATE_MERGED =
+  "MERGED" as const satisfies DuplicateCandidateStatus;
+
+/**
+ * The states a candidate can be moved *to*: §44's four, less the one it is
+ * raised in.
+ *
+ * Derived rather than listed, so a fifth state added to the enum above is one
+ * `markDuplicateCandidateDecided` accepts without anybody editing a tuple —
+ * and `PENDING` is excluded because "undecide this pair" is not a transition
+ * anybody takes: it would erase the reviewer and the time off a settled row.
+ */
+export type DuplicateCandidateDecided = Exclude<DuplicateCandidateStatus, "PENDING">;
 
 export const duplicateCandidates = pgTable(
   "duplicate_candidates",
