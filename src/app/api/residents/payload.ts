@@ -5,6 +5,7 @@
 // scans files carrying the `"use client"` directive, so a value import added
 // here later would reach the browser bundle and fail `pnpm build` outside the
 // pull-request gate (CODING_STANDARDS 6.6).
+import type { PossibleDuplicate } from "@/modules/duplicates/contract";
 import type { ResidentClassification } from "@/modules/residents/classification";
 import type {
   ResidentListRow,
@@ -113,6 +114,33 @@ export function residentPayload(
   };
 }
 
+
+/**
+ * What `POST /api/residents` answers with (PRD §43, §45; #92).
+ *
+ * A discriminated union, because §45's workflow has two endings and only one
+ * of them is a record: a registration either saves, or it comes back with the
+ * residents it may already be and the reasons for each, having written
+ * nothing. `outcome` is what a caller branches on, and both arms are `data` on
+ * a successful response rather than one of them being an error — §43 makes the
+ * system "assist rather than blindly reject", and a possible duplicate is a
+ * question for the clerk rather than something having gone wrong. It could not
+ * travel as an error in any case: §85's body is a code, a message, a
+ * correlation id and field errors, with nowhere for a list of records to go.
+ *
+ * The status codes still differ, because the *HTTP* facts differ: `201` with a
+ * `Location`-worthy record when one was created, and `200` when the request
+ * was understood, processed and answered without creating anything.
+ *
+ * `candidates` carries `PossibleDuplicate` straight from the duplicates
+ * module — the same shape the dialog (#93) renders and the same one the
+ * scoring produced — rather than a second serialization of it. There is
+ * nothing to convert: it holds no `Date`, and §73's minimization was applied
+ * when the candidate was built (`DuplicateCandidateResident`).
+ */
+export type ResidentRegistrationPayload =
+  | { outcome: "REGISTERED"; resident: ResidentPayload }
+  | { outcome: "DUPLICATES_FOUND"; candidates: readonly PossibleDuplicate[] };
 
 /**
  * One row of §50's table on the wire (#77).

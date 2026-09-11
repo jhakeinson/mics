@@ -422,11 +422,18 @@ async function registeredResident(
   await asBarangayOneEmployee();
 
   const response = await register(residentInput(overrides));
-  const { data } = (await response.json()) as ResidentBody;
+  // Since #92 the registration answers with a discriminated union: a record,
+  // or §42's possible duplicates and no record. `duplicate_detection` is off
+  // for every municipality here — the seed writes every §88 default off — so a
+  // registration in this suite always ends in a record.
+  const { data } = (await response.json()) as {
+    data?: { outcome: string; resident: NonNullable<ResidentBody["data"]> };
+  };
 
   expect(response.status).toBe(201);
+  expect(data?.outcome).toBe("REGISTERED");
 
-  return data!;
+  return data!.resident;
 }
 
 async function barangayIdNamed(
@@ -1109,8 +1116,14 @@ describe("the update and its audit row share one transaction (§46, §84)", () =
     // A marker on both sides, and neither number anywhere in the row (§73).
     expect(entry!.previousValues).toEqual({ mobileNumber: "[withheld]" });
     expect(entry!.newValues).toEqual({ mobileNumber: "[withheld]" });
-    expect(JSON.stringify(entry)).not.toContain("0917");
-    expect(JSON.stringify(entry)).not.toContain("0918");
+    // The numbers as they were typed and as ADR-0007 stores them. Not a bare
+    // `0917`: a UUID v7 encodes the millisecond it was minted, so for a
+    // stretch of every day the row's own ids contain those digits and the
+    // assertion fails for a reason that has nothing to do with §73.
+    expect(JSON.stringify(entry)).not.toContain("0917 123 4567");
+    expect(JSON.stringify(entry)).not.toContain("09171234567");
+    expect(JSON.stringify(entry)).not.toContain("0918 765 4321");
+    expect(JSON.stringify(entry)).not.toContain("09187654321");
   });
 
   it("names a cleared number as cleared, which is not a disclosure", async () => {

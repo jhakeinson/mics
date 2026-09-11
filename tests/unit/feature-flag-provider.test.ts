@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RequestContext } from "@/lib/auth/request-context";
 import type { TenantRequestContext } from "@/lib/auth/tenant-request-context";
 import { flagEvaluationContext } from "@/lib/feature-flags/evaluation-context";
-import type { FeatureFlagKey } from "@/lib/feature-flags/registry";
+import { FEATURE_FLAG_KEYS, type FeatureFlagKey } from "@/lib/feature-flags/registry";
 import { ROLE_TARGETING_KEY } from "@/lib/feature-flags/targeting";
 
 /**
@@ -151,7 +151,9 @@ describe("the accessor", () => {
 
     const evaluated = await evaluateFeatureFlags(contextFor());
 
-    expect(evaluated).toHaveLength(5);
+    // Derived from the registry rather than a literal: "every declared key" is
+    // the claim, so a key added to §88 is covered by being declared (#92).
+    expect(evaluated).toHaveLength(FEATURE_FLAG_KEYS.length);
     expect(evaluated.filter((flag) => flag.enabled).map((flag) => flag.key)).toEqual([
       "household_registry",
     ]);

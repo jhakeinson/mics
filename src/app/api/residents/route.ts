@@ -4,6 +4,10 @@ import { apiSuccess } from "@/lib/api/response";
 import { apiRoute } from "@/lib/api/route";
 import { revalidateTenantCache } from "@/lib/api/tenant-cache";
 import { listBarangays } from "@/modules/barangays";
+import { DUPLICATE_DETECTION_FLAG } from "@/modules/duplicates";
+import { DEFAULT_DUPLICATE_SCORING } from "@/modules/duplicates/configuration";
+import { duplicateConfirmation } from "@/modules/duplicates/contract";
+import { availableFeature } from "@/modules/feature-flags";
 import {
   listResidents,
   registerResident,
@@ -22,7 +26,7 @@ import {
   residentListItemPayload,
   residentPayload,
   type ResidentListPayload,
-  type ResidentPayload,
+  type ResidentRegistrationPayload,
 } from "./payload";
 
 /**
@@ -130,8 +134,9 @@ export const GET = apiRoute(async (context, request) => {
 });
 
 /**
- * Registering a resident (PRD §38, §45, §62) — the registry's first write,
- * through the same pipeline every other tenant surface uses (ADR-0001).
+ * Registering a resident (PRD §38, §42, §45, §62) — the registry's first
+ * write, through the same pipeline every other tenant surface uses
+ * (ADR-0001).
  *
  * There is no municipality and no barangay anywhere in this request: not in
  * the path, not in the query string, and not in the body, whose contract has
@@ -141,9 +146,36 @@ export const GET = apiRoute(async (context, request) => {
  * clerk cannot file a record against another unit however the request is
  * shaped, because there is nothing in it that names one (§80).
  *
- * `201`, and `transactionalDb()` rather than the pooled client: the code
- * allocation, the row and its audit row share one transaction, which the
- * `neon-http` driver cannot open (§84, CODING_STANDARDS 4.2, 4.3).
+ * **§42's matching is a capability and is gated after the permission**, which
+ * is §33's order and ADR-0013's (CODING_STANDARDS 1.5).
+ * `requireResidentRegistrar` has already refused an actor without
+ * `org:resident:create`, without a barangay scope, or in a municipality
+ * without `resident_registry` — so an actor who may not register is refused
+ * identically whether `duplicate_detection` is on or off, and switching it on
+ * grants nobody anything. `availableFeature` rather than `requireFeature`,
+ * because a tenant without the capability is not refused: the registration
+ * saves exactly as it did before #92 and no matching runs.
+ *
+ * **Detection needs no permission of its own on this path.** The warning is
+ * part of the registration the actor already holds `org:resident:create` for,
+ * and §21.3 gives every role that holds it `org:duplicate:read` as well —
+ * `tests/unit/duplicate-authorization.test.ts` pins that pairing, so a matrix
+ * change that broke it fails there rather than quietly showing a clerk records
+ * they may not read.
+ *
+ * **The body is parsed twice, by two schemas that own disjoint keys.** §39's
+ * details go through `registerResidentInput`, which #74's edit shares and
+ * which must not grow a field about duplicates; the confirmation goes through
+ * `duplicateConfirmation`, which #93's dialog sends and which belongs to the
+ * duplicates module. Each strips what it does not name, so neither can be used
+ * to smuggle the other's fields.
+ *
+ * `201` when a resident was created and `200` when the answer is a list of
+ * candidates: both are successes, and `ResidentRegistrationPayload` is where
+ * that is argued. `transactionalDb()` rather than the pooled client either
+ * way, because detection, the code allocation, the row, its audit row and the
+ * candidate rows share one transaction, which the `neon-http` driver cannot
+ * open (§84, CODING_STANDARDS 4.2, 4.3).
  */
 export const POST = apiRoute(async (context, request) => {
   const barangay = await requireResidentRegistrar(context);
@@ -153,14 +185,48 @@ export const POST = apiRoute(async (context, request) => {
   // (CODING_STANDARDS 2.4). A field-level refusal reaches the form as a
   // message against the offending input, with everything else still typed
   // (§85).
-  const input = registerResidentInput.parse(await readJsonBody(request));
-  const resident = await registerResident(barangay, transactionalDb(), input);
+  const body = await readJsonBody(request);
+  const input = registerResidentInput.parse(body);
+  const { acknowledgedDuplicates } = duplicateConfirmation.parse(body);
+
+  // Outside the transaction: it is a settings read, and evaluating it inside
+  // would hold the resident code counter's write lock over a query that has
+  // nothing to do with allocating a code.
+  //
+  // `null` is the whole of "this municipality does not warn about duplicates",
+  // and `registerResident` takes it as such — the compiled-in configuration is
+  // the last layer #98 will resolve municipality → platform → this, and it is
+  // handed in from here rather than reached for inside the write.
+  const capability = await availableFeature(barangay, DUPLICATE_DETECTION_FLAG);
+
+  const registration = await registerResident(
+    barangay,
+    transactionalDb(),
+    input,
+    capability === null
+      ? null
+      : {
+          configuration: DEFAULT_DUPLICATE_SCORING,
+          acknowledged: acknowledgedDuplicates,
+        },
+  );
+
+  if (registration.outcome === "DUPLICATES_FOUND") {
+    // Nothing was written, so there is nothing to invalidate: ADR-0004's
+    // cached reads still describe the rows that are actually there.
+    return apiSuccess<ResidentRegistrationPayload>({
+      outcome: "DUPLICATES_FOUND",
+      candidates: registration.candidates,
+    });
+  }
+
+  const resident = registration.resident;
 
   // After the transaction, not before: a rollback must leave the cached reads
   // describing the rows that are actually there. The `residents` section plus
   // the tenant-wide tag ADR-0004 always flushes, because a registration
-  // changes the barangay's roster, the municipality's counts and — once
-  // Phase 7 lands — its duplicate candidates.
+  // changes the barangay's roster, the municipality's counts and its duplicate
+  // candidates.
   revalidateTenantCache(barangay, ["residents"]);
 
   // §40's reading of the resident just filed, from this municipality's own
@@ -174,16 +240,19 @@ export const POST = apiRoute(async (context, request) => {
   // (CODING_STANDARDS 4.3, 4.4).
   const basis = await resolveClassificationBasis(barangay, db);
 
-  return apiSuccess<ResidentPayload>(
-    // The registrar holds `org:resident:create`, and the roles that hold it
-    // also hold `org:resident:update` — but the payload asks the question
-    // anyway rather than assuming the matrix, because the matrix is
-    // reconciled configuration and this is the surface that must not leak
-    // (§21.3, ADR-0014).
-    residentPayload(resident, {
-      mobileNumberVisible: maySeeMobileNumber(barangay),
-      classification: classifyOnBasis(resident.dateOfBirth, basis),
-    }),
+  return apiSuccess<ResidentRegistrationPayload>(
+    {
+      outcome: "REGISTERED",
+      // The registrar holds `org:resident:create`, and the roles that hold it
+      // also hold `org:resident:update` — but the payload asks the question
+      // anyway rather than assuming the matrix, because the matrix is
+      // reconciled configuration and this is the surface that must not leak
+      // (§21.3, ADR-0014).
+      resident: residentPayload(resident, {
+        mobileNumberVisible: maySeeMobileNumber(barangay),
+        classification: classifyOnBasis(resident.dateOfBirth, basis),
+      }),
+    },
     { status: 201 },
   );
 });

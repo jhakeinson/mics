@@ -202,17 +202,32 @@ type ErrorBody = {
   };
 };
 
-type ResidentBody = ErrorBody & {
-  data?: {
-    id: string;
-    residentCode: string;
-    barangayId: string;
-    barangayName: string;
-    firstName: string;
-    lastName: string;
-    status: string;
-    mobileNumber?: string | null;
-  };
+type ResidentRecordBody = {
+  id: string;
+  residentCode: string;
+  barangayId: string;
+  barangayName: string;
+  firstName: string;
+  lastName: string;
+  status: string;
+  mobileNumber?: string | null;
+};
+
+type ResidentBody = ErrorBody & { data?: ResidentRecordBody };
+
+/**
+ * What `POST /api/residents` answers with since #92: a record, or §42's
+ * possible duplicates and no record at all. Both are `data` on a successful
+ * response — see `ResidentRegistrationPayload` for why a warning is not a
+ * failure.
+ */
+type RegistrationBody = ErrorBody & {
+  data?:
+    | { outcome: "REGISTERED"; resident: ResidentRecordBody }
+    | {
+        outcome: "DUPLICATES_FOUND";
+        candidates: { resident: { id: string }; score: number }[];
+      };
 };
 
 function beginRequest(
@@ -400,15 +415,19 @@ const counterOf = (municipalityId: string) =>
 /** Registers one resident as Barangay 1's employee and returns the payload. */
 async function registeredResident(
   overrides: Record<string, unknown> = {},
-): Promise<NonNullable<ResidentBody["data"]>> {
+): Promise<ResidentRecordBody> {
   await asBarangayOneEmployee();
 
   const response = await register(residentInput(overrides));
-  const { data } = (await response.json()) as ResidentBody;
+  const { data } = (await response.json()) as RegistrationBody;
 
   expect(response.status).toBe(201);
+  // `duplicate_detection` is off for every municipality in this suite — the
+  // seed writes every §88 default off — so a registration here always ends in
+  // a record. #92's own suite is where the other ending is exercised.
+  expect(data?.outcome).toBe("REGISTERED");
 
-  return data!;
+  return (data as { outcome: "REGISTERED"; resident: ResidentRecordBody }).resident;
 }
 
 async function barangayIdNamed(
@@ -890,7 +909,13 @@ describe("the mobile number is on the wire only where permitted (§51, §73)", (
     // No key at all. `null` would be the system asserting this resident has no
     // number, which is a different and false statement (#73).
     expect(JSON.parse(raw).data).not.toHaveProperty("mobileNumber");
-    expect(raw).not.toContain("917");
+    // The number as it was typed and as ADR-0007 stores it, both absent from
+    // the bytes on the wire. Not a bare `917`: a UUID v7 encodes the
+    // millisecond it was minted, so for a stretch of every day the resident's
+    // own id contains those three digits and the assertion fails for a reason
+    // that has nothing to do with §73.
+    expect(raw).not.toContain("917 123 4567");
+    expect(raw).not.toContain("09171234567");
   });
 });
 
@@ -946,12 +971,15 @@ describe("the code counter is gapless (ADR-0003, §84)", () => {
     await asExampleCityEmployee();
 
     const response = await register(residentInput(), EXAMPLE_CITY_HOST);
-    const { data } = (await response.json()) as ResidentBody;
+    const { data } = (await response.json()) as RegistrationBody;
 
     // §60's scoped unique constraint, and the reason for it: a table-wide
     // unique would make the second municipality's first registration fail.
     expect(response.status).toBe(201);
-    expect(data?.residentCode).toBe("RES-000001");
+    expect(data).toMatchObject({
+      outcome: "REGISTERED",
+      resident: { residentCode: "RES-000001" },
+    });
     expect((await rowsOf(sanRoqueId)).map((row) => row.residentCode)).toEqual([
       "RES-000001",
     ]);

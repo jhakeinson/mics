@@ -3,6 +3,7 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { auditLogs, featureFlags, municipalities, systemSettings } from "@/db/schema";
+import { FEATURE_FLAG_KEYS } from "@/lib/feature-flags/registry";
 import type { FeatureFlagEnvironment } from "@/lib/feature-flags/environment";
 import { CORRELATION_HEADER } from "@/lib/logging/correlation";
 import { ROLE_TARGETING_KEY } from "@/lib/feature-flags/targeting";
@@ -551,7 +552,9 @@ describe("rollout status (§36)", () => {
     const household = data?.flags.find((flag) => flag.key === KEY);
     const environment = household?.environments.find((entry) => entry.environment === ENVIRONMENT);
 
-    expect(data?.flags).toHaveLength(5);
+    // Every declared key, derived from §88's registry rather than counted
+    // by hand, so a key added there is covered by being declared (#92).
+    expect(data?.flags).toHaveLength(FEATURE_FLAG_KEYS.length);
     expect(household).toMatchObject({
       municipalities: DEMO_MUNICIPALITIES.length,
       delegable: false,

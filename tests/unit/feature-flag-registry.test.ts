@@ -22,13 +22,16 @@ import {
  */
 
 describe("the flag registry", () => {
-  it("declares §88's five keys and no others", () => {
+  it("declares §88's keys and no others", () => {
     expect([...FEATURE_FLAG_KEYS]).toEqual([
       "resident_registry",
       "advanced_reports",
       "bulk_import",
       "new_dashboard",
       "household_registry",
+      // #92: §42's matching is a capability a municipality switches on, and
+      // §88's list grows by a key being declared here and nowhere else.
+      "duplicate_detection",
     ]);
 
     expect(Object.keys(FEATURE_FLAGS).sort()).toEqual([...FEATURE_FLAG_KEYS].sort());
@@ -41,6 +44,7 @@ describe("the flag registry", () => {
       | "bulk_import"
       | "new_dashboard"
       | "household_registry"
+      | "duplicate_detection"
     >();
 
     // @ts-expect-error — the typo is the error. A flag nobody declared has no
@@ -70,7 +74,14 @@ describe("the flag registry", () => {
     // §36: selected municipality-level features may be delegated; system-level
     // flags stay platform controlled. This assertion is that decision, so
     // moving a flag across the line is a deliberate diff (CODING_STANDARDS 8.5).
-    expect([...delegable]).toEqual(["advanced_reports", "bulk_import"]);
+    expect([...delegable]).toEqual([
+      "advanced_reports",
+      "bulk_import",
+      // #92: whether the registry interrupts a clerk with a possible duplicate
+      // is that municipality's own operational choice, and enabling it changes
+      // nothing outside the tenant.
+      "duplicate_detection",
+    ]);
 
     expect(FEATURE_FLAGS.resident_registry.delegable).toBe(false);
     expect(FEATURE_FLAGS.household_registry.delegable).toBe(false);

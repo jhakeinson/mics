@@ -16,6 +16,8 @@ const db = testDb();
 const MIGRATED_TABLES = [
   "audit_logs",
   "barangays",
+  // §42's candidate pairs (#92).
+  "duplicate_candidates",
   "feature_flags",
   "municipalities",
   "municipality_branding",

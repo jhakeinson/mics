@@ -241,6 +241,25 @@ export const residents = pgTable(
     ),
 
     /**
+     * **Not a second primary key — the target of another table's composite
+     * foreign key** (#92, §61, CODING_STANDARDS 1.2).
+     *
+     * `id` alone already identifies a resident, so as a uniqueness statement
+     * this says nothing new. What it does is make
+     * `(municipality_id, id)` referenceable, and `duplicate_candidates` is the
+     * first table that needs it: a candidate pairs two residents, and a
+     * reference on `id` alone would let a row name this municipality and a
+     * resident of another. Referencing the pair makes such a row
+     * unsatisfiable, which is the difference between a tenancy rule
+     * repositories apply and a tenancy rule the database holds.
+     *
+     * Any later table that points at a resident *and* carries its own
+     * `municipality_id` — §44's merges, households — should reference this for
+     * the same reason.
+     */
+    unique("residents_municipality_id_id_key").on(table.municipalityId, table.id),
+
+    /**
      * §83's composite indexes, in the order the queries built on this table
      * ask for them. Each begins with `municipality_id` because the tenant
      * predicate is on every query (CODING_STANDARDS 1.2), so a single-column
