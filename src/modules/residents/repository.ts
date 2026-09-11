@@ -1,4 +1,17 @@
-import { and, asc, count, desc, eq, isNull, or, sql, type SQL } from "drizzle-orm";
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  gte,
+  isNull,
+  lt,
+  lte,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
 
 import type { SchemaDatabase } from "@/db/client";
@@ -25,9 +38,15 @@ import {
   type RegisterResidentInput,
   type UpdateResidentInput,
 } from "./contract";
+import { calendarDayStart, nextCalendarDayStart } from "./calendar";
+import {
+  birthDateRangeForAgeGroup,
+  type ResidentClassificationBasis,
+} from "./classification";
 import {
   MAX_RESIDENT_PAGE_SIZE,
   type ResidentListQuery,
+  type ResidentListStatus,
   type ResidentSort,
 } from "./list-contract";
 import { RESIDENT_CONTACT_PERMISSION } from "./contact";
@@ -485,6 +504,195 @@ function mobileNumberSearchable(context: ScopedRequestContext): boolean {
 }
 
 /**
+ * **§52's filters, as predicates the tenant's own predicate is narrowed by**
+ * (#79).
+ *
+ * One function returning a list of conditions, every one of them `undefined`
+ * when the corresponding parameter is absent, all of them handed to
+ * `actorScoped` as further arguments. That shape is the whole safety argument
+ * and it is structural rather than something to check: the tenant predicate
+ * and the actor's barangay are applied by `actorScoped` *before* these and
+ * cannot be removed by them, so a filter can only ever narrow the row set
+ * (§52, §61, CODING_STANDARDS 1.2). A filter naming another municipality's
+ * barangay is not a special case here and needs none — it passes the parse,
+ * reaches the `WHERE`, and matches nothing, because the tenant predicate came
+ * first (§15, §80).
+ *
+ * **Every predicate is sargable**, which is the requirement §83 and #80 put on
+ * this function: each is a bare column compared against a bound parameter, so
+ * the composite indexes beginning `municipality_id` can serve them. In
+ * particular the age group is a *range over `date_of_birth`* and not a
+ * function applied to it — see `residentAgeGroupFilter` — and the two date
+ * ranges compare the timestamp columns against instants computed in
+ * TypeScript rather than truncating the column in SQL.
+ */
+function residentFilters(
+  context: ScopedRequestContext,
+  query: ResidentListQuery,
+  basis: ResidentClassificationBasis,
+): (SQL | undefined)[] {
+  return [
+    residentBarangayFilter(context, query.barangayId),
+    residentAgeGroupFilter(query, basis),
+    query.sex === undefined ? undefined : eq(residents.sex, query.sex),
+    query.civilStatus === undefined
+      ? undefined
+      : eq(residents.civilStatus, query.civilStatus),
+    residentDayRange(residents.createdAt, query.registeredFrom, query.registeredTo),
+    residentDayRange(residents.updatedAt, query.updatedFrom, query.updatedTo),
+    residentLifecycle(query.status),
+  ];
+}
+
+/**
+ * §52's barangay filter — **for the actors it is a filter for** (#79).
+ *
+ * `undefined` for an actor whose scope already names one barangay, and that is
+ * the acceptance criterion rather than an optimization: their row set stays
+ * their barangay's whatever they put in the address. Not *empty* — a barangay
+ * employee who follows a colleague's shared link carrying another barangay's
+ * id is shown their own barangay's residents rather than a blank page they
+ * would read as a fault (§52's "barangay users are automatically restricted to
+ * their barangay").
+ *
+ * It would be safe either way, and saying so is the point: `actorScoped` has
+ * already added `barangay_id = <the actor's>`, so intersecting it with another
+ * barangay's id could only produce no rows. **Nothing about tenancy rests on
+ * this branch** — it decides what an out-of-scope filter *reads* as, not what
+ * it can reach. The screen matches it by offering no selector at all
+ * (`ResidentFilters`), and the route refuses independently of the screen
+ * either way (CODING_STANDARDS 1.6).
+ */
+function residentBarangayFilter(
+  context: ScopedRequestContext,
+  barangayId: string | undefined,
+): SQL | undefined {
+  if (context.scope.kind !== "MUNICIPALITY" || barangayId === undefined) {
+    return undefined;
+  }
+
+  return eq(residents.barangayId, barangayId);
+}
+
+/**
+ * §52's age group, as the range of dates of birth it covers on the day of the
+ * request (#75, #79).
+ *
+ * **The arithmetic is `birthDateRangeForAgeGroup`'s and not this file's**,
+ * which is what makes the filter and the classification on screen agree by
+ * construction: both read §40's boundaries out of the same pure function,
+ * against the same basis — the same thresholds and the same day (ADR-0020). A
+ * second implementation of the boundary rule in SQL is exactly what that
+ * export exists to prevent, and it would drift the first time §40's rule or a
+ * municipality's threshold moved (#76).
+ *
+ * Two comparisons against the bare `date_of_birth` column, so §83's
+ * `(municipality_id, date_of_birth)` index can serve them — the other reason
+ * the group is translated into a range rather than classified per row. Either
+ * end may be open: the minors have no earliest date of birth and the senior
+ * citizens no latest, which `BirthDateRange`'s `null` says and the missing
+ * comparison expresses.
+ */
+function residentAgeGroupFilter(
+  query: ResidentListQuery,
+  basis: ResidentClassificationBasis,
+): SQL | undefined {
+  if (query.ageGroup === undefined) {
+    return undefined;
+  }
+
+  const range = birthDateRangeForAgeGroup(
+    query.ageGroup,
+    basis.thresholds,
+    basis.asOf,
+  );
+
+  return and(
+    range.from === null ? undefined : gte(residents.dateOfBirth, range.from),
+    range.to === null ? undefined : lte(residents.dateOfBirth, range.to),
+  );
+}
+
+/**
+ * §52's registration and update dates: an inclusive range of calendar days
+ * over a column of instants (#79).
+ *
+ * Written once for both columns, because "registered between" and "updated
+ * between" are one rule read against two columns and two spellings of it would
+ * eventually disagree about whether the closing day is included.
+ *
+ * The lower bound is `>= the opening day's midnight` and the upper is
+ * `< the day after the closing day's midnight`. The asymmetry is what makes
+ * both ends inclusive over an instant: a resident registered at 14:30 on the
+ * closing day is inside the range a reader asked for, and `<=` against that
+ * day's midnight would exclude them (see `nextCalendarDayStart`). Both bounds
+ * are `Date` parameters and the column is bare, so §83's composite index over
+ * it is usable.
+ *
+ * The days are read on the registry's own calendar rather than the server's,
+ * which is the same decision §40's "today" is (§78, CODING_STANDARDS 8.1): a
+ * process running in UTC must not answer "registered today" with yesterday's
+ * registrations for the first eight hours of every Philippine day.
+ */
+function residentDayRange(
+  column: PgColumn,
+  from: string | undefined,
+  to: string | undefined,
+): SQL | undefined {
+  return and(
+    from === undefined ? undefined : gte(column, calendarDayStart(from)),
+    to === undefined ? undefined : lt(column, nextCalendarDayStart(to)),
+  );
+}
+
+/**
+ * §52's "active or archived", which is §47's lifecycle and therefore also the
+ * one filter that decides whether soft-deleted rows are in the answer at all
+ * (#79).
+ *
+ * Three answers, and the absent filter is not the same as either choice:
+ *
+ * - **Absent** is the registry in circulation, and is exactly what every read
+ *   in this file did before this ticket: `deleted_at is null`. It stays the
+ *   default because it is what a person opening the registry means, and
+ *   because a filter nobody set must not start disclosing archived records.
+ * - **`ACTIVE`** is the status *and* the soft-delete exclusion. Both, because
+ *   they are written together or not at all (§47, CODING_STANDARDS 4.5) and a
+ *   row carrying one without the other is a repair job rather than an active
+ *   resident.
+ * - **`ARCHIVED`** is the status alone. §47's archived record *is* the
+ *   soft-deleted one, so this is the one predicate in the module that
+ *   deliberately reaches past `deleted_at` — a filter for archived residents
+ *   that also excluded the soft-deleted would be a control that can never
+ *   answer with anything. `org:resident:read` is what governs it; Phase 7 owns
+ *   the archive and restore operations, and an actor who may read a resident
+ *   may read that a resident was archived.
+ *
+ * **`findResident` still excludes the soft-deleted, and the asymmetry is
+ * deliberate rather than an oversight.** This list can name an archived
+ * resident; `/residents/<id>` answers one with §85's `NOT_FOUND`, because the
+ * record's own page, its restoration and who may do it are Phase 7's. Reading
+ * *that a record was archived* off a list is not the same disclosure as
+ * reading the record, and until Phase 7 the set is empty anyway. §50's table
+ * renders such a row's name without a link for that reason (`ResidentTable`),
+ * so nothing on screen offers a page that is not there.
+ *
+ * Total over the contract's closed set, and the values are compared against
+ * the column's own enum, so a state added to §52's filter that `resident_status`
+ * does not hold is a compile error here.
+ */
+function residentLifecycle(status: ResidentListStatus | undefined): SQL | undefined {
+  switch (status) {
+    case undefined:
+      return isNull(residents.deletedAt);
+    case "ACTIVE":
+      return and(eq(residents.status, "ACTIVE"), isNull(residents.deletedAt));
+    case "ARCHIVED":
+      return eq(residents.status, "ARCHIVED");
+  }
+}
+
+/**
  * One page of §50's table, and how many rows the query matched (§50, §82).
  *
  * The window is on the answer rather than left implicit, because it is the
@@ -529,21 +737,27 @@ export type ResidentPage = {
  *
  * The predicate composes by construction — `actorScoped` is variadic and the
  * conditions below are just more arguments — which is the seam §51's search
- * was added at and the seam #79's filters are added at. Each becomes one more
+ * was added at and the seam §52's filters were added at. Each is one more
  * `SQL` in that call, and none of them can remove the two that came first, so
- * a term and a filter compose and neither can widen the row set.
+ * a term and a filter compose and neither can widen the row set. **A filter
+ * narrows a search rather than replacing it**, which is what that composition
+ * means in practice: `?q=pena&ageGroup=SENIOR` is the senior citizens among
+ * the residents matching "pena", ordered by relevance (#78, #79).
  *
  * **The search happens here or nowhere.** `residentMatching` is a `where`
  * condition and `relevance` an `order by` term, so a term narrows and orders
  * one page of rows in the database; nothing fetches a candidate set and picks
  * through it, which at §82's scale would be slow and would also mean handing a
  * process rows the caller is not entitled to hold (CODING_STANDARDS 4.7).
+ * §52's filters are the same rule: `residentFilters` returns `where`
+ * conditions, and nothing below reads a municipality's residents and picks the
+ * seniors out of them.
  *
- * Soft-deleted rows are excluded, exactly as `findResident` excludes them
- * (§47): Phase 7 owns archival and restoration, and #79 owns the
- * active/archived filter that will make this a choice rather than a
- * constant. Until then an archived resident is not a resident this list
- * answers with.
+ * Which rows §47 has archived is `residentLifecycle`'s answer and no longer a
+ * constant (#79). Absent the `status` filter it is the exclusion
+ * `findResident` applies — `deleted_at is null` — so a reader who set no
+ * filter sees the registry in circulation, exactly as they did before this
+ * ticket.
  *
  * The count is its own query over the **same predicate** rather than a window
  * function beside the rows, and it runs concurrently with them. The shared
@@ -558,6 +772,24 @@ export async function listResidents(
   context: ScopedRequestContext,
   db: SchemaDatabase,
   query: ResidentListQuery,
+  /**
+   * §40's thresholds and the day to read them against — the basis §52's
+   * age-group filter is translated into a range of dates of birth by (#75,
+   * #79).
+   *
+   * A parameter rather than something resolved here, and required rather than
+   * optional, for the reason `ResidentClassificationBasis` gives: the caller
+   * already resolves exactly one per request to classify the rows it renders,
+   * and resolving a second one here would let the filter and the labels be
+   * computed against different thresholds or, across midnight, different days
+   * — a page whose senior citizen filter and senior citizen column disagreed.
+   * One basis, used by the predicate and by the payload (ADR-0020).
+   *
+   * It is required even for a query with no age group because the alternative
+   * is a caller deciding whether to resolve one, which is a decision that
+   * would be got wrong exactly once.
+   */
+  basis: ResidentClassificationBasis,
 ): Promise<ResidentPage> {
   /*
     §51's term, read once and used twice — by the predicate and by the order.
@@ -577,12 +809,14 @@ export async function listResidents(
   const where = actorScoped(
     context,
     residents,
-    isNull(residents.deletedAt),
     // One more condition and nothing else, which is what makes "a term never
     // widens the row set" structural rather than something to check: the
     // tenant and the actor's barangay were applied before it and cannot be
     // removed by it (§52, §61, CODING_STANDARDS 1.2).
     search === undefined ? undefined : residentMatching(search),
+    // §52's filters, likewise: further conditions and nothing else, so the
+    // tenant and the actor's barangay survive every one of them (#79).
+    ...residentFilters(context, query, basis),
   );
   // Re-applied rather than trusted from the boundary, as `listMunicipalityUsers`
   // re-applies it: §82's ceiling is a property of the query, not of the

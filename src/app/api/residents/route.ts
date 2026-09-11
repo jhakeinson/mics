@@ -3,6 +3,7 @@ import { readJsonBody } from "@/lib/api/body";
 import { apiSuccess } from "@/lib/api/response";
 import { apiRoute } from "@/lib/api/route";
 import { revalidateTenantCache } from "@/lib/api/tenant-cache";
+import { listBarangays } from "@/modules/barangays";
 import {
   listResidents,
   registerResident,
@@ -25,17 +26,24 @@ import {
 } from "./payload";
 
 /**
- * One page of the municipality's registry (PRD §50, §50.1, §51, §82; #77,
- * #78).
+ * One page of the municipality's registry (PRD §50, §50.1, §51, §52, §82;
+ * #77, #78, #79).
  *
- * There is no municipality and no barangay anywhere in this request. The
- * repository applies the tenant predicate *and* the actor's scope itself from
- * the resolved context (§61, CODING_STANDARDS 1.1, 1.2), and
- * `residentListQuery` has no field naming either — zod strips what it does not
- * name, so a `municipalityId` or a `barangayId` a caller appends to the query
- * string takes no part in the answer (§14, §80). A barangay employee's page is
- * their own barangay's residents because of the predicate, and a resident of
- * another municipality cannot appear however the request is shaped.
+ * There is no municipality anywhere in this request. The repository applies
+ * the tenant predicate *and* the actor's scope itself from the resolved
+ * context (§61, CODING_STANDARDS 1.1, 1.2), and `residentListQuery` has no
+ * field naming a municipality — zod strips what it does not name, so a
+ * `municipalityId` a caller appends to the query string takes no part in the
+ * answer (§14, §80). A resident of another municipality cannot appear however
+ * the request is shaped.
+ *
+ * Since #79 the query string *can* name a barangay, and it is §52's filter
+ * rather than §22.1's scope. The distinction is the repository's to keep and
+ * it keeps it structurally: the actor's scope is applied first and a filter is
+ * a further `where` condition, so a barangay employee's page is their own
+ * barangay's residents whatever the address says — and an id belonging to
+ * another municipality's barangay matches nothing, because the tenant
+ * predicate came first.
  *
  * The window, the order and the row set are all the query's work
  * (CODING_STANDARDS 4.7). Nothing here reads a municipality's residents and
@@ -55,16 +63,38 @@ import {
  * 422 — which is also what lets the page render sort links against the same
  * schema without an error boundary for the address.
  *
+ * **§52's filters are the same rule again** (#79). Every one of them is a
+ * parameter of the same contract and a `where` condition in the repository, so
+ * this handler gained no predicate of its own — and none of them can widen the
+ * row set, because `actorScoped` applies the tenant and the actor's barangay
+ * before them. In particular the barangay *filter* is not a barangay *scope*:
+ * a barangay actor's rows stay their barangay's whatever they put in the query
+ * string, which the repository decides and this handler does not ask about
+ * (§52, §61).
+ *
  * **One classification basis for the whole page**, resolved here and applied
  * through the pure `classifyOnBasis` — so the page costs one settings read
  * however many rows it holds, and every age on it is an age on the same day
  * (ADR-0020, #75; `residentListItemPayload` is the shape that enforces it).
  *
- * The two reads run concurrently and are deliberately not folded into one
- * query: the thresholds are a bounded pair of settings rows and the residents
- * are tenant data narrowed by the actor's scope, and joining them would put
- * the tenant's configuration inside a query whose predicate exists to keep
- * rows apart.
+ * It is resolved **before** the page rather than beside it, which is #79's one
+ * cost: §52's age group is translated into a range of dates of birth from
+ * these thresholds, so the query cannot be built until they are known. One
+ * bounded settings read now precedes the page instead of running with it, and
+ * the reason to pay it rather than resolve a second basis in the repository is
+ * that the filter and the classification on screen must be the same
+ * arithmetic against the same day — a page whose senior citizen filter
+ * disagreed with its senior citizen column is the defect ADR-0020 is about.
+ *
+ * The thresholds are still not folded into the residents query: they are a
+ * bounded pair of settings rows and the residents are tenant data narrowed by
+ * the actor's scope, and joining them would put the tenant's configuration
+ * inside a query whose predicate exists to keep rows apart.
+ *
+ * The barangay roster runs concurrently with the page and only for a
+ * municipality-wide reader, because it is only they who are offered §52's
+ * barangay selector; see `ResidentListPayload.barangays` for why the registry
+ * answers this rather than the screen reading §55's roster route.
  *
  * The pooled `db`: a read opens no transaction (CODING_STANDARDS 4.3).
  */
@@ -74,9 +104,12 @@ export const GET = apiRoute(async (context, request) => {
   const query = residentListQuery.parse(
     Object.fromEntries(new URL(request.url).searchParams),
   );
-  const [page, basis] = await Promise.all([
-    listResidents(scoped, db, query),
-    resolveClassificationBasis(scoped, db),
+  const basis = await resolveClassificationBasis(scoped, db);
+  const [page, filterBarangays] = await Promise.all([
+    listResidents(scoped, db, query, basis),
+    // Nothing at all for a barangay actor: they are offered no selector, and
+    // the roster is the selector's options rather than a fact about the page.
+    scoped.scope.kind === "MUNICIPALITY" ? listBarangays(scoped, db) : [],
   ]);
 
   return apiSuccess<ResidentListPayload>({
@@ -89,6 +122,10 @@ export const GET = apiRoute(async (context, request) => {
     // The repository's window and not the request's; see `ResidentListPayload`.
     limit: page.limit,
     offset: page.offset,
+    barangays: filterBarangays.map((barangay) => ({
+      id: barangay.id,
+      name: barangay.name,
+    })),
   });
 });
 

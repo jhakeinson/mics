@@ -265,6 +265,33 @@ export const residents = pgTable(
       table.municipalityId,
       table.status,
     ),
+    /**
+     * §52's registration and update date ranges, which #79 made filterable
+     * and §83 asks for by name.
+     *
+     * Composite and tenant-first like the three above, and for the same
+     * reason: "registered this quarter" is always *this municipality's*
+     * registrations, so a single-column index on the timestamp would only ever
+     * be the second half of this one. The filters compare the bare column
+     * against bound instants (`residentDayRange`), which is what keeps these
+     * usable — a predicate written as `date(created_at) = …` would not reach
+     * either of them.
+     *
+     * There is deliberately no index for the sex, the civil status or the age
+     * group. The first two divide a municipality into two and six, which the
+     * planner is right to answer with a scan of the rows the tenant predicate
+     * already narrowed to; the third is a range over `date_of_birth`, which
+     * has its own index above. #80 is the ticket that checks the plans rather
+     * than the guesses.
+     */
+    index("residents_municipality_id_created_at_idx").on(
+      table.municipalityId,
+      table.createdAt,
+    ),
+    index("residents_municipality_id_updated_at_idx").on(
+      table.municipalityId,
+      table.updatedAt,
+    ),
     // §83 asks for `last_name` on its own: an alphabetical roster is the
     // registry's default order, and the sort is what the index serves rather
     // than a tenant predicate it already has one for.

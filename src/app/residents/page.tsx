@@ -7,10 +7,15 @@ import { ApiErrorAlert } from "@/components/failure/api-error-alert";
 import { FailureState } from "@/components/failure/failure-state";
 import { Button } from "@/components/ui/button";
 import { serverApiFetch } from "@/lib/api/server-fetch";
-import { residentListQuery } from "@/modules/residents/list-contract";
+import {
+  residentFiltersApplied,
+  residentListQuery,
+  withoutResidentFilters,
+} from "@/modules/residents/list-contract";
 
 import { residentRegistryAccess } from "./access";
 import { residentListParams, residentListAddress } from "./query";
+import { ResidentFilters } from "./resident-filters";
 import { ResidentPagination } from "./resident-pagination";
 import { ResidentSearchBox } from "./resident-search";
 import { ResidentTable } from "./resident-table";
@@ -21,10 +26,10 @@ export const metadata: Metadata = {
 };
 
 /**
- * The registry (PRD §50, §50.1, §51, §82, §33; #77, #78) — one page of
- * residents, narrowed by whatever was typed into the search box and ordered by
- * relevance, or by a column somebody clicked when nothing was, with all of it
- * in the address.
+ * The registry (PRD §50, §50.1, §51, §52, §82, §33; #77, #78, #79) — one page
+ * of residents, narrowed by §52's filters and by whatever was typed into the
+ * search box, ordered by relevance or by a column somebody clicked when
+ * nothing was typed, with all of it in the address.
  *
  * A server component that queries nothing of its own: it reads
  * `/api/residents` as the signed-in user, so the §21.3 permission, the §22.1
@@ -35,13 +40,21 @@ export const metadata: Metadata = {
  * not because anything here filtered what arrived (§50.1, §52,
  * CODING_STANDARDS 1.2).
  *
- * The term, the sort and the window are parsed from the URL and passed on to
- * the API unchanged, which is what keeps them in one place: the address is the
- * state (§50.1, CODING_STANDARDS 6.5), the query does the work (4.7), and a
- * reload or a shared link comes back as the same rows in the same order. **The
- * search is not narrowed here.** The term travels to the route, which parses
- * it and reaches a column with it; this page receives the rows that matched
- * and never a candidate set to pick through (§51, CODING_STANDARDS 4.7).
+ * The filters, the term, the sort and the window are parsed from the URL and
+ * passed on to the API unchanged, which is what keeps them in one place: the
+ * address is the state (§50.1, CODING_STANDARDS 6.5), the query does the work
+ * (4.7), and a reload or a shared link comes back as the same rows in the same
+ * order. **Nothing is narrowed here.** The filters and the term travel to the
+ * route, which turns them into a `where`; this page receives the rows that
+ * matched and never a candidate set to pick through (§51, §52,
+ * CODING_STANDARDS 4.7).
+ *
+ * The one piece of state that is *not* in the address is which columns the
+ * reader has hidden, which is §50.1's own division: column visibility is
+ * client state and may stay in the browser, the row set may not. So a shared
+ * link carries the sender's filters, sort and page, and the recipient's own
+ * column choice applies — see `./use-visible-columns.ts`, which this page
+ * neither imports nor knows about.
  *
  * The parse cannot fail — every field of the contract carries its own
  * fallback — so a hand-edited parameter yields the first page rather than an
@@ -135,6 +148,24 @@ export default async function ResidentsPage({
         mobileNumberSearchable={access.maySearchMobileNumber}
       />
 
+      {/*
+        Likewise outside the `list.ok` branch: a read that failed still has to
+        leave the reader the controls that change the address, because a filter
+        narrowed too far is one of the things that can make a page fail to be
+        worth looking at.
+
+        The barangay options are the route's answer and are empty when the read
+        failed — a municipality-wide reader then gets the selector with only
+        "Any barangay" in it, which is the honest state: the page could not
+        learn the roster. The control is offered on the strength of their
+        *scope*, which the page knows on its own (§22.1, §61).
+      */}
+      <ResidentFilters
+        query={query}
+        barangays={list.ok ? list.data.barangays : []}
+        municipalityWide={access.municipalityWide}
+      />
+
       {list.ok ? (
         <>
           {/*
@@ -149,13 +180,31 @@ export default async function ResidentsPage({
             <p className="text-muted-foreground">
               {list.data.total === 0 ? (
                 /*
-                  Two different nothings, and telling them apart is the whole
+                  Three different nothings, and telling them apart is the whole
                   value of the message: an empty registry is something to do
-                  something about, and a search that matched nobody is a term
-                  to correct. The term is quoted back because a shared link
-                  may be the first the reader has seen of it.
+                  something about, a search that matched nobody is a term to
+                  correct, and §52's filters narrowed to nothing is a filter to
+                  widen — which is the one a reader following a colleague's
+                  link is most likely to be looking at, and the one they have
+                  no other way to diagnose. The term is quoted back for the
+                  same reason.
+
+                  The filters are checked first: with both a term and a filter
+                  set, the filter is the thing the reader can undo without
+                  losing the person they were looking for.
                 */
-                query.q === undefined ? (
+                residentFiltersApplied(query) ? (
+                  <>
+                    No residents match these filters.{" "}
+                    <Link
+                      href={residentListAddress(withoutResidentFilters(query), {})}
+                      className="underline"
+                    >
+                      Clear the filters
+                    </Link>
+                    .
+                  </>
+                ) : query.q === undefined ? (
                   "No residents have been registered yet."
                 ) : (
                   <>

@@ -71,6 +71,13 @@
       "when": 1789083494182,
       "tag": "0009_resident_address_search",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1789087197830,
+      "tag": "0010_resident_filter_indexes",
+      "breakpoints": true
     }
   ]
 }

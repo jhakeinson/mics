@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { calendarDay, residentCalendarToday } from "@/modules/residents/calendar";
+import {
+  calendarDay,
+  calendarDayStart,
+  nextCalendarDayStart,
+  residentCalendarToday,
+} from "@/modules/residents/calendar";
 import { MAX_RESIDENT_AGE_YEARS } from "@/modules/residents/contract";
 import {
   AGE_GROUPS,
@@ -192,6 +197,65 @@ describe("the calendar the derivation is read on", () => {
   it("answers today as a calendar day", () => {
     expect(residentCalendarToday()).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(residentCalendarToday()).toBe(calendarDay(new Date()));
+  });
+});
+
+/**
+ * The two bounds §52's date-range filters compare a timestamp column against
+ * (#79).
+ *
+ * The property under test is that the pair **partitions the calendar**: the
+ * last instant of a Philippine day is inside that day's range and the first
+ * instant of the next is not, with nothing between them. An off-by-one here is
+ * a resident registered in the afternoon of the closing day who does not
+ * appear in the range that names it — the most plausible way for a date filter
+ * to be quietly wrong, and one that a count-based test would never see.
+ */
+describe("the instants §52's day ranges compare against (#79)", () => {
+  it("starts a day at midnight in Manila, not in UTC", () => {
+    // 16:00 the previous day in UTC, which is what a `timestamptz` comparison
+    // has to be against or "registered on the 15th" means the server's 15th.
+    expect(calendarDayStart("2026-01-15").toISOString()).toBe(
+      "2026-01-14T16:00:00.000Z",
+    );
+    expect(calendarDay(calendarDayStart("2026-01-15"))).toBe("2026-01-15");
+  });
+
+  it("ends an inclusive day at the next day's midnight", () => {
+    expect(nextCalendarDayStart("2026-03-31").toISOString()).toBe(
+      "2026-03-31T16:00:00.000Z",
+    );
+    expect(nextCalendarDayStart("2026-03-31")).toEqual(
+      calendarDayStart("2026-04-01"),
+    );
+  });
+
+  it("includes the whole of the closing day and none of the next", () => {
+    const end = nextCalendarDayStart("2026-03-31");
+    const lastMomentOfTheDay = new Date(end.getTime() - 1);
+
+    expect(calendarDay(lastMomentOfTheDay)).toBe("2026-03-31");
+    // Strictly less than the bound, which is why the comparison is `<` and
+    // not `<=` against the closing day's own midnight.
+    expect(lastMomentOfTheDay < end).toBe(true);
+    expect(calendarDay(end)).toBe("2026-04-01");
+  });
+
+  it("rolls a month and a year without knowing about either", () => {
+    expect(nextCalendarDayStart("2026-01-31")).toEqual(calendarDayStart("2026-02-01"));
+    expect(nextCalendarDayStart("2026-12-31")).toEqual(calendarDayStart("2027-01-01"));
+    // And a leap day, which is the case a 24-hour step would get wrong if the
+    // calendar had transitions in it.
+    expect(nextCalendarDayStart("2024-02-28")).toEqual(calendarDayStart("2024-02-29"));
+    expect(nextCalendarDayStart("2024-02-29")).toEqual(calendarDayStart("2024-03-01"));
+  });
+
+  it("is the same 24 hours in January and in July, having no daylight saving", () => {
+    for (const day of ["2026-01-15", "2026-07-15"]) {
+      expect(nextCalendarDayStart(day).getTime() - calendarDayStart(day).getTime()).toBe(
+        24 * 60 * 60 * 1000,
+      );
+    }
   });
 });
 

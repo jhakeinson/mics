@@ -160,6 +160,40 @@ export type ResidentListPayload = {
   total: number;
   limit: number;
   offset: number;
+  /**
+   * The barangays this reader may narrow the registry to — §52's barangay
+   * filter's own vocabulary (#79).
+   *
+   * **Empty for an actor whose scope is one barangay**, and that is the whole
+   * of §52's "barangay users are automatically restricted to their barangay"
+   * said on the wire: there is no barangay for them to choose between, so they
+   * are offered none and the screen renders no selector. It is not the
+   * enforcement — the repository's predicate is, and it holds whatever this
+   * list says (CODING_STANDARDS 1.6).
+   *
+   * **On the registry's own answer rather than read from §55's roster route.**
+   * Which barangays a reader may filter to is a question about the registry,
+   * so it is governed by the registry's own permission — `org:resident:read`
+   * with a municipality-wide scope, which is §78's municipal employee. That
+   * role holds no `org:barangay:read` in §21.3's matrix, so a page fetching
+   * `/api/barangays` for the selector would be refused for exactly the actor
+   * §52 is written for, and would leave them a control with nothing in it. It
+   * discloses nothing further either way: every row of every page already
+   * carries its `barangayName` to this same reader.
+   *
+   * An id and a name and no more, which is what a selector needs (§73). §55's
+   * roster carries the PSGC code, the status, the address and the contact
+   * details, and none of them belong in the answer to "which barangays may I
+   * filter by".
+   */
+  barangays: ResidentFilterBarangayPayload[];
+};
+
+/** One option of §52's barangay filter: the id the address carries and the
+ * name a person reads (#79). */
+export type ResidentFilterBarangayPayload = {
+  id: string;
+  name: string;
 };
 
 /**

@@ -126,7 +126,9 @@ const { trustedRequestHeaders } = await import("@/proxy");
 const { currentScopeKey } = await import("@/lib/api/server-fetch");
 const { SCOPE_KEY_PARAM } = await import("@/lib/api/scope-key");
 const { featureFlagRowCache } = await import("@/modules/feature-flags/source");
-const { RESIDENT_REGISTRY_FLAG, listResidents } = await import("@/modules/residents");
+const { RESIDENT_REGISTRY_FLAG, SENIOR_MIN_AGE_SETTING, listResidents } = await import(
+  "@/modules/residents"
+);
 const { MAX_RESIDENT_PAGE_SIZE, DEFAULT_RESIDENT_PAGE_SIZE } = await import(
   "@/modules/residents/list-contract"
 );
@@ -203,6 +205,8 @@ type ListBody = ErrorBody & {
     total: number;
     limit: number;
     offset: number;
+    /** §52's barangay filter's options (#79). */
+    barangays: { id: string; name: string }[];
   };
 };
 
@@ -356,10 +360,26 @@ type Fixture = {
   lastName: string;
   dateOfBirth: string;
   sex?: "MALE" | "FEMALE";
+  civilStatus?: "SINGLE" | "MARRIED" | "WIDOWED" | "SEPARATED" | "ANNULLED" | "DIVORCED";
   barangayId: string;
   municipalityId: string;
   status?: "ACTIVE" | "ARCHIVED";
   deleted?: boolean;
+  /**
+   * §52's registration and update instants, written rather than defaulted
+   * (#79).
+   *
+   * The columns default to `now()`, which is the only value a test that never
+   * names one can have — and a date-range filter is exactly the thing such a
+   * test cannot check, because every row would be inside every range that
+   * includes today. So the two date filters' fixtures say when they were
+   * registered and last touched.
+   *
+   * `updatedAt` has `$onUpdate` on it, which applies to updates and not to
+   * this insert, so a written value survives.
+   */
+  createdAt?: Date;
+  updatedAt?: Date;
 };
 
 async function writeResidents(fixtures: readonly Fixture[]): Promise<void> {
@@ -373,7 +393,7 @@ async function writeResidents(fixtures: readonly Fixture[]): Promise<void> {
       middleName: null,
       dateOfBirth: fixture.dateOfBirth,
       sex: fixture.sex ?? "FEMALE",
-      civilStatus: "SINGLE" as const,
+      civilStatus: fixture.civilStatus ?? ("SINGLE" as const),
       normalizedName: normalizeResidentName({
         firstName: fixture.firstName,
         middleName: null,
@@ -383,6 +403,8 @@ async function writeResidents(fixtures: readonly Fixture[]): Promise<void> {
       normalizedPhone: null,
       status: fixture.status ?? ("ACTIVE" as const),
       deletedAt: fixture.deleted === true ? new Date() : null,
+      ...(fixture.createdAt === undefined ? {} : { createdAt: fixture.createdAt }),
+      ...(fixture.updatedAt === undefined ? {} : { updatedAt: fixture.updatedAt }),
     })),
   );
 }
@@ -626,12 +648,15 @@ describe("an unusable parameter (§77, CODING_STANDARDS 2.1)", () => {
     const scoped = requireScope(requireTenant(resolution.context));
     // Reached past the contract, as a later caller might: the ceiling is a
     // property of the query and not of the request, so it holds here too.
-    const page = await listResidents(scoped, db, {
-      limit: 5000,
-      offset: 0,
-      sort: "name",
-      direction: "asc",
-    });
+    const page = await listResidents(
+      scoped,
+      db,
+      { limit: 5000, offset: 0, sort: "name", direction: "asc" },
+      // #79's basis, which `listResidents` takes for §52's age-group filter.
+      // A query that sets no age group does not read it, and the pair is §40's
+      // own defaults rather than anything this case depends on.
+      { thresholds: { minorMaxAge: 17, seniorMinAge: 60 }, asOf: "2026-01-15" },
+    );
 
     expect(page.limit).toBe(MAX_RESIDENT_PAGE_SIZE);
   });
@@ -901,6 +926,466 @@ describe("the row set is the query's, and nothing can widen it (§52, §61, §79
 
     expect(theirs.total).toBe(1);
     expect(theirs.residents[0]!.firstName).toBe("Zeny");
+  });
+});
+
+/**
+ * **§52's filters, through the real handler and against real SQL** (PRD §52,
+ * §61, §83; #79).
+ *
+ * Asserted by *row identity* rather than by counts, for the reason the sorting
+ * suite gives: a count agrees under any predicate that happens to be
+ * similarly selective, and only naming which residents came back proves the
+ * `WHERE`.
+ *
+ * Three claims here are the ticket's own and are made nowhere else:
+ *
+ * 1. **The age group is the municipality's own arithmetic**, not §40's
+ *    defaults baked into a query — asserted by moving a threshold and watching
+ *    the *same* resident change which filter finds them and which
+ *    classification the row carries, together (#75, #76, ADR-0020).
+ * 2. **A filter cannot widen a row set.** A barangay actor's rows stay their
+ *    barangay's whatever they name, and a barangay id belonging to another
+ *    municipality changes nothing.
+ * 3. **A filter narrows a search rather than replacing it**, which is the
+ *    composition #78 and #79 have to keep between them.
+ */
+describe("§52's filters, applied in SQL (#79)", () => {
+  it("narrows by barangay, for the reader the filter is for", async () => {
+    await asMunicipalEmployee();
+
+    // Poblacion's three, by identity: the barangay column is the evidence, and
+    // so is who is *missing*.
+    expect(await codesOn(`?limit=100&barangayId=${poblacion}`)).toEqual([
+      "RES-000002",
+      "RES-000006",
+      "RES-000004",
+    ]);
+
+    const page = await listedPage(`?limit=100&barangayId=${poblacion}`);
+
+    // The total is the filter's total, so paging over a filtered registry
+    // behaves and the screen cannot describe a page of one set against the
+    // count of another (§82).
+    expect(page.total).toBe(3);
+    for (const resident of page.residents) {
+      expect(resident.barangayId).toBe(poblacion);
+    }
+  });
+
+  it("narrows by sex and by civil status", async () => {
+    await writeResidents([
+      {
+        code: "RES-000010",
+        firstName: "Nita",
+        lastName: "Zulueta",
+        dateOfBirth: "1970-05-05",
+        sex: "FEMALE",
+        civilStatus: "WIDOWED",
+        barangayId: poblacion,
+        municipalityId: sanRoqueId,
+      },
+    ]);
+    await asMunicipalEmployee();
+
+    expect(await codesOn("?limit=100&sex=MALE")).toEqual([
+      "RES-000002",
+      "RES-000006",
+      "RES-000004",
+    ]);
+    expect(await codesOn("?limit=100&civilStatus=WIDOWED")).toEqual(["RES-000010"]);
+    // And they compose, as further conditions of one `WHERE` rather than as
+    // alternatives.
+    expect(await codesOn("?limit=100&sex=MALE&civilStatus=WIDOWED")).toEqual([]);
+  });
+
+  it("narrows by §40's age group, as a range of dates of birth", async () => {
+    await asMunicipalEmployee();
+
+    // Under §40's defaults — 17 and 60, which the seeded platform rows hold.
+    // Cita Reyes was born in 2015 and is the only minor; Elsa Alonzo (1940)
+    // and Ben Cruz (1960) are the senior citizens.
+    expect(await codesOn("?limit=100&ageGroup=MINOR")).toEqual(["RES-000003"]);
+    expect(await codesOn("?limit=100&ageGroup=SENIOR")).toEqual([
+      "RES-000005",
+      "RES-000002",
+    ]);
+    expect(await codesOn("?limit=100&ageGroup=ADULT")).toEqual([
+      "RES-000007",
+      "RES-000006",
+      "RES-000004",
+      "RES-000001",
+    ]);
+
+    // The three groups partition the registry: nobody is in two and nobody is
+    // in none, which is the property an off-by-one in the boundary dates
+    // breaks (#75).
+    const grouped = await Promise.all(
+      (["MINOR", "ADULT", "SENIOR"] as const).map((group) =>
+        codesOn(`?limit=100&ageGroup=${group}`),
+      ),
+    );
+
+    expect(new Set(grouped.flat())).toEqual(new Set(BY_SURNAME));
+    expect(grouped.flat()).toHaveLength(BY_SURNAME.length);
+  });
+
+  it("agrees with the classification on the row, under this municipality's own thresholds", async () => {
+    await asMunicipalEmployee();
+
+    // **The ticket's central claim.** Every row a group filter answers with
+    // carries that group in its own `classification`, and the classification
+    // was derived by the same basis the filter was translated from
+    // (ADR-0020).
+    for (const ageGroup of ["MINOR", "ADULT", "SENIOR"] as const) {
+      const page = await listedPage(`?limit=100&ageGroup=${ageGroup}`);
+
+      expect(page.residents.length, ageGroup).toBeGreaterThan(0);
+      for (const resident of page.residents) {
+        expect(resident.classification.ageGroup, resident.residentCode).toBe(ageGroup);
+      }
+    }
+  });
+
+  it("moves with the threshold an administrator configured (#76)", async () => {
+    // San Roque calls everybody 40 and over a senior citizen. Dino Reyes
+    // (born 1975) is in his fifties, so he is an adult under §40's default 60
+    // and a senior citizen under this.
+    await db.insert(systemSettings).values({
+      municipalityId: sanRoqueId,
+      key: SENIOR_MIN_AGE_SETTING,
+      value: 40,
+    });
+    await asMunicipalEmployee();
+
+    const seniors = await codesOn("?limit=100&ageGroup=SENIOR");
+
+    expect(seniors).toContain("RES-000004");
+    expect(await codesOn("?limit=100&ageGroup=ADULT")).not.toContain("RES-000004");
+
+    // And the row says so too. One basis for the filter and for the label, so
+    // a page cannot show an adult among the senior citizens it was asked for.
+    const page = await listedPage("?limit=100&ageGroup=SENIOR");
+
+    for (const resident of page.residents) {
+      expect(resident.classification.ageGroup, resident.residentCode).toBe("SENIOR");
+    }
+
+    // The other municipality is untouched: the thresholds are per tenant, and
+    // so is the range the filter was built from (§40, ADR-0021).
+    await writeResidents([
+      {
+        code: "RES-000001",
+        firstName: "Zeny",
+        lastName: "Aaaa",
+        dateOfBirth: "1975-01-05",
+        barangayId: exampleCityBarangay,
+        municipalityId: exampleCityId,
+      },
+    ]);
+    await asExampleCityEmployee();
+
+    expect(await codesOn("?limit=100&ageGroup=SENIOR")).toEqual([]);
+    expect(await codesOn("?limit=100&ageGroup=ADULT")).toEqual(["RES-000001"]);
+  });
+
+  it("narrows by registration date, both ends inclusive and either end alone", async () => {
+    await writeResidents([
+      {
+        code: "RES-000020",
+        firstName: "Early",
+        lastName: "Zzza",
+        dateOfBirth: "1990-01-01",
+        barangayId: poblacion,
+        municipalityId: sanRoqueId,
+        // 31 March 2026 at 23:30 in Manila, which is the case an inclusive
+        // upper bound written as `<=` that day's midnight would drop.
+        createdAt: new Date("2026-03-31T15:30:00.000Z"),
+      },
+      {
+        code: "RES-000021",
+        firstName: "Later",
+        lastName: "Zzzb",
+        dateOfBirth: "1990-01-01",
+        barangayId: poblacion,
+        municipalityId: sanRoqueId,
+        // 1 April 2026, 00:30 in Manila — the next quarter by a half hour.
+        createdAt: new Date("2026-03-31T16:30:00.000Z"),
+      },
+    ]);
+    await asMunicipalEmployee();
+
+    const quarter = "?limit=100&registeredFrom=2026-01-01&registeredTo=2026-03-31";
+
+    expect(await codesOn(quarter)).toEqual(["RES-000020"]);
+    // April catches the second and not the first, which is the same boundary
+    // read from the other side. Bounded at both ends rather than left open,
+    // because the rest of the roster is registered at `now()` and an open
+    // upper end would collect all of it.
+    expect(
+      await codesOn("?limit=100&registeredFrom=2026-04-01&registeredTo=2026-04-30"),
+    ).toEqual(["RES-000021"]);
+    // An open end is a legitimate range: everything up to the close of the
+    // quarter, which here is the first of the two and none of the roster the
+    // suite seeds with `now()`.
+    expect(await codesOn("?limit=100&registeredTo=2026-03-31")).toEqual(["RES-000020"]);
+  });
+
+  it("narrows by update date, against the column that records it", async () => {
+    await writeResidents([
+      {
+        code: "RES-000030",
+        firstName: "Touched",
+        lastName: "Zzzc",
+        dateOfBirth: "1990-01-01",
+        barangayId: poblacion,
+        municipalityId: sanRoqueId,
+        createdAt: new Date("2020-01-01T00:00:00.000Z"),
+        updatedAt: new Date("2026-02-10T02:00:00.000Z"),
+      },
+    ]);
+    await asMunicipalEmployee();
+
+    expect(
+      await codesOn("?limit=100&updatedFrom=2026-02-01&updatedTo=2026-02-28"),
+    ).toEqual(["RES-000030"]);
+    // The two ranges are over different columns, so a row registered years
+    // before it was last edited is found by one and not the other — which is
+    // §53's "recently modified" as distinct from "recently registered".
+    expect(
+      await codesOn("?limit=100&registeredFrom=2026-02-01&registeredTo=2026-02-28"),
+    ).toEqual([]);
+  });
+
+  it("answers a range written backwards with no rows rather than swapping it", async () => {
+    await asMunicipalEmployee();
+
+    const page = await listedPage(
+      "?limit=100&registeredFrom=2026-03-31&registeredTo=2026-01-01",
+    );
+
+    expect(page.residents).toEqual([]);
+    expect(page.total).toBe(0);
+  });
+
+  it("narrows by §47's lifecycle, which is what decides whether the archived are in the answer", async () => {
+    await writeResidents([
+      {
+        code: "RES-000040",
+        firstName: "Archived",
+        lastName: "Zzzd",
+        dateOfBirth: "1990-01-01",
+        barangayId: poblacion,
+        municipalityId: sanRoqueId,
+        // §47 writes the status and the soft-delete columns together
+        // (CODING_STANDARDS 4.5), which is what Phase 7's archive operation
+        // will do.
+        status: "ARCHIVED",
+        deleted: true,
+      },
+    ]);
+    await asMunicipalEmployee();
+
+    // Unfiltered is the registry in circulation, exactly as it was before this
+    // ticket: the archived record is not in it.
+    expect(await codesOn("?limit=100")).toEqual(BY_SURNAME);
+    expect(await codesOn("?limit=100&status=ACTIVE")).toEqual(BY_SURNAME);
+    // And asking for the archived answers with them — the one filter that
+    // reaches past `deleted_at`, because §47's archived record *is* the
+    // soft-deleted one.
+    expect(await codesOn("?limit=100&status=ARCHIVED")).toEqual(["RES-000040"]);
+  });
+
+  it("resets nothing and loses nothing when the window moves over a filtered set", async () => {
+    await asMunicipalEmployee();
+
+    // Page by page over the adults, which is the property `LIMIT`/`OFFSET`
+    // over a filtered set has to have: the pages partition the matched rows
+    // rather than repeating one and dropping another.
+    const adults = "?limit=2&ageGroup=ADULT&sort=name&direction=asc";
+
+    expect(await codesOn(adults)).toEqual(["RES-000007", "RES-000006"]);
+    expect(await codesOn(`${adults}&offset=2`)).toEqual(["RES-000004", "RES-000001"]);
+    expect(await codesOn(`${adults}&offset=4`)).toEqual([]);
+    expect((await listedPage(`${adults}&offset=2`)).total).toBe(4);
+  });
+
+  it("narrows a search rather than replacing it (#78, #79)", async () => {
+    await asMunicipalEmployee();
+
+    // Both `Reyes` rows match the term; one is the minor and one is the adult,
+    // so the filter picks between residents the search already found.
+    expect(await codesOn("?limit=100&q=Reyes")).toEqual(["RES-000003", "RES-000004"]);
+    expect(await codesOn("?limit=100&q=Reyes&ageGroup=MINOR")).toEqual(["RES-000003"]);
+    expect(await codesOn("?limit=100&q=Reyes&barangayId=" + poblacion)).toEqual([
+      "RES-000004",
+    ]);
+    // A filter that excludes everything the term matched is an empty answer
+    // rather than the unfiltered search.
+    expect(await codesOn("?limit=100&q=Reyes&sex=FEMALE&ageGroup=ADULT")).toEqual([]);
+  });
+
+  it("applies every filter in SQL rather than over a fetched set (CODING_STANDARDS 4.7)", async () => {
+    await asMunicipalEmployee();
+
+    const statements: string[] = [];
+    const pool = (db as unknown as { $client: PoolLike }).$client;
+    const original = pool.query.bind(pool);
+    const spy = vi.spyOn(pool, "query").mockImplementation(((...args: unknown[]) => {
+      const first = args[0];
+
+      statements.push(
+        typeof first === "string" ? first : String((first as { text?: string }).text),
+      );
+
+      return original(...args);
+    }) as never);
+
+    try {
+      await listedPage(
+        `?limit=100&barangayId=${poblacion}&ageGroup=ADULT&sex=MALE` +
+          "&civilStatus=SINGLE&registeredFrom=2020-01-01&registeredTo=2030-12-31" +
+          "&updatedFrom=2020-01-01&updatedTo=2030-12-31&status=ACTIVE",
+      );
+    } finally {
+      spy.mockRestore();
+    }
+
+    const selectOfResidents = statements.find(
+      (statement) =>
+        statement.includes('from "residents"') && statement.includes('"resident_code"'),
+    );
+
+    expect(selectOfResidents, statements.join("\n")).toBeDefined();
+    // Every filter as a predicate on its own column, and the columns bare on
+    // the left of each comparison — which is what keeps §83's composite
+    // indexes usable and is the shape #80 measures.
+    for (const fragment of [
+      '"barangay_id" =',
+      '"date_of_birth" >=',
+      '"date_of_birth" <=',
+      '"sex" =',
+      '"civil_status" =',
+      '"created_at" >=',
+      '"created_at" <',
+      '"updated_at" >=',
+      '"updated_at" <',
+      '"status" =',
+    ]) {
+      expect(selectOfResidents, fragment).toContain(fragment);
+    }
+
+    // No function applied to a filtered column, which is the one shape that
+    // cannot be index-backed: the age group is a range over `date_of_birth`
+    // and the dates are compared against bound instants (§83, #80).
+    expect(selectOfResidents).not.toContain("date(");
+    expect(selectOfResidents).not.toContain("date_trunc");
+
+    // And the count is over the same predicate, so the total is the filtered
+    // total.
+    const countOfResidents = statements.find(
+      (statement) => statement.includes("count(") && statement.includes('from "residents"'),
+    );
+
+    expect(countOfResidents).toContain('"barangay_id" =');
+  });
+});
+
+/**
+ * §52's "barangay users are automatically restricted to their barangay", from
+ * the filter's side (#79).
+ *
+ * The counterpart of the scope suite above: that one proved nothing in the
+ * *request* could widen a barangay actor's rows when there was no barangay
+ * field at all. There is one now, and it is a filter — so the claim has to be
+ * made again against the field that exists.
+ */
+describe("§52's barangay filter cannot widen a row set (§52, §61, §79)", () => {
+  it("leaves a barangay actor's rows their own, whatever barangay they name", async () => {
+    for (const [label, barangayId] of [
+      ["another barangay of their own municipality", () => poblacion],
+      ["a barangay of another municipality", () => exampleCityBarangay],
+      ["a barangay that does not exist", () => "0192f0e1-4c2a-7f3b-8a11-0000000000ff"],
+    ] as const) {
+      await asBarangayOneEmployee();
+
+      const page = await listedPage(`?limit=100&barangayId=${barangayId()}`);
+
+      // Their own barangay's four, and not an empty page: a barangay employee
+      // who follows a colleague's shared link must see their own residents
+      // rather than a blank screen they would read as a fault.
+      expect(page.total, label).toBe(4);
+      for (const resident of page.residents) {
+        expect(resident.barangayId, label).toBe(barangayOne);
+      }
+    }
+  });
+
+  it("answers a municipal reader naming another municipality's barangay with nothing", async () => {
+    await writeResidents([
+      {
+        code: "RES-000001",
+        firstName: "Zeny",
+        lastName: "Aaaa",
+        dateOfBirth: "1970-02-02",
+        barangayId: exampleCityBarangay,
+        municipalityId: exampleCityId,
+      },
+    ]);
+    await asMunicipalEmployee();
+
+    // No rows rather than the other tenant's, and no rows rather than their
+    // own municipality's: the tenant predicate came first, so the filter
+    // narrows to an intersection that is empty (§15, §80). Nothing here
+    // confirms that the barangay exists anywhere.
+    const page = await listedPage(`?limit=100&barangayId=${exampleCityBarangay}`);
+
+    expect(page.residents).toEqual([]);
+    expect(page.total).toBe(0);
+  });
+});
+
+/**
+ * The values §52's barangay selector is allowed to take, as the registry
+ * answers them (#79).
+ *
+ * On the list's own payload rather than read from §55's roster route, because
+ * §21.3 grants §78's municipal employee no `org:barangay:read` — see
+ * `ResidentListPayload.barangays`. So this is where "offering their own
+ * municipality's barangays" is a claim that can be failed.
+ */
+describe("§52's barangay filter's options (#79)", () => {
+  it("gives a municipality-wide reader their own municipality's barangays, and no other's", async () => {
+    await asMunicipalEmployee();
+
+    const page = await listedPage();
+    const [ours, theirs] = await Promise.all([
+      db.select({ id: barangays.id }).from(barangays).where(eq(barangays.municipalityId, sanRoqueId)),
+      db.select({ id: barangays.id }).from(barangays).where(eq(barangays.municipalityId, exampleCityId)),
+    ]);
+
+    expect(page.barangays.length).toBeGreaterThan(1);
+    expect(new Set(page.barangays.map((barangay) => barangay.id))).toEqual(
+      new Set(ours.map((barangay) => barangay.id)),
+    );
+    for (const barangay of theirs) {
+      expect(page.barangays.map((option) => option.id)).not.toContain(barangay.id);
+    }
+    // An id and a name and nothing else: §55's roster carries a PSGC code, a
+    // status, an address and contact details, and a selector needs none of
+    // them (§73).
+    for (const barangay of page.barangays) {
+      expect(Object.keys(barangay).sort()).toEqual(["id", "name"]);
+    }
+  });
+
+  it("gives a barangay actor none, which is why they are offered no selector", async () => {
+    await asBarangayOneEmployee();
+
+    // Every row they can reach is in their barangay already. Not their own
+    // barangay alone — nothing at all, because there is no choice to make
+    // (§52, §61).
+    expect((await listedPage()).barangays).toEqual([]);
   });
 });
 

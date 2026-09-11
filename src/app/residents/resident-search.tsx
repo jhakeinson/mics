@@ -4,7 +4,10 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import type { ResidentListQuery } from "@/modules/residents/list-contract";
+import {
+  RESIDENT_FILTER_FIELDS,
+  type ResidentListQuery,
+} from "@/modules/residents/list-contract";
 import { MAX_RESIDENT_SEARCH_LENGTH } from "@/modules/residents/search";
 
 import { residentListAddress } from "./query";
@@ -31,12 +34,17 @@ import { residentListAddress } from "./query";
  * own — and still works in a browser running none, which a barangay hall on a
  * borrowed machine is a real case of.
  *
- * The sort and the window travel as hidden inputs because a `GET` form
- * submission *replaces* the query string: without them, searching would
- * silently reset the order the reader had chosen, and clearing the search
- * afterwards would restore a sort they never asked for. `offset` is
- * deliberately not among them — page three of the registry is not page three
- * of a search, and may not exist at all.
+ * The sort, the window and **§52's filters** travel as hidden inputs because a
+ * `GET` form submission *replaces* the query string: without them, searching
+ * would silently reset the order the reader had chosen and drop every filter
+ * they had set, and clearing the search afterwards would restore a sort they
+ * never asked for. That is #79's "a filter narrows a search rather than
+ * replacing it" read from the other direction — a search must narrow a filter
+ * too, and a `GET` form is the one control on this screen that could
+ * accidentally have widened one.
+ *
+ * `offset` is deliberately not among them — page three of the registry is not
+ * page three of a search, and may not exist at all.
  */
 export function ResidentSearchBox({
   query,
@@ -59,6 +67,18 @@ export function ResidentSearchBox({
       <input type="hidden" name="sort" value={query.sort} />
       <input type="hidden" name="direction" value={query.direction} />
       <input type="hidden" name="limit" value={String(query.limit)} />
+      {/*
+        Walked from the contract's own list rather than written out, for
+        `residentListParams`'s reason: a filter added there and forgotten here
+        would be a filter that silently vanished the moment somebody searched.
+      */}
+      {RESIDENT_FILTER_FIELDS.map((field) => {
+        const value = query[field];
+
+        return value === undefined ? null : (
+          <input key={field} type="hidden" name={field} value={value} />
+        );
+      })}
 
       <div className="flex flex-1 flex-col gap-2 sm:max-w-lg">
         <Label htmlFor="resident-search">Search the registry</Label>
