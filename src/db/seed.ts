@@ -2,6 +2,8 @@ import { and, eq } from "drizzle-orm";
 
 import { FEATURE_FLAG_ENVIRONMENTS } from "@/lib/feature-flags/environment";
 import { FEATURE_FLAGS, FEATURE_FLAG_KEYS } from "@/lib/feature-flags/registry";
+import { DEFAULT_DUPLICATE_SCORING } from "@/modules/duplicates/configuration";
+import { duplicateScoringSeeds } from "@/modules/duplicates/scoring-settings";
 
 import type { SchemaDatabase } from "./client";
 import {
@@ -20,8 +22,8 @@ import {
 } from "./schema";
 
 /**
- * Platform defaults for `system_settings`. Only PRD §40's classification
- * thresholds live here so far; each later phase appends its own rows, and the
+ * Platform defaults for `system_settings`: PRD §40's classification thresholds
+ * and §42's duplicate scoring. Each later phase appends its own rows, and the
  * command stays the single entry point for bootstrapping a database.
  *
  * Every row here has a null `municipality_id`, which is what makes it a
@@ -34,6 +36,12 @@ import {
  * municipality's row, then this one, then the environment. The env vars stay
  * as the answer for a deployment whose database has not been seeded, which is
  * a real state: the application boots before `pnpm db:seed` has ever run.
+ *
+ * §42's rows duplicate `DEFAULT_DUPLICATE_SCORING` for the same reason and
+ * resolve in the same order — the municipality's row, then this one, then the
+ * compiled-in number (#98). Re-running the command is still idempotent with
+ * them: the conflict target below is #75's constraint, which every row here
+ * carries a null `municipality_id` against.
  */
 export const PLATFORM_SETTINGS: readonly NewSystemSetting[] = [
   {
@@ -46,6 +54,12 @@ export const PLATFORM_SETTINGS: readonly NewSystemSetting[] = [
     value: 60,
     description: "Youngest age classified as a senior citizen (PRD §40).",
   },
+  // §42's cutoff, its name floor and one row per signal (#98). Built from the
+  // compiled-in configuration rather than written out here, so the numbers and
+  // the arguments for them stay in the one file that holds both
+  // (`@/modules/duplicates/configuration`) and no key is spelled twice — the
+  // write half seeds a municipality's own rows through the same function.
+  ...duplicateScoringSeeds(DEFAULT_DUPLICATE_SCORING),
 ];
 
 /**

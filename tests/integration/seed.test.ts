@@ -20,6 +20,14 @@ import {
 } from "@/db/seed";
 import { FEATURE_FLAG_ENVIRONMENTS } from "@/lib/feature-flags/environment";
 import { FEATURE_FLAG_KEYS } from "@/lib/feature-flags/registry";
+import { DEFAULT_DUPLICATE_SCORING } from "@/modules/duplicates/configuration";
+import { DUPLICATE_SIGNALS } from "@/modules/duplicates/contract";
+import {
+  duplicateWeightSetting,
+  DUPLICATE_NAME_SIMILARITY_FLOOR_SETTING,
+  DUPLICATE_SCORING_SETTINGS,
+  DUPLICATE_THRESHOLD_SETTING,
+} from "@/modules/duplicates/scoring-settings";
 import { uuidV7Timestamp } from "@/lib/utils/uuid";
 
 import { closeClient, testDb } from "../helpers/db";
@@ -124,6 +132,32 @@ it("seeds §40's classification thresholds", async () => {
 
   expect(values["resident.minor_max_age"]).toBe(17);
   expect(values["resident.senior_min_age"]).toBe(60);
+});
+
+it("seeds §42's duplicate scoring, one row per tunable number (#98)", async () => {
+  await seed(db);
+
+  const rows = await snapshot();
+  const values = Object.fromEntries(rows.map((row) => [row.key, row.value]));
+
+  expect(values[DUPLICATE_THRESHOLD_SETTING]).toBe(DEFAULT_DUPLICATE_SCORING.threshold);
+  expect(values[DUPLICATE_NAME_SIMILARITY_FLOOR_SETTING]).toBe(
+    DEFAULT_DUPLICATE_SCORING.nameSimilarityFloor,
+  );
+
+  for (const signal of DUPLICATE_SIGNALS) {
+    expect(values[duplicateWeightSetting(signal)]).toBe(
+      DEFAULT_DUPLICATE_SCORING.weights[signal],
+    );
+  }
+
+  // Every row belongs to no municipality: this is the layer a tenant inherits,
+  // and the write half is refused it (§29).
+  expect(
+    rows.filter((row) => DUPLICATE_SCORING_SETTINGS.includes(row.key)).every(
+      (row) => row.municipalityId === null,
+    ),
+  ).toBe(true);
 });
 
 it("creates the demo municipalities with UUID v7 ids", async () => {

@@ -59,6 +59,24 @@ export const DUPLICATE_SIGNALS = [
 export type DuplicateSignal = (typeof DUPLICATE_SIGNALS)[number];
 
 /**
+ * A value per signal, built from the closed set above (#98).
+ *
+ * Four callers build one — the weights a municipality resolved, the weights it
+ * is scored by, the ceiling a threshold is bounded against, and the payload a
+ * surface draws — and each of them would otherwise be an
+ * `Object.fromEntries(...)` the compiler can only be told to trust. Here it is
+ * asserted once, against the tuple that defines the keys.
+ */
+export function signalRecord<Value>(
+  of: (signal: DuplicateSignal) => Value,
+): Record<DuplicateSignal, Value> {
+  return Object.fromEntries(DUPLICATE_SIGNALS.map((signal) => [signal, of(signal)])) as Record<
+    DuplicateSignal,
+    Value
+  >;
+}
+
+/**
  * One reason a pair matched, and what it was worth.
  *
  * The contribution travels beside the signal rather than being looked up from

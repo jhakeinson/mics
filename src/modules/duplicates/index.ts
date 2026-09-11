@@ -1,5 +1,5 @@
 /**
- * The duplicates module's public surface (PRD §41, §42, §44, §66; #92).
+ * The duplicates module's public surface (PRD §41, §42, §44, §66; #92, #98).
  *
  * `contract.ts`, `configuration.ts`, `scoring.ts`, `pair.ts` and `trigram.ts`
  * are deliberately **not** re-exported through here. They are the pure files
@@ -15,7 +15,30 @@
  * surface whose authorization was written for a *warning*. `detectDuplicates`
  * is the whole of what a caller needs, and since #92b it is also the only
  * shape detection has: there is no second entry point that survives a failure.
+ *
+ * #98's two halves are here for the reason detection is: both reach
+ * `system_settings` through the database. What stayed in `configuration.ts` is
+ * what a valid value *is*, which an editor and the unit tests can name without
+ * a driver.
  */
 export { DUPLICATE_DETECTION_FLAG } from "./capability";
 export { detectDuplicates, type DuplicateDetectionSubject } from "./detection";
 export { findDuplicateCandidate, recordDuplicateDecisions } from "./repository";
+export {
+  duplicateScoringConfiguration,
+  duplicateScoringSeeds,
+  resolveDuplicateScoring,
+  DUPLICATE_NAME_SIMILARITY_FLOOR_SETTING,
+  DUPLICATE_SCORING_SETTINGS,
+  DUPLICATE_THRESHOLD_SETTING,
+  duplicateWeightSetting,
+  type DuplicateScoringSource,
+  type ResolvedDuplicateScoring,
+  type ResolvedDuplicateValue,
+} from "./scoring-settings";
+export {
+  updateDuplicateScoring,
+  DUPLICATE_SCORING_ENTITY_TYPE,
+  DUPLICATE_SCORING_UPDATED,
+  type DuplicateScoringWrite,
+} from "./scoring-administration";
