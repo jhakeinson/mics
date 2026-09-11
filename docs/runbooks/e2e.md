@@ -40,6 +40,7 @@ carries a numbered "What it needs" list, and the lists differ:
 | `user-invitation.spec.ts` | the same, plus bot protection off (it drives Clerk's `<SignUp/>`) |
 | `feature-flag-gating.spec.ts` | a `super_admin` (§21.1) *and* `org:municipal_admin` of **two** municipalities |
 | `resident-registration.spec.ts` | the same `super_admin`, to switch `resident_registry` on, **plus a second account** (`E2E_BARANGAY_CLERK_USER_EMAIL`): an `org:barangay_employee` of the enabled municipality whose mirror row carries a `barangay_id` |
+| `duplicate-dialog.spec.ts` | the same two accounts; it switches **both** `resident_registry` and `duplicate_detection` on, and turns the second back off to prove §33's other half |
 
 A spec added later will have its own list. The variables the harness reads are
 `clerkSessionConfig`'s, and a spec skips — rather than fails — when any is
@@ -170,7 +171,7 @@ port:
 E2E_CLERK_USER_EMAIL=<the address you verified>
 E2E_ENABLED_TENANT_HOSTNAME=<hostname>
 E2E_DISABLED_TENANT_HOSTNAME=<a second hostname>
-# Only `resident-registration.spec.ts` reads this one.
+# Read by `resident-registration.spec.ts` and `duplicate-dialog.spec.ts`.
 E2E_BARANGAY_CLERK_USER_EMAIL=<a barangay employee of the enabled municipality>
 ```
 

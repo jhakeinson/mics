@@ -7,6 +7,7 @@ import { listBarangays } from "@/modules/barangays";
 import { DUPLICATE_DETECTION_FLAG } from "@/modules/duplicates";
 import { DEFAULT_DUPLICATE_SCORING } from "@/modules/duplicates/configuration";
 import { duplicateConfirmation } from "@/modules/duplicates/contract";
+import { settlesDuplicate } from "@/modules/duplicates/decision";
 import { availableFeature } from "@/modules/feature-flags";
 import {
   listResidents,
@@ -18,11 +19,13 @@ import { registerResidentInput } from "@/modules/residents/contract";
 import { residentListQuery } from "@/modules/residents/list-contract";
 
 import {
+  mayReadResidentIn,
   maySeeMobileNumber,
   requireResidentReader,
   requireResidentRegistrar,
 } from "./authorize";
 import {
+  possibleDuplicatePayload,
   residentListItemPayload,
   residentPayload,
   type ResidentListPayload,
@@ -216,7 +219,20 @@ export const POST = apiRoute(async (context, request) => {
     // cached reads still describe the rows that are actually there.
     return apiSuccess<ResidentRegistrationPayload>({
       outcome: "DUPLICATES_FOUND",
-      candidates: registration.candidates,
+      // §43's dialog is answered here rather than left to work either question
+      // out in the browser: whether this clerk may open that record is §21.3's
+      // and §22.1's, and whether proceeding settles the pair is the same
+      // predicate `recordDuplicateDecisions` writes the row from. Both are
+      // argued at `PossibleDuplicatePayload` (#93).
+      candidates: registration.candidates.map((candidate) =>
+        possibleDuplicatePayload(candidate, {
+          readable: mayReadResidentIn(barangay, candidate.resident.barangayId),
+          settledByProceeding: settlesDuplicate(
+            barangay.scope.barangayId,
+            candidate.resident.barangayId,
+          ),
+        }),
+      ),
     });
   }
 

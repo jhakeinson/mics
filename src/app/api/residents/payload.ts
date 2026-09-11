@@ -172,15 +172,85 @@ export function residentPayload(
  * `Location`-worthy record when one was created, and `200` when the request
  * was understood, processed and answered without creating anything.
  *
- * `candidates` carries `PossibleDuplicate` straight from the duplicates
- * module — the same shape the dialog (#93) renders and the same one the
- * scoring produced — rather than a second serialization of it. There is
- * nothing to convert: it holds no `Date`, and §73's minimization was applied
+ * `candidates` carries the duplicates module's own `PossibleDuplicate` — the
+ * score, the threshold, the signals and §43's identifying details, exactly as
+ * the scoring produced them — with the two answers §43's dialog cannot work
+ * out for itself added beside it (`PossibleDuplicatePayload`). None of it
+ * needs converting: it holds no `Date`, and §73's minimization was applied
  * when the candidate was built (`DuplicateCandidateResident`).
  */
 export type ResidentRegistrationPayload =
   | { outcome: "REGISTERED"; resident: ResidentPayload }
-  | { outcome: "DUPLICATES_FOUND"; candidates: readonly PossibleDuplicate[] };
+  | {
+      outcome: "DUPLICATES_FOUND";
+      candidates: readonly PossibleDuplicatePayload[];
+    };
+
+/**
+ * One possible duplicate as the clerk who was warned about it may act on it
+ * (§42, §43, §21.3, §22.1; #92, #93).
+ *
+ * Two booleans on top of the module's `PossibleDuplicate`, and both are
+ * *authorization read back to the caller* rather than facts about the record.
+ * They are answered on the server for the reason `mobileNumberVisible` is: the
+ * dialog is `"use client"` code that knows the candidate's barangay id and
+ * nothing whatever about the actor's scope or §21.3's matrix, and a browser
+ * that compared two ids to decide either question would be a second, weaker
+ * copy of a rule that lives here.
+ *
+ * Neither is enforcement. `/residents/[id]` refuses a reader out of scope on
+ * its own predicate, and `recordDuplicateDecisions` decides the candidate's
+ * status from the actor's own context whatever a body says
+ * (CODING_STANDARDS 1.6). What they buy is a dialog that is *honest*: no link
+ * that ends in a refusal, and no sentence claiming a clerk settled a pair the
+ * database is still holding for review.
+ */
+export type PossibleDuplicatePayload = PossibleDuplicate & {
+  /**
+   * Whether this caller may open that record's page — §43's "View existing
+   * record", offered or absent.
+   *
+   * Absent rather than disabled for a candidate in another barangay: §42 makes
+   * the barangay a signal and not a filter, so the match is real and is shown
+   * in full, but that page is not this clerk's to read. The barangay stays on
+   * screen either way, because it is what tells them whose record it is to
+   * correct.
+   */
+  readonly readable: boolean;
+  /**
+   * Whether proceeding past it settles the pair, or merely files it (§44,
+   * §7's story 18).
+   *
+   * `false` is a candidate outside the actor's barangay: #92 records such a
+   * pair `PENDING` with nobody's name on it, however firmly the clerk pressed
+   * "this is a different person", because neither barangay owns it alone. The
+   * dialog reads this to say so — the whole point of carrying it is that the
+   * copy under the button must be true of what the write actually did
+   * (`@/modules/duplicates/decision`).
+   */
+  readonly settledByProceeding: boolean;
+};
+
+/**
+ * A candidate as one caller may act on it.
+ *
+ * The two decisions are handed in rather than taken here, for
+ * `residentPayload`'s reason and this file's: the answers come from §21.3's
+ * matrix and from the duplicates module's own predicate, and a builder that
+ * reached for either would be a second place those rules lived — and would
+ * cost this file its property of importing no value at all (see the note at
+ * the top). Both arguments are required, so a surface that serializes a
+ * candidate cannot avoid answering them (CODING_STANDARDS 1.6).
+ */
+export function possibleDuplicatePayload(
+  candidate: PossibleDuplicate,
+  {
+    readable,
+    settledByProceeding,
+  }: { readable: boolean; settledByProceeding: boolean },
+): PossibleDuplicatePayload {
+  return { ...candidate, readable, settledByProceeding };
+}
 
 /**
  * One row of §50's table on the wire (#77).

@@ -20,6 +20,7 @@ import {
   DUPLICATE_CANDIDATE_FETCH_LIMIT,
   type PossibleDuplicate,
 } from "./contract";
+import { settlesDuplicate } from "./decision";
 import { duplicatePair } from "./pair";
 
 /**
@@ -292,7 +293,13 @@ export async function recordDuplicateDecisions(
     .insert(duplicateCandidates)
     .values(
       candidates.map((candidate) => {
-        const settled = candidate.resident.barangayId === context.scope.barangayId;
+        // `./decision.ts` and not the comparison spelled here, because §43's
+        // dialog words its proceed button off the same predicate: what the
+        // clerk is told happened has to be what this row records (#93).
+        const settled = settlesDuplicate(
+          context.scope.barangayId,
+          candidate.resident.barangayId,
+        );
 
         return {
           municipalityId: context.municipalityId,

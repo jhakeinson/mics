@@ -196,6 +196,10 @@ type Candidate = {
   score: number;
   threshold: number;
   signals: { signal: string; contribution: number }[];
+  /** §43's two decisions, answered by the route rather than by the dialog
+   * (#93; `PossibleDuplicatePayload`). */
+  readable: boolean;
+  settledByProceeding: boolean;
 };
 
 type RegistrationBody = {
@@ -483,6 +487,11 @@ describe("registering somebody the registry may already hold (§42, §43, §45)"
         barangayName: "Barangay 1",
       },
       threshold: DEFAULT_DUPLICATE_THRESHOLD,
+      // §43's dialog offers "View existing record" for this one and promises
+      // the pair is settled by proceeding, because both records are this
+      // clerk's own barangay's (#93).
+      readable: true,
+      settledByProceeding: true,
     });
     // §42's "explain the reasons for a match": the signals, not a number.
     expect(candidate!.signals.map((match) => match.signal)).toEqual([
@@ -565,6 +574,14 @@ describe("a match in another barangay (§42, §7's story 18)", () => {
       barangayName: "Poblacion",
     });
     expect(candidate!.signals.map((match) => match.signal)).not.toContain("BARANGAY");
+    // What is withheld is the *link* and the *promise*, not the facts: that
+    // page is not this clerk's to read (§21.3, §22.1), and proceeding leaves
+    // the pair for §44's review rather than settling it — which is what #93's
+    // dialog reads to keep its copy true of what the next test observes.
+    expect(candidate).toMatchObject({
+      readable: false,
+      settledByProceeding: false,
+    });
   });
 
   it("is left PENDING rather than decided, even when the clerk proceeded", async () => {

@@ -1,4 +1,5 @@
 import type { RequestContext } from "@/lib/auth/request-context";
+import { scopeAllowsBarangay } from "@/lib/auth/scope";
 import {
   isBarangayScoped,
   requireBarangayScope,
@@ -247,6 +248,39 @@ export function maySeeMobileNumber(context: RequestContext): boolean {
  */
 export function mayReadResidents(context: RequestContext): boolean {
   return hasPermission(context, "org:resident:read") && context.scope !== null;
+}
+
+/**
+ * Whether this caller may open one particular resident — the permission *and*
+ * a scope that reaches the barangay that record is filed in (§21.3, §22.1,
+ * §42; #93).
+ *
+ * `mayReadResidents` above answers "may they read residents at all"; this
+ * answers "may they read *that* one", and §43's dialog is the surface that
+ * needs the second question. Detection is bounded to the municipality because
+ * §42 makes the barangay a signal and not a filter, so a barangay clerk's
+ * registration can match a resident of another barangay — shown with the same
+ * details, because a warning nobody can judge is no warning, and the barangay
+ * is on screen because it is what tells them the record is somebody else's to
+ * correct. What is not offered is the *link*: that page is not theirs to read,
+ * and `/residents/[id]` refuses them independently either way
+ * (CODING_STANDARDS 1.6) — an offer that ended in a refusal would only teach a
+ * clerk that the registry is broken.
+ *
+ * `scopeAllowsBarangay` rather than a comparison written here, so the question
+ * "does this scope reach that barangay" has one answer in the application
+ * (CODING_STANDARDS 1.3, 1.4): an absent scope reaches nothing, a
+ * municipality-wide one reaches every barangay of the tenant, and a barangay
+ * one reaches its own.
+ */
+export function mayReadResidentIn(
+  context: RequestContext,
+  barangayId: string,
+): boolean {
+  return (
+    hasPermission(context, "org:resident:read") &&
+    scopeAllowsBarangay(context.scope, barangayId)
+  );
 }
 
 /**
