@@ -507,6 +507,37 @@ export type DuplicateCandidatePage = {
  * because an absent scope was refused at the route boundary and cannot reach
  * a query to silently match everything (CODING_STANDARDS 1.4).
  */
+/**
+ * "Both of these records are still in the register" (§44, §47; #91, #97).
+ *
+ * Detection will not *raise* a pair against an archived, soft-deleted or
+ * `MERGED` record (`findSimilarResidents` above states why), and this is the
+ * same rule applied to a pair that was raised while both were in circulation
+ * and has since been overtaken by one of them leaving it.
+ *
+ * It matters because the queue is a work list rather than a record of matching:
+ * a reviewer asked to judge "are these one person" against a record the
+ * registry has withdrawn is being asked for a decision nobody can act on — the
+ * merge behind a `CONFIRMED_DUPLICATE` can never run against an archived
+ * survivor (§53, #96) — and the withdrawn record's name, birth date and code
+ * would sit on the card while it happened (§47, §73).
+ *
+ * It withdraws the pair rather than deciding it, which is the right shape:
+ * restoring the record (§47's restore) puts the candidate back in front of
+ * somebody, and nothing here has recorded a judgement nobody made.
+ *
+ * Applied to the read *and* to the lock, so the set a reviewer can see and the
+ * set they can decide are the same set — a pair this predicate withholds is
+ * refused by id exactly as one in another municipality is
+ * (CODING_STANDARDS 7.2).
+ */
+function pairInCirculation(): SQL {
+  const inCirculation = (resident: typeof residentA | typeof residentB) =>
+    and(eq(resident.status, "ACTIVE"), isNull(resident.deletedAt));
+
+  return and(inCirculation(residentA), inCirculation(residentB))!;
+}
+
 function pairWithinScope(context: ScopedRequestContext): SQL | undefined {
   if (context.scope.kind === "MUNICIPALITY") {
     return undefined;
@@ -539,6 +570,9 @@ function pairWithinScope(context: ScopedRequestContext): SQL | undefined {
  * without them would tell a reviewer their queue holds pairs they cannot see.
  * The barangay joins are not repeated into it: they supply names for the
  * cards and narrow nothing.
+ *
+ * **Both records have to be in circulation**, which is `pairInCirculation`
+ * below and the same three-part predicate detection raises a pair under.
  */
 export async function listDuplicateCandidates(
   context: ScopedRequestContext,
@@ -549,6 +583,7 @@ export async function listDuplicateCandidates(
     context,
     duplicateCandidates,
     eq(duplicateCandidates.status, DUPLICATE_CANDIDATE_PENDING),
+    pairInCirculation(),
     pairWithinScope(context),
   );
   const limit = Math.min(query.limit, MAX_DUPLICATE_QUEUE_PAGE_SIZE);
@@ -607,11 +642,12 @@ function duplicateCandidatePair(row: {
  * One candidate by id, with the row's write lock held until the caller's
  * transaction ends (§44, §84).
  *
- * `null` covers three cases at once and deliberately does not separate them —
- * an id that names nothing, one naming another municipality's candidate, and
- * one whose pair reaches outside this actor's barangay. The caller reports the
- * lot as §85's `NOT_FOUND`, so a reviewer cannot learn from a refusal that a
- * candidate exists somewhere they cannot reach (§15,
+ * `null` covers four cases at once and deliberately does not separate them —
+ * an id that names nothing, one naming another municipality's candidate, one
+ * whose pair reaches outside this actor's barangay, and one whose pair names a
+ * record that has left the register (`pairInCirculation`). The caller reports
+ * the lot as §85's `NOT_FOUND`, so a reviewer cannot learn from a refusal that
+ * a candidate exists somewhere they cannot reach (§15,
  * CODING_STANDARDS 7.2).
  *
  * **No status condition**, which is what makes the decision's refusals honest:
@@ -650,6 +686,7 @@ export async function lockDuplicateCandidate(
         context,
         duplicateCandidates,
         eq(duplicateCandidates.id, id),
+        pairInCirculation(),
         pairWithinScope(context),
       ),
     )

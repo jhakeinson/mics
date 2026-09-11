@@ -1,6 +1,4 @@
-import type {
-  DuplicateCandidatePayload,
-} from "@/app/api/duplicates/payload";
+import type { DuplicateCandidatePayload } from "@/app/api/duplicates/payload";
 import { residentFullName } from "@/app/residents/labels";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -11,6 +9,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import type { DuplicateCandidateResident } from "@/modules/duplicates/contract";
+import { RESIDENT_CALENDAR_TIME_ZONE } from "@/modules/residents/calendar";
 
 import { DuplicateDecisionActions } from "./decision-actions";
 import { DUPLICATE_SIGNAL_LABELS } from "./labels";
@@ -70,9 +69,21 @@ export function DuplicateCandidateCard({
             When the pair was raised, not when the row was written: a reviewer
             working a backlog is judging how long a piece of work has waited.
             The day alone, because the hour is not a fact anybody acts on here.
+
+            Read on the registry's own calendar rather than on the server's,
+            through the constant the rest of the registry reads dates with:
+            between midnight and 08:00 in Manila the UTC day is still
+            yesterday's, and a pair raised this morning would read as raised the
+            day before for a working morning (§78, `RESIDENT_CALENDAR_TIME_ZONE`).
           */}
           <span className="text-xs text-muted-foreground">
-            Raised {candidate.detectedAt.slice(0, 10)}
+            Raised{" "}
+            {new Date(candidate.detectedAt).toLocaleDateString("en-PH", {
+              year: "numeric",
+              month: "short",
+              day: "numeric",
+              timeZone: RESIDENT_CALENDAR_TIME_ZONE,
+            })}
           </span>
         </div>
       </CardHeader>

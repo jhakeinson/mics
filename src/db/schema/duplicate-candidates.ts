@@ -276,9 +276,19 @@ export const duplicateCandidates = pgTable(
      *
      * It does not replace `..._status_idx` above, which answers "how has this
      * municipality's matching been decided" across every state.
+     *
+     * **`nullsFirst()` is load-bearing and is not about nulls.** `score` is
+     * `notNull`, so there are none — but PostgreSQL's pathkeys carry the nulls
+     * ordering, and drizzle's `.desc()` alone emits `DESC NULLS LAST` while a
+     * bare `ORDER BY score DESC` means `DESC NULLS FIRST`. The two do not match,
+     * so the planner cannot take the ordering from the index and sorts the
+     * whole backlog instead — the index still used, the sort still paid, and
+     * nothing failing to say so. Spelled here rather than by appending
+     * `NULLS LAST` to the query, because the query's ordering is the one a
+     * reader should be able to state without knowing about this file.
      */
     index("duplicate_candidates_pending_queue_idx")
-      .on(table.municipalityId, table.score.desc(), table.id)
+      .on(table.municipalityId, table.score.desc().nullsFirst(), table.id)
       .where(sql`${table.status} = 'PENDING'`),
   ],
 );

@@ -33,8 +33,11 @@ export function DuplicateQueuePagination({
    * two can differ and it is the served page that has to be described.
    */
   query: DuplicateQueueQuery;
-  /** How many pending candidates this reader's scope reaches, not how many this
-   * page holds. */
+  /**
+   * How many pending candidates this reader's scope reaches, not how many this
+   * page holds. Always at least one: the screen omits this nav entirely when
+   * there is no backlog.
+   */
   total: number;
   shown: number;
 }) {
@@ -55,12 +58,14 @@ export function DuplicateQueuePagination({
           having cleared the backlog since — and a range computed from an empty
           page reads backwards, which is the screen saying something untrue
           about a page nobody was served.
+
+          There is no branch for an empty backlog, because the screen renders no
+          nav at all then: the page says the queue is clear once, in the place a
+          reader is looking (`./page.tsx`).
         */}
-        {total === 0
-          ? "Nothing waiting for review"
-          : shown === 0
-            ? `Nothing on this page, of ${total} waiting for review`
-            : `Showing ${first}–${last} of ${total} candidate${total === 1 ? "" : "s"}`}
+        {shown === 0
+          ? `Nothing on this page, of ${total} waiting for review`
+          : `Showing ${first}–${last} of ${total} candidate${total === 1 ? "" : "s"}`}
       </p>
 
       <div className="flex gap-2">

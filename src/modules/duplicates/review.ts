@@ -44,10 +44,11 @@ export const DUPLICATE_CANDIDATE_REVIEWED = "duplicate_candidate.reviewed";
  * Records a judgement against one pending candidate, with the reviewer and the
  * time (§44, §46).
  *
- * `null` for the three cases `lockDuplicateCandidate` does not separate — an
- * id that names nothing, one naming another municipality's candidate, and one
- * whose pair reaches outside this actor's barangay. The caller reports the lot
- * as §85's `NOT_FOUND` (§15, CODING_STANDARDS 7.2).
+ * `null` for the four cases `lockDuplicateCandidate` does not separate — an id
+ * that names nothing, one naming another municipality's candidate, one whose
+ * pair reaches outside this actor's barangay, and one whose pair names a record
+ * that has left the register. The caller reports the lot as §85's `NOT_FOUND`
+ * (§15, CODING_STANDARDS 7.2).
  *
  * A candidate that has **already been decided** is refused rather than decided
  * again. A second decision would overwrite the first reviewer and the first

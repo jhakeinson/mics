@@ -150,11 +150,20 @@ export default async function DuplicateReviewPage({
               ))}
             </div>
           )}
-          <DuplicateQueuePagination
-            query={{ ...query, limit: queue.data.limit, offset: queue.data.offset }}
-            total={queue.data.total}
-            shown={queue.data.candidates.length}
-          />
+          {/*
+            Omitted outright when there is no backlog at all: the paragraph
+            above has already said so, and a nav whose only content is a second
+            sentence saying the same thing is the screen repeating itself. With
+            work on the queue it is always rendered, including on a window past
+            the end — that page has a Previous link, which is the way back.
+          */}
+          {queue.data.total > 0 ? (
+            <DuplicateQueuePagination
+              query={{ ...query, limit: queue.data.limit, offset: queue.data.offset }}
+              total={queue.data.total}
+              shown={queue.data.candidates.length}
+            />
+          ) : null}
         </>
       ) : (
         <ApiErrorAlert error={queue.error} />

@@ -597,6 +597,58 @@ describe("who reaches which pairs (§22.1, §61, §78)", () => {
   });
 });
 
+describe("a pair whose record has left the register (§47, §44)", () => {
+  it("is withheld from the queue and refused by id, in both directions", async () => {
+    const across = await acrossBarangays();
+    const alive = await withinBarangayOne(60);
+
+    const pair = await candidateRow(across);
+
+    // §47's archive, applied to one half of the pair after it was raised.
+    await db
+      .update(residents)
+      .set({ status: "ARCHIVED", deletedAt: new Date(), deletionReason: "Moved away" })
+      .where(eq(residents.id, pair.residentAId));
+
+    await asMunicipalAdmin();
+    const { body } = await queueBody();
+
+    expect(body.data?.candidates.map((one) => one.id)).toEqual([alive]);
+    expect(body.data?.total).toBe(1);
+
+    // Refused identically to a candidate that does not exist, so the set a
+    // reviewer can see and the set they can decide are the same set.
+    const { status } = await decide(across, "CONFIRMED_DUPLICATE");
+
+    expect(status).toBe(404);
+    expect((await candidateRow(across)).status).toBe("PENDING");
+  });
+
+  it("comes back when the record does, with no judgement having been recorded", async () => {
+    const across = await acrossBarangays();
+    const pair = await candidateRow(across);
+
+    await db
+      .update(residents)
+      .set({ status: "ARCHIVED", deletedAt: new Date(), deletionReason: "Recorded in error" })
+      .where(eq(residents.id, pair.residentBId));
+
+    await asMunicipalAdmin();
+    expect((await queueBody()).body.data?.total).toBe(0);
+
+    // §47's restore.
+    await db
+      .update(residents)
+      .set({ status: "ACTIVE", deletedAt: null, deletionReason: null })
+      .where(eq(residents.id, pair.residentBId));
+
+    const { body } = await queueBody();
+
+    expect(body.data?.candidates.map((one) => one.id)).toEqual([across]);
+    expect((await candidateRow(across)).decidedAt).toBeNull();
+  });
+});
+
 describe("another municipality's candidate is unreachable (§15, §61)", () => {
   it("is not listed, and cannot be decided by id", async () => {
     const mine = await acrossBarangays();
