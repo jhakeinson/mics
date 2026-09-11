@@ -1,6 +1,9 @@
 import type { SchemaDatabase } from "@/db/client";
 import type { BarangayScopedRequestContext } from "@/lib/auth/tenant-request-context";
 import { buildAuditDiff, writeAuditLog } from "@/modules/audit";
+import { detectDuplicatesOrDegrade, recordDuplicateDecisions } from "@/modules/duplicates";
+import type { DuplicateScoringConfiguration } from "@/modules/duplicates/configuration";
+import type { PossibleDuplicate } from "@/modules/duplicates/contract";
 
 import { auditableResident } from "./auditable";
 import type { RegisterResidentInput } from "./contract";
@@ -10,18 +13,15 @@ import { allocateResidentCode, insertResident, type ResidentRecord } from "./rep
  * §45's creation workflow, as the one transaction it has to be (PRD §84,
  * CODING_STANDARDS 4.2, 4.3).
  *
- * Three writes and no partial outcome: the code the municipality's counter
- * hands out, the resident row that takes it, and §46's audit entry. A resident
- * that exists with nobody attributable is a data-integrity failure, and a code
- * spent by a registration that did not happen is a gap in a sequence people
- * read aloud — so all three commit or none of them do, through the
+ * §45 draws the whole of it: validate the input, normalize it, run duplicate
+ * detection, show the possible matches, take the user's confirmation, create
+ * the resident, create the audit entry. The validation is the route's
+ * (`registerResidentInput`); everything from the detection down is here, and
+ * all of it is one transaction. There is no partial outcome in which a
+ * resident exists and the code it spent, its audit row or the candidates it
+ * raised do not — so all of them commit or none of them do, through the
  * `transactionalDb()` the route hands in. The default driver cannot open a
  * transaction at all (4.3).
- *
- * §45 also lists duplicate detection between validation and creation. That is
- * Phase 7's (#7's out-of-scope list), and this phase writes the normalized
- * columns detection will read without performing any matching — which is why
- * there is nothing here between the insert and the audit row.
  *
  * Nothing reaches another system, so unlike ADR-0005's municipality
  * provisioning there is no intermediate state to survive half a failure. This
@@ -35,8 +35,60 @@ export const RESIDENT_ENTITY_TYPE = "resident";
 export const RESIDENT_REGISTERED = "resident.created";
 
 /**
+ * What the caller has established about §42's matching before the transaction
+ * opens — or `null`, which is the capability being absent (#92).
+ *
+ * `null` means the tenant does not have `duplicate_detection`, and a
+ * registration then takes the path it took before #92: allocate, insert,
+ * audit, and no matching at all. The flag is evaluated at the route boundary
+ * rather than here because it is a settings read and this runs under the
+ * resident code counter's write lock — and because §33 wants the gate checked
+ * after the permission, which is where the permission is checked.
+ *
+ * `configuration` is a parameter for the same reason it is a parameter of the
+ * scorer: #98 layers municipality → platform → compiled-in over exactly this
+ * seam, and a function that reached for `DEFAULT_DUPLICATE_SCORING` itself
+ * would have to be rewritten rather than handed a different value.
+ */
+export type ResidentDuplicateDetection = {
+  readonly configuration: DuplicateScoringConfiguration;
+  /**
+   * The candidates the clerk was shown and judged to be other people — §45's
+   * "User Confirms" (§7's story 4).
+   *
+   * Resident ids from the request, and therefore untrusted: they are
+   * intersected with what detection finds on *this* submission, so they can
+   * dismiss a warning and can never create one, widen a row set or name a
+   * record outside the tenant (CODING_STANDARDS 1.1, 2.1). See
+   * `duplicateConfirmation` for why the ids are echoed rather than a bare
+   * "yes".
+   */
+  readonly acknowledged: readonly string[];
+};
+
+/**
+ * What a registration answers with: the resident, or the reasons it was not
+ * written (§43, §45).
+ *
+ * A discriminated union rather than a record and a thrown refusal, because
+ * neither outcome is a failure. §43 is explicit that the system "assists
+ * rather than blindly rejects": a possible duplicate is the system asking a
+ * question it cannot answer on its own, and the clerk has three legitimate
+ * replies — open the existing record, say it is a different person, or cancel.
+ * An exception would make the candidates travel in an error body, which §85
+ * has no room for and which would read to every caller as something having
+ * gone wrong.
+ */
+export type ResidentRegistration =
+  | { readonly outcome: "REGISTERED"; readonly resident: ResidentRecord }
+  | {
+      readonly outcome: "DUPLICATES_FOUND";
+      readonly candidates: readonly PossibleDuplicate[];
+    };
+
+/**
  * Registers a resident in the actor's own barangay, and records it (§45,
- * §46).
+ * §46) — unless §42's matching has something to say first.
  *
  * The context is a `BarangayScopedRequestContext`, so the barangay the record
  * is filed in is the actor's own and cannot be anything else — a
@@ -44,22 +96,57 @@ export const RESIDENT_REGISTERED = "resident.created";
  * that had to be told which barangay would mean a barangay id in the request
  * (§14, §22.1, CODING_STANDARDS 1.1).
  *
+ * **Detection comes before the code is allocated**, which is §45's own order
+ * and also the cheaper one: `allocateResidentCode` holds a write lock on the
+ * municipality's counter row for the rest of the transaction, and every other
+ * registration in that municipality waits behind it. Running the trigram query
+ * first keeps that lock held for the insert and the audit row alone.
+ *
+ * **A warning writes nothing.** The transaction commits having read; no code
+ * is spent, no row is inserted and no candidate is recorded — a candidate row
+ * names two residents and one of them does not exist yet. The pairs are
+ * written on the submission that goes through.
+ *
+ * **Every candidate must have been seen.** A submission is saved only when the
+ * clerk acknowledged each candidate detection finds *now* — not when it
+ * carries a blanket confirmation. A colleague registering a matching resident
+ * while the dialog is open would otherwise slip past a warning nobody was
+ * shown; instead the dialog is raised again with the candidate that appeared.
+ *
  * The diff is built against `null`, which `buildAuditDiff` reads as a create:
  * the audit row names every detail supplied rather than a change from values
  * that never existed.
- *
- * The code is allocated first, inside the transaction, under the counter row's
- * write lock. Everything after it — the insert, the audit write — runs while
- * that lock is held, which is what serialises two concurrent registrations in
- * one municipality onto two consecutive codes, and what returns the number if
- * either of them fails.
  */
 export async function registerResident(
   context: BarangayScopedRequestContext,
   db: SchemaDatabase,
   input: RegisterResidentInput,
-): Promise<ResidentRecord> {
+  detection: ResidentDuplicateDetection | null,
+): Promise<ResidentRegistration> {
   return db.transaction(async (tx) => {
+    const candidates =
+      detection === null
+        ? []
+        : await detectDuplicatesOrDegrade(
+            context,
+            tx,
+            {
+              ...input,
+              // The record is not written yet, so there is no row to exclude
+              // from matching and no pair that could already have been decided
+              // about it (§45's order).
+              residentId: null,
+              barangayId: context.scope.barangayId,
+            },
+            detection.configuration,
+          );
+
+    const acknowledged = new Set(detection?.acknowledged ?? []);
+
+    if (candidates.some((candidate) => !acknowledged.has(candidate.resident.id))) {
+      return { outcome: "DUPLICATES_FOUND", candidates };
+    }
+
     const residentCode = await allocateResidentCode(context, tx);
     const created = await insertResident(context, tx, input, residentCode);
 
@@ -74,6 +161,13 @@ export async function registerResident(
       diff: buildAuditDiff(null, auditableResident(created)),
     });
 
-    return created;
+    // In the same transaction as the resident and the audit row, which is the
+    // whole of §84 on this path: a record saved past a warning and a warning
+    // with no record are both states nobody could explain afterwards. Which of
+    // the pairs this settles and which it merely raises is the repository's —
+    // it is the actor's barangay that decides, not this function.
+    await recordDuplicateDecisions(context, tx, created.id, candidates);
+
+    return { outcome: "REGISTERED", resident: created };
   });
 }

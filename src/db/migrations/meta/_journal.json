@@ -92,6 +92,13 @@
       "when": 1789146088935,
       "tag": "0012_merged_residents_out_of_circulation",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1789146736399,
+      "tag": "0013_duplicate_candidates",
+      "breakpoints": true
     }
   ]
 }

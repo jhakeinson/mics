@@ -422,11 +422,18 @@ async function registeredResident(
   await asBarangayOneEmployee();
 
   const response = await register(residentInput(overrides));
-  const { data } = (await response.json()) as ResidentBody;
+  // Since #92 the registration answers with a discriminated union: a record,
+  // or §42's possible duplicates and no record. `duplicate_detection` is off
+  // for every municipality here — the seed writes every §88 default off — so a
+  // registration in this suite always ends in a record.
+  const { data } = (await response.json()) as {
+    data?: { outcome: string; resident: NonNullable<ResidentBody["data"]> };
+  };
 
   expect(response.status).toBe(201);
+  expect(data?.outcome).toBe("REGISTERED");
 
-  return data!;
+  return data!.resident;
 }
 
 async function barangayIdNamed(

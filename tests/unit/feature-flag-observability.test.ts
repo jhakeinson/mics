@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { RequestContext } from "@/lib/auth/request-context";
 import type { TenantRequestContext } from "@/lib/auth/tenant-request-context";
+import { FEATURE_FLAG_KEYS } from "@/lib/feature-flags/registry";
 import type { LogRecord } from "@/lib/logging/logger";
 import type { FeatureFlagRecord } from "@/modules/feature-flags/repository";
 
@@ -233,7 +234,9 @@ describe("an unreachable store (§35, ADR-0010)", () => {
   it("degrades every declared key without throwing", async () => {
     const evaluations = await evaluateFeatureFlags(contextFor());
 
-    expect(evaluations).toHaveLength(5);
+    // Derived from the registry rather than a literal: §35's failsafe is about
+    // *every* declared key, so a key added to §88 is covered by being declared.
+    expect(evaluations).toHaveLength(FEATURE_FLAG_KEYS.length);
     expect(evaluations.every((evaluation) => evaluation.enabled === false)).toBe(true);
   });
 

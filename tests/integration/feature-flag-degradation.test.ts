@@ -3,6 +3,7 @@ import { eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { auditLogs, featureFlags, municipalities, systemSettings } from "@/db/schema";
+import { FEATURE_FLAG_KEYS } from "@/lib/feature-flags/registry";
 import type { LogRecord } from "@/lib/logging/logger";
 import { CORRELATION_HEADER } from "@/lib/logging/correlation";
 
@@ -242,7 +243,9 @@ describe("the flag store is unavailable (§35, ADR-0010)", () => {
     const body = (await (await withStoreUnavailable(read)).json()) as ApiBody;
     const flags = body.data?.flags ?? [];
 
-    expect(flags).toHaveLength(5);
+    // Every declared key, derived from §88's registry rather than counted
+    // by hand, so a key added there is covered by being declared (#92).
+    expect(flags).toHaveLength(FEATURE_FLAG_KEYS.length);
     // §35's safe default, for every key: a capability that cannot be proven on
     // is off, and a typo or an outage cannot activate anything.
     expect(flags.every((flag) => flag.enabled === false && flag.config === null)).toBe(true);
