@@ -70,6 +70,27 @@ beats fetching every row the filter matches and sorting them, and the planner
 prices it that way. It is the right plan, and it is why "the filtered page uses
 the barangay index" is true of the *total* and not of the rows.
 
+**Which of §83's composites earn their keep, and which did not appear.** Of the
+five indexes on `residents` that begin `municipality_id`, only
+`residents_municipality_id_barangay_id_idx` is chosen by any of the three
+queries. `residents_municipality_id_status_idx` is chosen by nothing here — the
+`status` filter divides the registry into two, which the planner is right to
+answer by filtering rows the tenant predicate already narrowed to, and the
+`deleted_at is null` exclusion that replaces it in an unfiltered read is not in
+that index at all (finding 1). `(municipality_id, date_of_birth)` likewise:
+§52's age group compiles to a range over `date_of_birth`, and on the filtered
+page above the barangay is the more selective half, so the barangay index wins
+and the date range becomes a filter. The two `created_at` / `updated_at`
+composites are not exercised, because none of the three queries #80 names
+carries a registration or update date range.
+
+That is a *report*, not a recommendation to drop anything: a filter reached on
+its own — the whole municipality's seniors, with no barangay — is a different
+query with a different plan, and §83's list is sized for §82's hundreds of
+thousands rather than for this proof's ten. If a later slice wants those
+indexes justified, the thing to do is measure the queries that would use them,
+not delete them on this evidence.
+
 ## Findings
 
 Two, both raised rather than fixed: #80 measures the queries as they stand, and
@@ -158,3 +179,9 @@ constants in the test.
 
 **Everything is slow and no index is named.** Vacuum the table and run again;
 see finding 2.
+
+**`counts the registry with a sequential scan` fails.** That is the good
+failure: finding 1 has been fixed, and the list's total now reaches an index.
+Record the new plan and figure in this runbook, then replace the pinned
+assertion in `tests/scale/resident-registry-scale.test.ts` with one naming the
+index that now serves it.

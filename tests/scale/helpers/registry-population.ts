@@ -164,14 +164,30 @@ const CIVIL_STATUSES = [
  * range scans the age-group filter compiles to have rows on both sides. */
 const OLDEST_BIRTH_YEAR = 1926;
 
-type Pool<T> = readonly T[];
+/**
+ * The day this population is drawn back from, and the day §40's thresholds are
+ * read against when it is measured.
+ *
+ * Exported because the two have to be the *same* day and nothing else would
+ * say so: the dates of birth below are this day minus an offset, and the
+ * age-group filter the scale suite measures turns §40's thresholds into a
+ * range of dates of birth against the day it is given. Two independent
+ * spellings of it would still pass today and would silently stop selecting the
+ * same residents the moment one of them moved.
+ *
+ * Fixed rather than `today`, so a population is the same ages on every run
+ * instead of ageing with the calendar — the senior citizens of a barangay have
+ * to be the same set of rows in June as in January for a measurement to be
+ * comparable.
+ */
+export const SCALE_AS_OF = "2026-01-15";
 
-function pick<T>(random: () => number, pool: Pool<T>): T {
-  return pool[Math.floor(random() * pool.length)]!;
+function pick<T>(random: () => number, choices: readonly T[]): T {
+  return choices[Math.floor(random() * choices.length)]!;
 }
 
-/** A date `days` before `from`, as `YYYY-MM-DD`. UTC throughout: these are
- * calendar dates the column stores as calendar dates (see `date_of_birth`). */
+/** A day counted from the epoch, as the `YYYY-MM-DD` the column stores. UTC
+ * throughout: these are calendar dates and not instants (see `date_of_birth`). */
 function dayString(epochDay: number): string {
   return new Date(epochDay * 86_400_000).toISOString().slice(0, 10);
 }
@@ -181,14 +197,15 @@ export type RegistryPopulation = {
   readonly barangayIds: readonly string[];
   /** How many residents to write. Defaults to §82's `SCALE_RESIDENT_COUNT`. */
   readonly count?: number;
-  /** The first code this population takes, so two populations in one
-   * municipality do not collide on `UNIQUE(municipality_id, resident_code)`. */
-  readonly firstCode?: number;
-  /** The generator's seed — the same population every run (see above). */
+  /**
+   * The generator's seed — the same population every run (see above).
+   *
+   * The one parameter with a reason to differ between calls: two populations
+   * drawn from the same seed would be the same ten thousand people under two
+   * municipalities, so the residents a tenant predicate is supposed to exclude
+   * would be indistinguishable from the ones it keeps.
+   */
   readonly seed?: number;
-  /** The day the dates of birth are drawn back from, so a population is the
-   * same ages every run rather than ageing with the calendar. */
-  readonly asOf?: string;
 };
 
 /**
@@ -226,14 +243,12 @@ export type RegistryPopulation = {
 export async function populateRegistry(
   db: SchemaDatabase,
   population: RegistryPopulation,
-): Promise<number> {
+): Promise<void> {
   const {
     municipalityId,
     barangayIds,
     count = SCALE_RESIDENT_COUNT,
-    firstCode = 1,
     seed = 0x5c41e,
-    asOf = "2026-01-15",
   } = population;
 
   if (barangayIds.length === 0) {
@@ -241,7 +256,7 @@ export async function populateRegistry(
   }
 
   const random = generator(seed);
-  const today = Math.floor(Date.parse(`${asOf}T00:00:00Z`) / 86_400_000);
+  const today = Math.floor(Date.parse(`${SCALE_AS_OF}T00:00:00Z`) / 86_400_000);
   const oldest = Math.floor(
     Date.parse(`${OLDEST_BIRTH_YEAR}-01-01T00:00:00Z`) / 86_400_000,
   );
@@ -277,7 +292,7 @@ export async function populateRegistry(
         which is the only ordering the columns can actually be in.
       */
       const createdAt = new Date(
-        Date.parse(`${asOf}T00:00:00Z`) -
+        Date.parse(`${SCALE_AS_OF}T00:00:00Z`) -
           Math.floor(random() * 1_095) * 86_400_000,
       );
       const updatedAt = new Date(
@@ -287,7 +302,7 @@ export async function populateRegistry(
       rows.push({
         municipalityId,
         barangayId: pick(random, barangayIds),
-        residentCode: formatResidentCode(firstCode + n),
+        residentCode: formatResidentCode(n + 1),
         firstName,
         middleName,
         lastName,
@@ -328,15 +343,13 @@ export async function populateRegistry(
   */
   await db
     .insert(residentCodeCounters)
-    .values({ municipalityId, nextValue: firstCode + count })
+    .values({ municipalityId, nextValue: count + 1 })
     .onConflictDoUpdate({
       target: residentCodeCounters.municipalityId,
-      set: { nextValue: firstCode + count },
+      set: { nextValue: count + 1 },
     });
 
   // See the doc comment: without the `ANALYZE` the planner is guessing, and
   // without the `VACUUM` the trigram indexes are not in the plan at all.
   await db.execute(sql`vacuum analyze ${residents}`);
-
-  return count;
 }

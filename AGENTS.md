@@ -86,9 +86,10 @@ db:seed`. The test database gets there on its own: `tests/global-setup.ts`
 applies the same migrations before the suite runs.
 
 `pnpm test:scale` is #80's scale proof and is not in `pnpm test:run` either:
-it seeds fifteen thousand residents and reads PostgreSQL's plans for §50's
-list, §51's search and §52's filters, so it runs deliberately against a warm
-local database rather than in the gate's service container. It has its own
+it seeds 10,000 residents into one municipality (and 5,000 into a second, so
+the tenant predicate has something to exclude) and reads PostgreSQL's plans for
+§50's list, §51's search and §52's filters, so it runs deliberately against a
+warm local database rather than in the gate's service container. It has its own
 configuration (`vitest.scale.config.mts`) for that reason, and
 `docs/runbooks/scale-proof.md` is how to run it and what it found — including
 two findings that are **not** fixed: the unfiltered list's total is a

@@ -48,13 +48,21 @@ describe("the default Vitest configuration", () => {
     expect(names).toEqual(["unit", "integration"]);
   });
 
-  it("matches no file under tests/scale", () => {
-    expect(defaultIncludes.length).toBeGreaterThan(0);
-    for (const glob of defaultIncludes) {
-      expect(glob, `${glob} must not reach tests/scale`).not.toMatch(
-        /^tests\/(scale|\*)/,
-      );
-    }
+  /**
+   * Pinned rather than pattern-matched, because the interesting failure is a
+   * glob nobody thought of.
+   *
+   * An assertion that each `include` merely does not *begin* `tests/scale`
+   * would pass a widening to a `tests` glob or a repository-wide one, which is
+   * exactly how the scale suite would end up in the gate — silently, as a
+   * slower green run. Naming the two globs the gate is allowed to have means any change to
+   * either fails here and has to be argued for.
+   */
+  it("declares only the two globs the gate is allowed to run", () => {
+    expect(defaultIncludes).toEqual([
+      "tests/unit/**/*.test.{ts,tsx}",
+      "tests/integration/**/*.test.ts",
+    ]);
   });
 });
 

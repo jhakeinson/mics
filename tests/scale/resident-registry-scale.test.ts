@@ -21,6 +21,7 @@ import {
 } from "./helpers/query-plan";
 import {
   populateRegistry,
+  SCALE_AS_OF,
   SCALE_RESIDENT_COUNT,
 } from "./helpers/registry-population";
 
@@ -67,30 +68,68 @@ const { seed, DEMO_MUNICIPALITIES } = await import("@/db/seed");
 const { listResidents } = await import("@/modules/residents");
 
 /**
- * §82's budget, in milliseconds, as this proof reads it.
+ * §82's ceiling, in milliseconds — the absolute figure no statement and no
+ * call may exceed however fast the machine is.
  *
  * §82 asks for "tens of thousands" and "hundreds of thousands" of residents
  * and names no number, so a number has to be chosen and defended here. These
- * are it, and they are deliberately **loose**: the assertion that catches a
- * regression is the one that names the index, and a timing on a developer's
- * machine — shared with a browser, a dev server and whatever else — is the
- * wrong instrument for a few milliseconds. What a budget catches is the
- * order-of-magnitude change that a lost index actually is: the search losing
- * its GIN indexes was measured at six times its plan, not at a few per cent.
+ * are it, and on their own they are far too loose to catch anything: every
+ * statement measured below runs in single-digit milliseconds, so a fiftyfold
+ * regression would pass `DATABASE_MS` untouched. `OBSERVED` beneath them is
+ * what makes the budget bite; these two are the floor under it.
  *
- * Two budgets rather than one, because they answer different questions:
- *
+ * Two figures rather than one, because they answer different questions.
  * `DATABASE_MS` is `EXPLAIN (ANALYZE)`'s own `Execution Time` for one
  * statement — the database's share alone, with the driver, the pool and
- * drizzle excluded. It is the figure a plan change moves.
- *
- * `CALL_MS` is the wall clock of the whole `listResidents` call, which is both
- * statements (they run concurrently), the driver and the row mapping. It is
- * what a page actually waits for, and the only one of the two a reader would
- * recognise.
+ * drizzle excluded, and the figure a plan change moves. `CALL_MS` is the wall
+ * clock of the whole `listResidents` call, which is both statements (they run
+ * concurrently), the driver and the row mapping — what a page actually waits
+ * for, and the noisier of the two.
  */
 const DATABASE_MS = 50;
 const CALL_MS = 250;
+
+/**
+ * **What this ticket measured, written down** — the figures every later run is
+ * compared against (#80).
+ *
+ * The acceptance criterion is that "a regression says by how much", and a
+ * budget alone cannot: 0.4 ms against 50 ms is not a measurement, it is a
+ * hundredfold of headroom in which a plan can quietly degrade forever. So the
+ * numbers below are the ones actually observed — the worst of several runs on
+ * a local Postgres 16 container at 15,000 rows, taken from `EXPLAIN
+ * (ANALYZE)`'s own `Execution Time` — and the budget each statement is held to
+ * is derived from *them*.
+ *
+ * They are figures from one machine and are treated as such:
+ * `REGRESSION_FACTOR` is an order of magnitude, not a percentage, because what
+ * this suite is for is a plan that changed. The search losing its GIN indexes
+ * was measured at six times its plan; a slower laptop is not.
+ * `JITTER_FLOOR_MS` keeps the sub-millisecond statements from being held to a
+ * sub-millisecond budget, where scheduling noise is most of the figure.
+ *
+ * Moving one of these is a deliberate act with a reason attached: either the
+ * query changed and this is the new normal, or it did not and the number is
+ * being raised to make a failure go away.
+ */
+const OBSERVED = {
+  "the list": { rows: 0.4, total: 1.9, call: 2.2 },
+  "a search": { rows: 4.6, total: 4.2, call: 5.2 },
+  "a filtered page": { rows: 0.2, total: 0.5, call: 0.9 },
+} as const;
+
+const REGRESSION_FACTOR = 10;
+const JITTER_FLOOR_MS = 5;
+
+/** The budget one statement is held to: an order of magnitude above what it
+ * was measured at, never below the noise floor, and never above §82's own
+ * ceiling. */
+function budgetFor(observedMs: number, ceilingMs: number): number {
+  return Math.min(
+    Math.max(observedMs * REGRESSION_FACTOR, JITTER_FLOOR_MS),
+    ceilingMs,
+  );
+}
 
 /**
  * How many times each measurement is taken, and how many of those are thrown
@@ -103,28 +142,28 @@ const CALL_MS = 250;
 const WARMUPS = 3;
 const SAMPLES = 9;
 
-/** §40's thresholds and the day to read them against, fixed rather than
- * `today`: the population's dates of birth are drawn back from this day, so
- * fixing it is what makes "the senior citizens of Poblacion" the same set of
- * residents on every run. */
+/** §40's thresholds and the day to read them against — the population's own
+ * day, imported rather than restated, because the age-group filter measured
+ * below is a range of dates of birth computed from it and the dates of birth
+ * were drawn back from it (see `SCALE_AS_OF`). */
 const BASIS = {
   thresholds: { minorMaxAge: 17, seniorMinAge: 60 },
-  asOf: "2026-01-15",
+  asOf: SCALE_AS_OF,
 } as const;
 
 /**
- * The foil: a second municipality's residents, which the tenant must never
- * see.
+ * A second municipality's residents, which the tenant must never see.
  *
  * Half the size of the tenant's own population and not a token handful,
  * because its job is to make `WHERE municipality_id = $1` a predicate that
  * *removes* something. In a table where every row belongs to the tenant, a
  * query that had quietly stopped applying the tenant predicate would return
- * the same rows, take the same time and produce the same plan. It is also what
- * makes finding 1 visible: the sequential scan that counts the tenant's
- * residents reads the foil's rows too.
+ * the same rows, take the same time and produce the same plan (§15, §61,
+ * CODING_STANDARDS 1.2). It is also what makes the first finding in
+ * `docs/runbooks/scale-proof.md` visible: the sequential scan that counts the
+ * tenant's residents reads these rows too.
  */
-const FOIL_RESIDENT_COUNT = 5_000;
+const OTHER_MUNICIPALITY_RESIDENT_COUNT = 5_000;
 
 const READ = "org:resident:read";
 /** §51's mobile-number path is a permission (`mobileNumberSearchable`). Held
@@ -136,17 +175,40 @@ let municipalityId = "";
 let barangayIds: string[] = [];
 let context: ScopedRequestContext;
 
-/** One measured query: its plans, its figures, and the budget each was held
- * to. Collected as the suite runs and printed by `afterAll`. */
+/** One measured query: the plan of each of its two statements, what it
+ * matched, and how long the call took. */
 type Measurement = {
-  readonly label: string;
+  readonly label: MeasuredQuery;
   readonly rows: QueryPlan;
   readonly total: QueryPlan;
   readonly callMs: number;
   readonly matched: number;
 };
 
-const measurements: Measurement[] = [];
+/**
+ * Every measurement, taken once in `beforeAll` and read by name.
+ *
+ * Once, because measuring is the expensive part — twelve `EXPLAIN (ANALYZE)`
+ * runs and thirty-six timed calls — and because a measurement taken inside one
+ * `it` and read by another is a test that depends on its sibling having run.
+ * Vitest will happily run `-t "budget"` on its own, and a suite that fails
+ * there with "cannot read properties of undefined" is a suite reporting the
+ * wrong thing.
+ */
+const measurements = new Map<MeasuredQuery, Measurement>();
+
+/** The three queries #80 names, and the keys everything below is indexed by. */
+type MeasuredQuery = keyof typeof OBSERVED;
+
+function measured(query: MeasuredQuery): Measurement {
+  const measurement = measurements.get(query);
+
+  if (measurement === undefined) {
+    throw new Error(`${query} was not measured`);
+  }
+
+  return measurement;
+}
 
 type ListQuery = Parameters<typeof listResidents>[2];
 
@@ -156,6 +218,18 @@ const FIRST_PAGE = {
   sort: "name",
   direction: "asc",
 } as const satisfies Partial<ListQuery>;
+
+/**
+ * §51's term: a surname the population holds in quantity, which is also two
+ * words that could be an address.
+ *
+ * "dela cruz" is a name, and "Cruz" is not one of the streets — so the name
+ * branch matches hundreds of rows and the address branch matches none. Both
+ * still have to be *asked*, which is what makes this a measurement of the
+ * `BitmapOr` rather than of one GIN index: an `or` whose second branch had no
+ * index would be the whole tenant scanned however good the first one is (#78).
+ */
+const SEARCH_TERM = "dela cruz";
 
 function median(values: readonly number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
@@ -172,7 +246,7 @@ function median(values: readonly number[]): number {
  * so the plan is the plan for those values; and only then is the call timed
  * repeatedly, so the timing is of a warm plan rather than of the first parse.
  */
-async function measure(label: string, query: ListQuery): Promise<Measurement> {
+async function measure(label: MeasuredQuery, query: ListQuery): Promise<void> {
   const { result, statements } = await statementsDuring(db, () =>
     listResidents(context, db, query, BASIS),
   );
@@ -196,7 +270,7 @@ async function measure(label: string, query: ListQuery): Promise<Measurement> {
   expect(rows, `${label}: no page-of-rows statement was sent`).toBeDefined();
   expect(total, `${label}: no total statement was sent`).toBeDefined();
 
-  const measured: number[] = [];
+  const samples: number[] = [];
 
   for (let run = 0; run < WARMUPS + SAMPLES; run += 1) {
     const started = performance.now();
@@ -204,26 +278,55 @@ async function measure(label: string, query: ListQuery): Promise<Measurement> {
     await listResidents(context, db, query, BASIS);
 
     if (run >= WARMUPS) {
-      measured.push(performance.now() - started);
+      samples.push(performance.now() - started);
     }
   }
 
-  const measurement: Measurement = {
+  measurements.set(label, {
     label,
     rows: await explain(db, rows!),
     total: await explain(db, total!),
-    callMs: median(measured),
+    callMs: median(samples),
     matched: result.total,
-  };
-
-  measurements.push(measurement);
-
-  return measurement;
+  });
 }
 
 /** A failure worth reading: the claim, then the plan PostgreSQL printed. */
 function withPlan(claim: string, plan: QueryPlan): string {
   return `${claim}\n\n${plan.text}`;
+}
+
+/**
+ * §82's budget for one query, as three assertions over the figures #80
+ * recorded for it.
+ *
+ * One function rather than the same twelve lines under each of the three
+ * queries: what differs between them is the recorded figure and nothing else,
+ * and three copies would be three places to forget when a budget moves. Each
+ * message carries the measured value, the budget and what the budget was
+ * derived from, so a failure says by how much and against what.
+ */
+function expectWithinBudget(query: MeasuredQuery): void {
+  const measurement = measured(query);
+  const observed = OBSERVED[query];
+  const check = (
+    what: string,
+    actualMs: number,
+    observedMs: number,
+    ceilingMs: number,
+  ) => {
+    const budget = budgetFor(observedMs, ceilingMs);
+
+    expect(
+      actualMs,
+      `${query}: ${what} took ${actualMs.toFixed(2)} ms against a budget of ${budget.toFixed(2)} ms ` +
+        `(#80 measured ${observedMs} ms; the budget is ${REGRESSION_FACTOR}x that, capped at §82's ${ceilingMs} ms)`,
+    ).toBeLessThan(budget);
+  };
+
+  check("the page of rows", measurement.rows.executionMs, observed.rows, DATABASE_MS);
+  check("the total", measurement.total.executionMs, observed.total, DATABASE_MS);
+  check("the whole call", measurement.callMs, observed.call, CALL_MS);
 }
 
 beforeAll(async () => {
@@ -236,7 +339,7 @@ beforeAll(async () => {
   );
   await seed(db);
 
-  const [tenant, foil] = DEMO_MUNICIPALITIES;
+  const [tenant, other] = DEMO_MUNICIPALITIES;
   const idOf = async (psgcCode: string) => {
     const [row] = await db
       .select({ id: municipalities.id })
@@ -256,7 +359,7 @@ beforeAll(async () => {
   municipalityId = await idOf(tenant!.municipality.psgcCode);
   barangayIds = await barangaysOf(municipalityId);
 
-  const foilId = await idOf(foil!.municipality.psgcCode);
+  const otherId = await idOf(other!.municipality.psgcCode);
 
   await populateRegistry(db, {
     municipalityId,
@@ -264,9 +367,9 @@ beforeAll(async () => {
     count: SCALE_RESIDENT_COUNT,
   });
   await populateRegistry(db, {
-    municipalityId: foilId,
-    barangayIds: await barangaysOf(foilId),
-    count: FOIL_RESIDENT_COUNT,
+    municipalityId: otherId,
+    barangayIds: await barangaysOf(otherId),
+    count: OTHER_MUNICIPALITY_RESIDENT_COUNT,
     seed: 0xf0117,
   });
 
@@ -295,10 +398,25 @@ beforeAll(async () => {
     ipAddress: null,
     userAgent: null,
   };
+
+  /*
+    The three queries #80 names, measured once. Each `it` below reads its own
+    measurement by name, so no test depends on another having run and a single
+    `-t` run reports what it claims to.
+  */
+  await measure("the list", { ...FIRST_PAGE });
+  await measure("a search", { ...FIRST_PAGE, q: SEARCH_TERM });
+  await measure("a filtered page", {
+    ...FIRST_PAGE,
+    barangayId: barangayIds[1],
+    ageGroup: "SENIOR",
+    sex: "FEMALE",
+    status: "ACTIVE",
+  });
 }, 300_000);
 
 afterAll(async () => {
-  if (measurements.length > 0) {
+  if (measurements.size > 0) {
     /*
       The figures, printed. The assertions already carry each budget, so this
       is not how a regression is caught — it is how the run is *read*: six
@@ -308,11 +426,11 @@ afterAll(async () => {
     console.info(
       [
         "",
-        `registry scale proof — ${SCALE_RESIDENT_COUNT} residents in the tenant, ${FOIL_RESIDENT_COUNT} outside it`,
-        ...measurements.flatMap((measurement) => [
-          `  ${measurement.label} (${measurement.matched} matched, ${measurement.callMs.toFixed(1)} ms per call, budget ${CALL_MS})`,
-          `    rows   ${measurement.rows.executionMs.toFixed(2)} ms  ${indexesUsed(measurement.rows).join(", ") || "no index"}`,
-          `    total  ${measurement.total.executionMs.toFixed(2)} ms  ${indexesUsed(measurement.total).join(", ") || "no index"}`,
+        `registry scale proof — ${SCALE_RESIDENT_COUNT} residents in the tenant, ${OTHER_MUNICIPALITY_RESIDENT_COUNT} outside it`,
+        ...[...measurements.values()].flatMap((measurement) => [
+          `  ${measurement.label} — ${measurement.matched} matched, ${measurement.callMs.toFixed(2)} ms per call (#80 measured ${OBSERVED[measurement.label].call})`,
+          `    rows   ${measurement.rows.executionMs.toFixed(2)} ms (#80 measured ${OBSERVED[measurement.label].rows})  ${indexesUsed(measurement.rows).join(", ") || "no index"}`,
+          `    total  ${measurement.total.executionMs.toFixed(2)} ms (#80 measured ${OBSERVED[measurement.label].total})  ${indexesUsed(measurement.total).join(", ") || "no index"}`,
         ]),
       ].join("\n"),
     );
@@ -361,17 +479,17 @@ describe("the population the plans are measured against (§83)", () => {
       await db.execute(sql`select count(*)::int as all_rows from ${residents}`)
     ).rows as { all_rows: number }[];
 
-    expect(counted!.all_rows).toBe(SCALE_RESIDENT_COUNT + FOIL_RESIDENT_COUNT);
+    expect(counted!.all_rows).toBe(SCALE_RESIDENT_COUNT + OTHER_MUNICIPALITY_RESIDENT_COUNT);
   });
 });
 
 describe("the list: one page of the registry (§50, §82)", () => {
-  it("reaches the page through §83's last_name index, and the total does not", async () => {
-    const measured = await measure("the list", { ...FIRST_PAGE });
+  it("reaches the page through §83's last_name index, and the total does not", () => {
+    const list = measured("the list");
 
-    // Every active resident of the tenant, and none of the foil's.
-    expect(measured.matched).toBeGreaterThan(SCALE_RESIDENT_COUNT * 0.9);
-    expect(measured.matched).toBeLessThan(SCALE_RESIDENT_COUNT);
+    // Every active resident of the tenant, and none of the other municipality's.
+    expect(list.matched).toBeGreaterThan(SCALE_RESIDENT_COUNT * 0.9);
+    expect(list.matched).toBeLessThan(SCALE_RESIDENT_COUNT);
 
     /*
       §83 asks for an index on `last_name` on its own, and this is what it is
@@ -380,77 +498,61 @@ describe("the list: one page of the registry (§50, §82)", () => {
       matching every row and sorting them — and the plan says so by name.
     */
     expect(
-      indexesUsed(measured.rows),
-      withPlan("the page of rows must reach §83's last_name index", measured.rows),
+      indexesUsed(list.rows),
+      withPlan("the page of rows must reach §83's last_name index", list.rows),
     ).toContain("residents_last_name_idx");
     expect(
-      scansOf(measured.rows, "residents"),
-      withPlan("the page of rows must not scan the registry", measured.rows),
+      scansOf(list.rows, "residents"),
+      withPlan("the page of rows must not scan the registry", list.rows),
     ).not.toContain("Seq Scan");
+  });
 
-    /**
-     * **#80's finding, pinned rather than fixed.**
-     *
-     * The total over an unfiltered list is a sequential scan of the whole
-     * `residents` table — not of the tenant's slice of it — and no index §83
-     * names avoids it: `residents_municipality_id_status_idx` can find the
-     * tenant's rows by its leading column, but `deleted_at` is not in it, so
-     * every one of them needs a heap visit and the planner is right to read
-     * the table instead. An index-only scan is impossible for the same reason.
-     *
-     * It is asserted *positively* so the finding cannot quietly stop being
-     * true: an index that fixed it would fail here, which is the signal to
-     * update this proof and the runbook rather than to discover months later
-     * that nobody measured it again. `docs/runbooks/scale-proof.md` has the
-     * two ways out and why neither is #80's to take.
-     */
+  /**
+   * **#80's finding, pinned rather than fixed.**
+   *
+   * The total over an unfiltered list is a sequential scan of the whole
+   * `residents` table — not of the tenant's slice of it — and no index §83
+   * names avoids it: `residents_municipality_id_status_idx` can find the
+   * tenant's rows by its leading column, but `deleted_at` is not in it, so
+   * every one of them needs a heap visit and the planner is right to read the
+   * table instead. An index-only scan is impossible for the same reason.
+   *
+   * Its own test, and asserted *positively*, so that the finding cannot
+   * quietly stop being true in either direction. An index that fixed it fails
+   * here, which is the signal to update this proof and the runbook — rather
+   * than discovering months later that nobody measured it again — and this is
+   * the one assertion in the file whose failure is *good* news, which is why
+   * it is not buried in the test above. `docs/runbooks/scale-proof.md` has the
+   * two ways out and why neither is #80's to take.
+   */
+  it("counts the registry with a sequential scan, which is #80's finding", () => {
+    const list = measured("the list");
+
     expect(
-      scansOf(measured.total, "residents"),
+      scansOf(list.total, "residents"),
       withPlan(
         "the unfiltered total is #80's finding: a sequential scan of the whole table. " +
-          "If this now uses an index, the finding is fixed — update the runbook and this test.",
-        measured.total,
+          "If this now reaches an index the finding is fixed — update " +
+          "docs/runbooks/scale-proof.md and this assertion.",
+        list.total,
       ),
     ).toContain("Seq Scan");
   });
 
-  it("stays within §82's budget", async () => {
-    const [measured] = measurements.filter((m) => m.label === "the list");
-
-    expect(
-      measured!.rows.executionMs,
-      `the page of rows took ${measured!.rows.executionMs.toFixed(2)} ms against a ${DATABASE_MS} ms budget`,
-    ).toBeLessThan(DATABASE_MS);
-    expect(
-      measured!.total.executionMs,
-      `the total took ${measured!.total.executionMs.toFixed(2)} ms against a ${DATABASE_MS} ms budget`,
-    ).toBeLessThan(DATABASE_MS);
-    expect(
-      measured!.callMs,
-      `the call took ${measured!.callMs.toFixed(1)} ms against a ${CALL_MS} ms budget`,
-    ).toBeLessThan(CALL_MS);
+  it("stays within §82's budget", () => {
+    expectWithinBudget("the list");
   });
 });
 
 describe("a search: §51's one box (§51, §82)", () => {
-  /*
-    A surname the population holds in quantity and an address fragment at
-    once — "dela cruz" is a name and "Cruz" is not a street, so the name branch
-    matches hundreds of rows and the address branch matches none. Both branches
-    still have to be *asked*, which is what makes this the measurement of the
-    `BitmapOr` rather than of one GIN index: an `or` whose second branch had no
-    index would be the whole tenant scanned however good the first one is (#78).
-  */
-  const TERM = "dela cruz";
-
-  it("reaches both pg_trgm GIN indexes, on the rows and on the total", async () => {
-    const measured = await measure("a search", { ...FIRST_PAGE, q: TERM });
+  it("reaches both pg_trgm GIN indexes, on the rows and on the total", () => {
+    const search = measured("a search");
 
     // A search, not a list: it matched a small fraction of the registry.
-    expect(measured.matched).toBeGreaterThan(0);
-    expect(measured.matched).toBeLessThan(SCALE_RESIDENT_COUNT / 10);
+    expect(search.matched).toBeGreaterThan(0);
+    expect(search.matched).toBeLessThan(SCALE_RESIDENT_COUNT / 10);
 
-    for (const plan of [measured.rows, measured.total]) {
+    for (const plan of [search.rows, search.total]) {
       const indexes = indexesUsed(plan);
 
       expect(
@@ -479,35 +581,16 @@ describe("a search: §51's one box (§51, §82)", () => {
   });
 
   it("stays within §82's budget", () => {
-    const [measured] = measurements.filter((m) => m.label === "a search");
-
-    expect(
-      measured!.rows.executionMs,
-      `the page of rows took ${measured!.rows.executionMs.toFixed(2)} ms against a ${DATABASE_MS} ms budget`,
-    ).toBeLessThan(DATABASE_MS);
-    expect(
-      measured!.total.executionMs,
-      `the total took ${measured!.total.executionMs.toFixed(2)} ms against a ${DATABASE_MS} ms budget`,
-    ).toBeLessThan(DATABASE_MS);
-    expect(
-      measured!.callMs,
-      `the call took ${measured!.callMs.toFixed(1)} ms against a ${CALL_MS} ms budget`,
-    ).toBeLessThan(CALL_MS);
+    expectWithinBudget("a search");
   });
 });
 
 describe("a filtered page: §52's filters together (§52, §82)", () => {
-  it("reaches §83's composite tenant index, and no filter costs a scan", async () => {
-    const measured = await measure("a filtered page", {
-      ...FIRST_PAGE,
-      barangayId: barangayIds[1],
-      ageGroup: "SENIOR",
-      sex: "FEMALE",
-      status: "ACTIVE",
-    });
+  it("reaches §83's composite tenant index, and no filter costs a scan", () => {
+    const filtered = measured("a filtered page");
 
-    expect(measured.matched).toBeGreaterThan(0);
-    expect(measured.matched).toBeLessThan(SCALE_RESIDENT_COUNT / 10);
+    expect(filtered.matched).toBeGreaterThan(0);
+    expect(filtered.matched).toBeLessThan(SCALE_RESIDENT_COUNT / 10);
 
     /*
       §83's `(municipality_id, barangay_id)`, by name. It serves the total,
@@ -516,17 +599,22 @@ describe("a filtered page: §52's filters together (§52, §82)", () => {
       an already-ordered index stops after twenty and never has to find the
       rest. Both are asserted, each for what it actually does — asserting the
       composite on the page of rows would be asserting a worse plan.
+
+      Only this one of §83's four composites appears in any of the three plans;
+      which of the others did not and why is in
+      `docs/runbooks/scale-proof.md`, because "#83 lists an index nothing
+      chooses" is a finding and not something to fix here.
     */
     expect(
-      indexesUsed(measured.total),
-      withPlan("the filtered total must reach §83's composite tenant index", measured.total),
+      indexesUsed(filtered.total),
+      withPlan("the filtered total must reach §83's composite tenant index", filtered.total),
     ).toContain("residents_municipality_id_barangay_id_idx");
     expect(
-      indexesUsed(measured.rows),
-      withPlan("the filtered page must reach an index for its order", measured.rows),
+      indexesUsed(filtered.rows),
+      withPlan("the filtered page must reach an index for its order", filtered.rows),
     ).toContain("residents_last_name_idx");
 
-    for (const plan of [measured.rows, measured.total]) {
+    for (const plan of [filtered.rows, filtered.total]) {
       expect(
         scansOf(plan, "residents"),
         withPlan("no filter may cost a scan of the registry", plan),
@@ -535,19 +623,6 @@ describe("a filtered page: §52's filters together (§52, §82)", () => {
   });
 
   it("stays within §82's budget", () => {
-    const [measured] = measurements.filter((m) => m.label === "a filtered page");
-
-    expect(
-      measured!.rows.executionMs,
-      `the page of rows took ${measured!.rows.executionMs.toFixed(2)} ms against a ${DATABASE_MS} ms budget`,
-    ).toBeLessThan(DATABASE_MS);
-    expect(
-      measured!.total.executionMs,
-      `the total took ${measured!.total.executionMs.toFixed(2)} ms against a ${DATABASE_MS} ms budget`,
-    ).toBeLessThan(DATABASE_MS);
-    expect(
-      measured!.callMs,
-      `the call took ${measured!.callMs.toFixed(1)} ms against a ${CALL_MS} ms budget`,
-    ).toBeLessThan(CALL_MS);
+    expectWithinBudget("a filtered page");
   });
 });

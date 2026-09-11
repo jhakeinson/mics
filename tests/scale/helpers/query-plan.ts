@@ -11,6 +11,15 @@ import type { SchemaDatabase } from "@/db/client";
  * find out which index served it. Building a representative query by hand
  * instead would measure a query nobody runs and would keep passing after the
  * repository stopped producing it.
+ *
+ * Under `tests/scale/` rather than in the shared `tests/helpers/`, although
+ * `statementsDuring` is general enough for either. The integration suite
+ * already wraps `pool.query` inline in the two or three places that need it,
+ * and moving this there without collapsing those would put a third spelling of
+ * the same thing in the *shared* directory — the worst of both. Collapsing
+ * them is a change to #77's and #78's tests, which #80 does not touch. If a
+ * fourth caller appears, that is the moment to promote this file and rewrite
+ * the inline copies against it.
  */
 
 /** As much of `pg`'s pool as this file reaches for, in the shape
