@@ -13,7 +13,6 @@ import {
 } from "@/db/schema";
 import { tenantOwned } from "@/db/tenant-scope";
 import type {
-  BarangayScopedRequestContext,
   ScopedRequestContext,
   TenantRequestContext,
 } from "@/lib/auth/tenant-request-context";
@@ -249,6 +248,21 @@ function notAlreadyDecided(
 }
 
 /**
+ * The record the candidates were raised *against*: which resident, and where it
+ * is filed (#92, #94).
+ *
+ * Two fields rather than an id, because the pair's fate turns on both
+ * barangays and only one of them is on the candidate. The subject's is the
+ * record's own and is read off the row the caller has just written or locked,
+ * never off the actor: a municipality-wide editor has no barangay, and §46's
+ * audit row reads the record's for the same reason.
+ */
+export type DuplicateDecisionSubject = {
+  readonly id: string;
+  readonly barangayId: string;
+};
+
+/**
  * Records §44's candidate rows for a registration the clerk proceeded with
  * (§7's story 4, §44, §84; #92).
  *
@@ -259,35 +273,88 @@ function notAlreadyDecided(
  * assembling a second shape to hand over here would be a second place the
  * stored explanation could diverge from the one the clerk was shown.
  *
- * **Whether a pair is decided or merely raised is the barangay's question, and
- * it is answered here rather than by the caller.** A clerk who says "this is a
- * different person" has said it about two records, and they are only entitled
- * to say it when both of them are theirs: the registration is always in the
- * actor's own barangay — `requireResidentRegistrar` refuses a
- * municipality-wide actor — so the test is whether the *candidate* is too.
+ * **Whether a pair is decided or merely raised is the actor's scope's
+ * question, and it is answered here rather than by the caller.** A clerk who
+ * says "this is a different person" has said it about two records, and they are
+ * only entitled to say it when their scope holds both. `settlesDuplicate` is
+ * that rule and the whole of it:
  *
- * * **Both inside the actor's barangay** → `NOT_DUPLICATE`, with the actor and
+ * * **Both inside the actor's scope** → `NOT_DUPLICATE`, with the actor and
  *   the time. The pair is settled and detection will not raise it again.
- * * **The candidate somewhere else** → `PENDING`, with nobody's name on it,
- *   even though the clerk proceeded. Neither barangay solely owns such a pair,
+ * * **The candidate outside it** → `PENDING`, with nobody's name on it, even
+ *   though the clerk proceeded. Neither barangay solely owns such a pair,
  *   which is the reasoning §21.3 already gives for a municipal employee
  *   holding `org:duplicate:read` without `org:duplicate:review` — and it is
  *   what puts §7's story 18's cross-barangay duplicate in front of the reader
  *   who can act on it (#95's queue).
+ *
+ * A `ScopedRequestContext` and not the `BarangayScopedRequestContext` #92 took,
+ * which is #94 widening the callers rather than the rule. A registration is
+ * always filed in the actor's own barangay and a barangay clerk's edit reached
+ * its record through `actorScoped`, so for them nothing changes: the subject is
+ * theirs and the open question is the candidate. A **municipality-wide** editor
+ * has no barangay to compare against and needs none — their scope holds every
+ * barangay of the tenant, so it holds both records and their decisions are not
+ * constrained by a barangay. One predicate answers all three.
+ *
+ * The **subject's** barangay is the record's own rather than the context's, for
+ * the reason §46's audit row reads its barangay off the record: on the edit
+ * path the actor may be municipality-wide and have no barangay at all, and the
+ * pair is about where the two records are.
  *
  * The stored score, threshold and signals are the ones that were measured, not
  * the ones a reader would measure later: the weights are tunable (#98) and the
  * records themselves are editable, so an explanation recomputed on read would
  * quietly rewrite why the pair was raised.
  *
- * `onConflictDoNothing` on the pair's unique constraint. On the create path the
- * subject is a resident that did not exist a moment ago, so no row for the pair
- * can exist and the clause never fires; it is there because an
- * `ON CONFLICT`-less insert would turn a pair raised twice into a 500 for the
- * clerk, and because #94's edit path reaches this with a subject that has
- * history. What it deliberately does not do is *overwrite* an existing
- * candidate — a decision already recorded against a pair is not this
- * registration's to replace.
+ * ## The pair may already have a row, and what happens then (#94)
+ *
+ * On the create path it cannot: the subject is a resident that did not exist a
+ * moment ago. An **edit** reaches this with a subject that has history, and the
+ * one row it can collide with is a pair still `PENDING` — anything decided was
+ * excluded from the detection that produced these candidates
+ * (`notAlreadyDecided`). So the conflict clause is what decides what a second
+ * encounter with an unsettled pair means, and it says two different things:
+ *
+ * * **A pair this actor does not settle** is left exactly as it is. It is
+ *   already `PENDING` in front of §44's reviewer, and re-stamping it would
+ *   move its `created_at` ordering in #95's queue for a clerk who changed
+ *   nothing about it.
+ * * **A pair this actor does settle** is settled — `PENDING` becomes
+ *   `NOT_DUPLICATE` with their id and the time. Anything else would be the
+ *   dialog lying: §43 tells them in so many words that continuing records the
+ *   two as different people and that they will not be warned again
+ *   (`proceedingNotice`), and `settledByProceeding` is the same predicate this
+ *   row is written from. The case is reachable exactly where #94's
+ *   authorization case is — a municipality-wide editor meeting a cross-barangay
+ *   pair a barangay clerk could only refer — which is the whole point of their
+ *   scope holding both records.
+ *
+ * `setWhere` keeps it to that: a row already carrying somebody's judgement is
+ * never overwritten, which would replace the first reviewer and the first time
+ * with a later actor's. Unreachable today through detection, and written
+ * anyway, because the constraint is about what the table may hold rather than
+ * about what one query happens to return.
+ *
+ * **The stored explanation is not refreshed with it.** The score, the threshold
+ * and the signals belong to the raise they were measured at, and a settlement
+ * is not a re-raise; #98's weights and the records themselves both move, so
+ * rewriting them here would quietly restate why a pair nobody re-judged had
+ * been raised.
+ *
+ * **§46's entry for it is the resident's**, and not a second row against the
+ * candidate. That is #92's shape rather than a gap: on the create path a
+ * `NOT_DUPLICATE` written beside a new resident carries no audit row of its own
+ * either, because the act being recorded is the write the clerk performed and
+ * the pair is part of it. `reviewDuplicateCandidate` audits because it is a
+ * *standalone* act on a candidate with no resident write to carry it (#95).
+ *
+ * **It is not a permission the actor lacks.** Every role §21.3 gives
+ * `org:resident:update` it also gives `org:duplicate:review`, which is what
+ * makes settling a queued pair through a correction the same authority as
+ * settling it from the queue; `tests/unit/duplicate-authorization.test.ts`
+ * pins the pairing, so a matrix change that broke it fails there rather than
+ * here.
  *
  * Takes the transaction it is given and opens none: §84 puts the resident, its
  * audit row and its candidates in one transaction, and a repository that
@@ -295,9 +362,9 @@ function notAlreadyDecided(
  * (CODING_STANDARDS 4.2, 4.3).
  */
 export async function recordDuplicateDecisions(
-  context: BarangayScopedRequestContext,
+  context: ScopedRequestContext,
   tx: SchemaDatabase,
-  residentId: string,
+  subject: DuplicateDecisionSubject,
   candidates: readonly PossibleDuplicate[],
 ): Promise<void> {
   if (candidates.length === 0) {
@@ -305,41 +372,68 @@ export async function recordDuplicateDecisions(
   }
 
   const decidedAt = new Date();
+  // `./decision.ts` and not the comparison spelled here, because §43's dialog
+  // words its proceed button off the same predicate: what the clerk is told
+  // happened has to be what these rows record (#93).
+  const settled = (candidate: PossibleDuplicate) =>
+    settlesDuplicate(
+      context.scope,
+      subject.barangayId,
+      candidate.resident.barangayId,
+    );
 
-  await tx
-    .insert(duplicateCandidates)
-    .values(
-      candidates.map((candidate) => {
-        // `./decision.ts` and not the comparison spelled here, because §43's
-        // dialog words its proceed button off the same predicate: what the
-        // clerk is told happened has to be what this row records (#93).
-        const settled = settlesDuplicate(
-          context.scope.barangayId,
-          candidate.resident.barangayId,
-        );
+  const row = (candidate: PossibleDuplicate) => ({
+    municipalityId: context.municipalityId,
+    ...duplicatePair(subject.id, candidate.resident.id),
+    score: candidate.score,
+    threshold: candidate.threshold,
+    signals: candidate.signals,
+    status: settled(candidate)
+      ? DUPLICATE_CANDIDATE_NOT_DUPLICATE
+      : DUPLICATE_CANDIDATE_PENDING,
+    decidedBy: settled(candidate) ? context.actorId : null,
+    decidedAt: settled(candidate) ? decidedAt : null,
+  });
 
-        return {
-          municipalityId: context.municipalityId,
-          ...duplicatePair(residentId, candidate.resident.id),
-          score: candidate.score,
-          threshold: candidate.threshold,
-          signals: candidate.signals,
-          status: settled
-            ? DUPLICATE_CANDIDATE_NOT_DUPLICATE
-            : DUPLICATE_CANDIDATE_PENDING,
-          decidedBy: settled ? context.actorId : null,
-          decidedAt: settled ? decidedAt : null,
-        };
-      }),
-    )
-    .onConflictDoNothing({
-      target: [
-        duplicateCandidates.municipalityId,
-        duplicateCandidates.residentAId,
-        duplicateCandidates.residentBId,
-      ],
-    });
+  const referred = candidates.filter((candidate) => !settled(candidate));
+  const decided = candidates.filter(settled);
+
+  // Two statements because the two halves conflict differently, and a single
+  // clause would have to reach into `excluded` to tell them apart — which is
+  // the same rule written in SQL that `settlesDuplicate` already answers in
+  // TypeScript. Each `on conflict` says its own half's rule.
+  if (referred.length > 0) {
+    await tx
+      .insert(duplicateCandidates)
+      .values(referred.map(row))
+      .onConflictDoNothing({ target: PAIR_IDENTITY });
+  }
+
+  if (decided.length > 0) {
+    await tx
+      .insert(duplicateCandidates)
+      .values(decided.map(row))
+      .onConflictDoUpdate({
+        target: PAIR_IDENTITY,
+        set: {
+          status: DUPLICATE_CANDIDATE_NOT_DUPLICATE,
+          decidedBy: context.actorId,
+          decidedAt,
+        },
+        setWhere: eq(duplicateCandidates.status, DUPLICATE_CANDIDATE_PENDING),
+      });
+  }
 }
+
+/**
+ * The pair's identity as `on conflict` names it — the unique triple the table
+ * declares, not a second statement of what a candidate is (`duplicatePair`).
+ */
+const PAIR_IDENTITY = [
+  duplicateCandidates.municipalityId,
+  duplicateCandidates.residentAId,
+  duplicateCandidates.residentBId,
+];
 
 /**
  * One pair's candidate row, if the tenant has one (§44, §61).

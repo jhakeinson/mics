@@ -56,9 +56,9 @@ import {
  * **A registration has a second ending since #92**: with `duplicate_detection`
  * on, the route can answer with §42's possible matches instead of a record,
  * having written nothing. §43's dialog is what that answer becomes, and it is
- * `../duplicate-dialog.tsx` rather than markup here — #94 puts the same dialog
- * on the edit form. What this component contributes is the submission either
- * choice leads to.
+ * `../duplicate-dialog.tsx` rather than markup here — #94 renders the same
+ * dialog on the edit form. What this component contributes is the submission
+ * either choice leads to.
  *
  * **The two submissions are one function, called twice.** "This is a different
  * person" is the same `POST` with the candidates the clerk was actually shown
@@ -199,6 +199,7 @@ export function RegisterResidentForm() {
           entered={warning.input}
           candidates={warning.candidates}
           pending={pending}
+          pendingLabel="Registering…"
           onProceed={() =>
             save(
               warning.input,

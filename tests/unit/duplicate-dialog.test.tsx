@@ -296,9 +296,38 @@ describe("mayReadResidentIn", () => {
  * that the dialog *says* the difference.
  */
 describe("what proceeding means", () => {
+  const inBarangayA = { kind: "BARANGAY", barangayId: "barangay-a" } as const;
+
   it("is settled only for a candidate in the actor's own barangay", () => {
-    expect(settlesDuplicate("barangay-a", "barangay-a")).toBe(true);
-    expect(settlesDuplicate("barangay-a", "barangay-b")).toBe(false);
+    expect(settlesDuplicate(inBarangayA, "barangay-a", "barangay-a")).toBe(true);
+    expect(settlesDuplicate(inBarangayA, "barangay-a", "barangay-b")).toBe(false);
+  });
+
+  /**
+   * #94's municipality-wide editor: the same rule, read against a scope that
+   * holds both records rather than one barangay. Nothing about their decisions
+   * is constrained by a barangay, and nothing here says so specially.
+   */
+  it("is settled for a municipality-wide editor whichever barangays the pair is in", () => {
+    const municipal = { kind: "MUNICIPALITY" } as const;
+
+    expect(settlesDuplicate(municipal, "barangay-a", "barangay-b")).toBe(true);
+    expect(settlesDuplicate(municipal, "barangay-a", "barangay-a")).toBe(true);
+  });
+
+  /** An absent scope reaches neither record and settles nothing (§56.1,
+   * CODING_STANDARDS 1.4). */
+  it("settles nothing for an actor with no scope at all", () => {
+    expect(settlesDuplicate(null, "barangay-a", "barangay-a")).toBe(false);
+  });
+
+  /**
+   * The subject's side is checked too, so the predicate stays true of the pair
+   * rather than of the candidate alone. Both of today's callers have already
+   * established it; a third that had not would be refused rather than trusted.
+   */
+  it("settles nothing when the subject itself is outside the scope", () => {
+    expect(settlesDuplicate(inBarangayA, "barangay-b", "barangay-a")).toBe(false);
   });
 
   it("promises no further warning when every pair is the clerk's to settle", () => {

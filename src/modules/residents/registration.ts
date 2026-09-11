@@ -36,18 +36,26 @@ export const RESIDENT_REGISTERED = "resident.created";
 
 /**
  * What the caller has established about §42's matching before the transaction
- * opens — or `null`, which is the capability being absent (#92).
+ * opens — or `null`, which is the capability being absent (#92, #94).
  *
- * `null` means the tenant does not have `duplicate_detection`, and a
- * registration then takes the path it took before #92: allocate, insert,
- * audit, and no matching at all. That is a capability nobody switched on, and
- * it is not the same thing as matching that was meant to run and failed — a
- * failure refuses the registration (`detectDuplicates`, #92b).
+ * `null` means the tenant does not have `duplicate_detection`, and the write
+ * then takes the path it took before #92: for a registration, allocate, insert,
+ * audit; for #94's correction, lock, update, audit — and no matching at all in
+ * either. That is a capability nobody switched on, and it is not the same thing
+ * as matching that was meant to run and failed — a failure refuses the write
+ * (`detectDuplicates`, #92b).
+ *
+ * **One type for both writes**, because both establish the same two things in
+ * the same place and for the same reasons; `residentDuplicateDetection` at the
+ * route boundary is the single function that builds it. A second shape for the
+ * edit would be a second place the capability, the configuration and the
+ * confirmation could come apart, which is the reimplementation #94 exists to
+ * avoid.
  *
  * The flag is evaluated at the route boundary rather than here because it is a
- * settings read and this runs under the resident code counter's write lock —
- * and because §33 wants the gate checked after the permission, which is where
- * the permission is checked.
+ * settings read and a registration runs under the resident code counter's write
+ * lock — and because §33 wants the gate checked after the permission, which is
+ * where the permission is checked.
  *
  * `configuration` is a parameter for the same reason it is a parameter of the
  * scorer: #98 layers municipality → platform → compiled-in over exactly this
@@ -58,7 +66,8 @@ export type ResidentDuplicateDetection = {
   readonly configuration: DuplicateScoringConfiguration;
   /**
    * The candidates the clerk was shown and judged to be other people — §45's
-   * "User Confirms" (§7's story 4).
+   * "User Confirms" (§7's story 4), on a registration and on a correction
+   * alike.
    *
    * Resident ids from the request, and therefore untrusted: they are
    * intersected with what detection finds on *this* submission, so they can
@@ -174,8 +183,9 @@ export async function registerResident(
     // whole of §84 on this path: a record saved past a warning and a warning
     // with no record are both states nobody could explain afterwards. Which of
     // the pairs this settles and which it merely raises is the repository's —
-    // it is the actor's barangay that decides, not this function.
-    await recordDuplicateDecisions(context, tx, created.id, candidates);
+    // it is the actor's scope that decides, not this function — and the record
+    // just written is what carries the subject's own barangay to it.
+    await recordDuplicateDecisions(context, tx, created, candidates);
 
     return { outcome: "REGISTERED", resident: created };
   });

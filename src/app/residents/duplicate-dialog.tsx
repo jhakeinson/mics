@@ -21,13 +21,14 @@ import { residentFullName } from "./labels";
  * record already looks like somebody in the registry (PRD §42, §43, §44, §45,
  * §7's stories 3, 4, 5, 6 and 18; #93).
  *
- * **A component rather than a section of the registration form**, because #94
- * puts the same dialog on the edit form: both surfaces submit §39's details,
- * both can be answered with candidates instead of a record, and both offer the
- * same three choices. Everything it needs is a prop — the details that were
- * entered, the candidates the server raised, and what to do when a choice is
- * made — so it holds no state, fetches nothing, and knows nothing about which
- * endpoint it is warning about.
+ * **A component rather than a section of the registration form**, and since #94
+ * that is not a prediction: the edit form renders this same dialog. Both
+ * surfaces submit §39's details, both can be answered with candidates instead
+ * of a record, and both offer the same three choices. Everything it needs is a
+ * prop — the details that were entered, the candidates the server raised, the
+ * word for a submission in flight, and what to do when a choice is made — so it
+ * holds no state, fetches nothing, and knows nothing about which endpoint it is
+ * warning about.
  *
  * **It decides no authorization and computes none.** Whether this clerk may
  * open a candidate's record, and whether proceeding past it settles the pair,
@@ -52,9 +53,15 @@ import { residentFullName } from "./labels";
  * The details that were entered, as §43 prints them beside the existing
  * record.
  *
- * Structural rather than either form's own type, so the registration's
- * `ResidentFormValues` and an edit's parsed contract values both satisfy it
- * without a conversion (#94). The optional parts are optional in both.
+ * Structural rather than either form's own type, so the registration's parsed
+ * input and an edit's form values both satisfy it without a conversion (#94).
+ * The optional parts are optional in both.
+ *
+ * The edit form fills it from the **whole** form rather than from the patch it
+ * sends, which is the one thing a caller here must get right: a correction to
+ * an address sends no name at all, and printing "what you entered" from the
+ * patch would leave §43's comparison with a blank beside a full record. What
+ * was entered is the record as the clerk has it on screen.
  *
  * There is no barangay on it, and its absence is the page's decision rather
  * than an oversight: §39 has no field for one, a barangay employee holds no
@@ -74,6 +81,7 @@ export function DuplicateDialog({
   entered,
   candidates,
   pending,
+  pendingLabel,
   onProceed,
   onCancel,
 }: {
@@ -82,6 +90,17 @@ export function DuplicateDialog({
   candidates: readonly PossibleDuplicatePayload[];
   /** The submission this dialog's *proceed* starts is in flight. */
   pending: boolean;
+  /**
+   * What the proceed button says while that submission is in flight — the one
+   * word that differs between the two forms (#94).
+   *
+   * Required rather than defaulted to the registration's, because a default is
+   * what would leave an edit telling a clerk it is "Registering…" the day
+   * somebody adds a third surface. The *resting* label is §43's own and is not
+   * a prop: "This Is A Different Person" is the same sentence whichever write
+   * raised the warning.
+   */
+  pendingLabel: string;
   /** §43's "This Is A Different Person": save, acknowledging all of them. */
   onProceed: () => void;
   /** §43's "Cancel": close, and leave the form exactly as it was typed. */
@@ -143,7 +162,7 @@ export function DuplicateDialog({
               Cancel
             </Button>
             <Button type="button" disabled={pending} onClick={onProceed}>
-              {pending ? "Registering…" : "This is a different person"}
+              {pending ? pendingLabel : "This is a different person"}
             </Button>
           </div>
         </DialogFooter>

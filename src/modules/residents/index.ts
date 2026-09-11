@@ -48,8 +48,9 @@ export {
   registerResident,
   RESIDENT_ENTITY_TYPE,
   RESIDENT_REGISTERED,
+  type ResidentDuplicateDetection,
 } from "./registration";
-export { editResident, RESIDENT_UPDATED } from "./editing";
+export { editResident, RESIDENT_UPDATED, type ResidentEdit } from "./editing";
 export {
   archiveResident,
   restoreResident,

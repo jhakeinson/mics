@@ -4,16 +4,24 @@ import { apiSuccess } from "@/lib/api/response";
 import { apiRoute } from "@/lib/api/route";
 import { uuidRouteParam } from "@/lib/api/route-params";
 import { revalidateTenantCache } from "@/lib/api/tenant-cache";
+import { settlesDuplicate } from "@/modules/duplicates/decision";
 import { editResident, findResident, resolveClassificationBasis } from "@/modules/residents";
 import { classifyOnBasis } from "@/modules/residents/classification";
 import { updateResidentInput } from "@/modules/residents/contract";
 
 import {
+  mayReadResidentIn,
   maySeeMobileNumber,
   requireResidentEditor,
   requireResidentReader,
 } from "../authorize";
-import { residentPayload, type ResidentPayload } from "../payload";
+import { residentDuplicateDetection } from "../duplicates";
+import {
+  possibleDuplicatePayload,
+  residentPayload,
+  type ResidentPayload,
+  type ResidentUpdatePayload,
+} from "../payload";
 import { missingResident } from "../refusal";
 
 /**
@@ -96,22 +104,78 @@ export const GET = apiRoute(
  * readable" and "not updatable" from telling a caller different things about
  * the same id.
  *
- * `transactionalDb()` rather than the pooled client: the update and its audit
- * row share one transaction, which the `neon-http` driver cannot open (§84,
- * CODING_STANDARDS 4.2, 4.3).
+ * `transactionalDb()` rather than the pooled client: the update, its audit row
+ * and any candidate rows share one transaction, which the `neon-http` driver
+ * cannot open (§84, CODING_STANDARDS 4.2, 4.3).
+ *
+ * **A correction has a second ending since #94**, and it is the registration's.
+ * §42's matching is a capability gated after the permission, in §33's order and
+ * ADR-0013's (CODING_STANDARDS 1.5): `requireResidentEditor` has already
+ * refused an actor without `org:resident:update`, without a scope, or in a
+ * municipality without `resident_registry`, so an actor who may not edit is
+ * refused identically whether `duplicate_detection` is on or off. With it on,
+ * a patch that makes the record look like somebody already in the registry is
+ * answered with §43's candidates and writes nothing; with it off the edit
+ * applies exactly as it did before this ticket and runs no matching at all.
+ * `residentDuplicateDetection` is the whole of the boundary's part in that, and
+ * it is the same function `POST /api/residents` calls.
+ *
+ * **The body is parsed twice, by two schemas that own disjoint keys**, as the
+ * registration's is: §39's details through `updateResidentInput` and §45's
+ * confirmation through `duplicateConfirmation`. Neither can be used to smuggle
+ * the other's fields, and `updateResidentInput` in particular must not grow a
+ * key about duplicates — an `acknowledgedDuplicates` that reached the contract
+ * would be a patch that could save a record by mentioning nothing else.
+ *
+ * **Detection needs no permission of its own here either.** The warning is part
+ * of the correction the actor already holds `org:resident:update` for, and
+ * §21.3 gives every role that holds it `org:duplicate:read` as well —
+ * `tests/unit/duplicate-authorization.test.ts` pins that pairing.
  */
 export const PATCH = apiRoute(
   async (context, request, routeContext: RouteContext<"/api/residents/[id]">) => {
     const scoped = await requireResidentEditor(context);
 
     const id = await uuidRouteParam(routeContext.params, "id");
-    const patch = updateResidentInput.parse(await readJsonBody(request));
+    const body = await readJsonBody(request);
+    const patch = updateResidentInput.parse(body);
 
-    const resident = await editResident(scoped, transactionalDb(), id, patch);
+    // Outside the transaction, and after the permission and the scope; see
+    // `residentDuplicateDetection` for the ordering and `POST /api/residents`
+    // for the identical call. `null` is this municipality not warning about
+    // duplicates, and `editResident` takes it as such.
+    const detection = await residentDuplicateDetection(scoped, body);
 
-    if (resident === null) {
+    const edited = await editResident(scoped, transactionalDb(), id, patch, detection);
+
+    if (edited === null) {
       throw missingResident(id);
     }
+
+    if (edited.outcome === "DUPLICATES_FOUND") {
+      // Nothing was written, so there is nothing to invalidate: ADR-0004's
+      // cached reads still describe the row that is actually there.
+      return apiSuccess<ResidentUpdatePayload>({
+        outcome: "DUPLICATES_FOUND",
+        // §43's two questions, answered here rather than left to the browser,
+        // for the reason `POST /api/residents` gives. The pair's subject is the
+        // record being corrected and its barangay is the record's own — which
+        // for a municipality-wide editor is not the actor's, and is why the
+        // warning carries it rather than this handler assuming one.
+        candidates: edited.candidates.map((candidate) =>
+          possibleDuplicatePayload(candidate, {
+            readable: mayReadResidentIn(scoped, candidate.resident.barangayId),
+            settledByProceeding: settlesDuplicate(
+              scoped.scope,
+              edited.barangayId,
+              candidate.resident.barangayId,
+            ),
+          }),
+        ),
+      });
+    }
+
+    const resident = edited.resident;
 
     // After the transaction, for the reason `POST /api/residents` gives. The
     // `residents` section plus ADR-0004's tenant-wide tag, so the resident's
@@ -125,8 +189,9 @@ export const PATCH = apiRoute(
     // date would be the page's two halves disagreeing (#75).
     const basis = await resolveClassificationBasis(scoped, db);
 
-    return apiSuccess<ResidentPayload>(
-      residentPayload(resident, {
+    return apiSuccess<ResidentUpdatePayload>({
+      outcome: "UPDATED",
+      resident: residentPayload(resident, {
         // The editor holds `org:resident:update`, which is the grant the
         // number travels on — so this is always true today. Asked anyway
         // rather than assumed, because the matrix is reconciled configuration
@@ -134,6 +199,6 @@ export const PATCH = apiRoute(
         mobileNumberVisible: maySeeMobileNumber(scoped),
         classification: classifyOnBasis(resident.dateOfBirth, basis),
       }),
-    );
+    });
   },
 );

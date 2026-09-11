@@ -187,6 +187,32 @@ export type ResidentRegistrationPayload =
     };
 
 /**
+ * What a correction answers with (PRD §39, §42, §43, §46; #74, #94).
+ *
+ * `ResidentRegistrationPayload`'s shape and deliberately not a variation on it:
+ * since #94 an edit has the same two endings a registration has — the record,
+ * or the residents it may already be and the reasons for each, having written
+ * nothing — and §43's dialog is the same dialog. A caller that branches on
+ * `outcome` for a registration branches on it identically here, which is what
+ * lets one component serve both forms.
+ *
+ * Both arms are `200`, which is the one place the two differ. A registration
+ * answers `201` when it creates, because a resource came into existence; a
+ * correction changes one that already did, so there is no second status to
+ * tell apart from the warning's.
+ *
+ * `candidates` carries the duplicates module's own `PossibleDuplicate` with
+ * §43's two authorization answers beside it, exactly as the registration's
+ * does — see `PossibleDuplicatePayload`, where both are argued.
+ */
+export type ResidentUpdatePayload =
+  | { outcome: "UPDATED"; resident: ResidentPayload }
+  | {
+      outcome: "DUPLICATES_FOUND";
+      candidates: readonly PossibleDuplicatePayload[];
+    };
+
+/**
  * One possible duplicate as the clerk who was warned about it may act on it
  * (§42, §43, §21.3, §22.1; #92, #93).
  *
@@ -221,9 +247,11 @@ export type PossibleDuplicatePayload = PossibleDuplicate & {
    * Whether proceeding past it settles the pair, or merely files it (§44,
    * §7's story 18).
    *
-   * `false` is a candidate outside the actor's barangay: #92 records such a
-   * pair `PENDING` with nobody's name on it, however firmly the clerk pressed
-   * "this is a different person", because neither barangay owns it alone. The
+   * `false` is a candidate outside the actor's scope: #92 records such a pair
+   * `PENDING` with nobody's name on it, however firmly the clerk pressed "this
+   * is a different person", because neither barangay owns it alone. A
+   * municipality-wide editor's scope holds both records, so for them it is
+   * `true` and their decision is not constrained by a barangay (#94). The
    * dialog reads this to say so — the whole point of carrying it is that the
    * copy under the button must be true of what the write actually did
    * (`@/modules/duplicates/decision`).

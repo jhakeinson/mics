@@ -52,6 +52,38 @@ describe("detection on the create path needs no permission of its own", () => {
   });
 });
 
+/**
+ * #94's edit path records §44's decisions the same way, which makes the same
+ * claim about a wider set of roles — and one more, because an edit can meet a
+ * pair the queue is already holding.
+ */
+describe("detection on the edit path needs no permission of its own either", () => {
+  it("because every role that may edit also holds org:duplicate:read (§21.3)", () => {
+    const editors = rolesHolding("org:resident:update");
+
+    expect(editors.length).toBeGreaterThan(0);
+
+    for (const role of editors) {
+      expect(permissionsForRole(role), role).toContain("org:duplicate:read");
+    }
+  });
+
+  /**
+   * A correction can meet a pair somebody already filed `PENDING`, and an actor
+   * whose scope holds both records settles it — `recordDuplicateDecisions`
+   * writes the transition that §44's queue would otherwise have taken. That is
+   * only *the same* authority if the matrix pairs the two grants, so it is
+   * pinned rather than assumed: if it ever stops holding, this fails and the
+   * decision gets taken again deliberately — either the edit route gains an
+   * `org:duplicate:review` check, or the matrix keeps the pairing.
+   */
+  it("and settling a queued pair is an authority every editor already has", () => {
+    for (const role of rolesHolding("org:resident:update")) {
+      expect(permissionsForRole(role), role).toContain("org:duplicate:review");
+    }
+  });
+});
+
 describe("the duplicate_detection flag", () => {
   it("grants nothing: no role's permissions mention it (§33, CODING_STANDARDS 1.5)", () => {
     for (const role of ORGANIZATION_ROLES) {

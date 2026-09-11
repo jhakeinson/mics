@@ -70,6 +70,44 @@ export type DuplicateSubject = {
 };
 
 /**
+ * The subject's fields **a resident's own record can move** — every signal
+ * §42 scores on except the barangay (#94).
+ *
+ * It exists so the edit path can ask "does this patch change anything
+ * detection reads" without keeping a second list of §42's inputs beside this
+ * one. A signal added to `scoreDuplicate` above is a field added to
+ * `DuplicateSubject`, and a field added to `DuplicateSubject` is a compile
+ * error here — the record is **total** over the key set, in the shape
+ * `DUPLICATE_SIGNAL_LABELS` and `SEX_LABELS` are — so the trigger follows the
+ * scorer rather than drifting from it.
+ *
+ * `barangayId` is excluded because it is not a field of the patch and cannot
+ * be: §22.1 makes a record's barangay the one it was filed in, and
+ * `updateResidentInput` has no key for it. A record does not move between
+ * barangays through any surface this application has.
+ *
+ * The values are `true` and carry nothing. What is wanted is the *keys*, and a
+ * record is how TypeScript is made to check that they are all of them.
+ */
+export type DuplicateSubjectDetail = Exclude<keyof DuplicateSubject, "barangayId">;
+
+export const DUPLICATE_SUBJECT_DETAILS: Readonly<
+  Record<DuplicateSubjectDetail, true>
+> = {
+  firstName: true,
+  middleName: true,
+  lastName: true,
+  suffix: true,
+  dateOfBirth: true,
+  sex: true,
+  purokSitio: true,
+  houseNumber: true,
+  street: true,
+  additionalAddress: true,
+  mobileNumber: true,
+};
+
+/**
  * What §42 asks for: "a similarity score and the reasons for a match".
  *
  * The reasons are a list rather than a sentence, and they carry what each was

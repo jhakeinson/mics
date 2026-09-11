@@ -4,14 +4,7 @@ import { apiSuccess } from "@/lib/api/response";
 import { apiRoute } from "@/lib/api/route";
 import { revalidateTenantCache } from "@/lib/api/tenant-cache";
 import { listBarangays } from "@/modules/barangays";
-import {
-  duplicateScoringConfiguration,
-  resolveDuplicateScoring,
-  DUPLICATE_DETECTION_FLAG,
-} from "@/modules/duplicates";
-import { duplicateConfirmation } from "@/modules/duplicates/contract";
 import { settlesDuplicate } from "@/modules/duplicates/decision";
-import { availableFeature } from "@/modules/feature-flags";
 import {
   listResidents,
   registerResident,
@@ -27,6 +20,7 @@ import {
   requireResidentReader,
   requireResidentRegistrar,
 } from "./authorize";
+import { residentDuplicateDetection } from "./duplicates";
 import {
   possibleDuplicatePayload,
   residentListItemPayload,
@@ -175,9 +169,9 @@ export const GET = apiRoute(async (context, request) => {
  * **The body is parsed twice, by two schemas that own disjoint keys.** §39's
  * details go through `registerResidentInput`, which #74's edit shares and
  * which must not grow a field about duplicates; the confirmation goes through
- * `duplicateConfirmation`, which #93's dialog sends and which belongs to the
- * duplicates module. Each strips what it does not name, so neither can be used
- * to smuggle the other's fields.
+ * `duplicateConfirmation`, inside `residentDuplicateDetection`, which #93's
+ * dialog sends and which belongs to the duplicates module. Each strips what it
+ * does not name, so neither can be used to smuggle the other's fields.
  *
  * `201` when a resident was created and `200` when the answer is a list of
  * candidates: both are successes, and `ResidentRegistrationPayload` is where
@@ -196,43 +190,20 @@ export const POST = apiRoute(async (context, request) => {
   // (§85).
   const body = await readJsonBody(request);
   const input = registerResidentInput.parse(body);
-  const { acknowledgedDuplicates } = duplicateConfirmation.parse(body);
 
-  // Outside the transaction: it is a settings read, and evaluating it inside
-  // would hold the resident code counter's write lock over a query that has
-  // nothing to do with allocating a code.
-  //
-  // `null` is the whole of "this municipality does not warn about duplicates",
-  // and `registerResident` takes it as such.
-  const capability = await availableFeature(barangay, DUPLICATE_DETECTION_FLAG);
-
-  // **One settings read for the whole detection run** (#98). §42's cutoff and
-  // its eleven weights are resolved once, here, and handed down — the scorer
-  // takes them as an argument and reads no setting itself, so however many
-  // candidates the trigram query returns, they are all scored against one
-  // configuration and cost one query between them. Resolving per candidate
-  // would also make the comparison meaningless: `detectDuplicates` sorts by
-  // score, which only orders candidates measured the same way.
-  //
-  // Only when the capability is there: a municipality that does not warn about
-  // duplicates pays nothing for the rows, exactly as it did before this
-  // ticket. The pooled `db` and not the transactional client, for the reason
-  // above — this is a read (CODING_STANDARDS 4.3).
-  const scoring =
-    capability === null
-      ? null
-      : duplicateScoringConfiguration(await resolveDuplicateScoring(barangay, db));
+  // Outside the transaction, and after the permission and the scope: the
+  // capability, §42's configuration and §45's confirmation, established once
+  // by the function #94's edit path calls identically. `null` is the whole of
+  // "this municipality does not warn about duplicates", and `registerResident`
+  // takes it as such. Everything about the ordering and the cost is argued at
+  // `residentDuplicateDetection`.
+  const detection = await residentDuplicateDetection(barangay, body);
 
   const registration = await registerResident(
     barangay,
     transactionalDb(),
     input,
-    scoring === null
-      ? null
-      : {
-          configuration: scoring,
-          acknowledged: acknowledgedDuplicates,
-        },
+    detection,
   );
 
   if (registration.outcome === "DUPLICATES_FOUND") {
@@ -249,6 +220,11 @@ export const POST = apiRoute(async (context, request) => {
         possibleDuplicatePayload(candidate, {
           readable: mayReadResidentIn(barangay, candidate.resident.barangayId),
           settledByProceeding: settlesDuplicate(
+            barangay.scope,
+            // The record is filed in the actor's own barangay — that is what
+            // `requireResidentRegistrar` establishes — so the subject's side of
+            // the pair is the scope itself. #94's edit reaches the same
+            // predicate with a record whose barangay it had to read.
             barangay.scope.barangayId,
             candidate.resident.barangayId,
           ),
