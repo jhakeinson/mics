@@ -1,6 +1,10 @@
 import Link from "next/link";
 
-import type { ResidentPayload } from "@/app/api/residents/payload";
+import type {
+  ResidentArchivalPayload,
+  ResidentPayload,
+} from "@/app/api/residents/payload";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import {
@@ -17,6 +21,7 @@ import {
   residentFullName,
   SEX_LABELS,
 } from "../labels";
+import { ResidentArchivalActions } from "./archival-actions";
 
 /**
  * One resident's record as a person reads it (PRD §39, §43; #73).
@@ -49,6 +54,52 @@ import {
 
 /** The em dash a Filipino form uses for "nothing was recorded here". */
 const NOT_RECORDED = "—";
+
+/**
+ * §47's archival, above everything else on the page (#97).
+ *
+ * First, and as an alert rather than a card among the cards, because it
+ * changes how every fact below it should be read: these are the details of a
+ * resident who is no longer in the register, and a reader who scrolled past a
+ * row saying so would be reading them as current. The status badge in the
+ * header says the same thing in one word; this says who, when and why, which
+ * is what makes an archive explicable months later and is the whole value of a
+ * soft delete over a delete.
+ *
+ * `destructive` for the same reason the archive button is: it is the state a
+ * reader must not miss, and the variant resolves through the design tokens so
+ * a municipality's palette re-themes it (CODING_STANDARDS 6.2, 6.3).
+ *
+ * The archiver is the Clerk user id the payload carries, in the monospace §56's
+ * roster prints it in: the mirror holds no name (§16.2), so this is the
+ * identifier an administrator can find the person by. `null` when their
+ * membership has since gone away, which is said out loud rather than left as a
+ * blank — an empty "Archived by" reads as a page that failed to render.
+ *
+ * The instant is rendered by the browser's own locale through
+ * `toLocaleString`, as `/reports` renders an audit entry's.
+ */
+function ArchivedNotice({ archived }: { archived: ResidentArchivalPayload }) {
+  return (
+    <Alert variant="destructive">
+      <AlertTitle>This record is archived</AlertTitle>
+      <AlertDescription className="flex flex-col gap-1">
+        <span>
+          Archived on {new Date(archived.at).toLocaleString()} by{" "}
+          {archived.by === null ? (
+            "somebody who is no longer a member of this municipality"
+          ) : (
+            <code className="font-mono">{archived.by}</code>
+          )}
+          .
+        </span>
+        <span>
+          Reason: {archived.reason ?? NOT_RECORDED}
+        </span>
+      </AlertDescription>
+    </Alert>
+  );
+}
 
 /**
  * §40's ages, in words rather than as a bare number.
@@ -131,19 +182,46 @@ export function ResidentDetail({
    * withheld — editing is not their job (§78).
    */
   mayEdit,
+  /**
+   * Whether to offer §47's two actions — the page's answers to
+   * `org:resident:archive` and `org:resident:restore`, passed in for `mayEdit`'s
+   * reason and kept apart for §21.3's (#97).
+   *
+   * Which of the two is *shown* is not either of these: it is the record's own
+   * state, which `ResidentArchivalActions` reads off the payload. These decide
+   * only whether the caller is offered the action at all.
+   */
+  mayArchive,
+  mayRestore,
 }: {
   resident: ResidentPayload;
   mayEdit: boolean;
+  mayArchive: boolean;
+  mayRestore: boolean;
 }) {
+  /*
+    §47's archived record has no edit surface, whatever the caller holds
+    (#97). Not a second permission check and not a relaxation of the first:
+    the route refuses the patch with a `CONFLICT` saying the record must be
+    restored first, and a link to a form every save is refused on is exactly
+    what `mayEdit` exists to avoid offering. The restore beside it is the way
+    out, which is why the two live on the same page.
+  */
+  const editable = mayEdit && resident.archived === null;
+
   return (
     <>
+      {resident.archived === null ? null : (
+        <ArchivedNotice archived={resident.archived} />
+      )}
+
       <header className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="text-3xl font-semibold tracking-tight">
             {residentFullName(resident)}
           </h1>
           <Badge variant="secondary">{RESIDENT_STATUS_LABELS[resident.status]}</Badge>
-          {mayEdit ? (
+          {editable ? (
             <Link
               href={`/residents/${resident.id}/edit`}
               className={`${buttonVariants({ variant: "outline", size: "sm" })} ml-auto`}
@@ -231,6 +309,19 @@ export function ResidentDetail({
             : []),
           { label: "Email", value: resident.email },
         ]}
+      />
+
+      {/*
+        Last on the page, below the record it acts on, because it is the one
+        thing here that changes something: a person reads the record and then
+        decides. It renders nothing at all for a caller holding neither
+        permission — a barangay employee, §78's municipal employee — so the
+        page simply ends at the contact card for them (§21.3, §63).
+      */}
+      <ResidentArchivalActions
+        resident={resident}
+        mayArchive={mayArchive}
+        mayRestore={mayRestore}
       />
     </>
   );

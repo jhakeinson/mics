@@ -146,6 +146,73 @@ export async function requireResidentEditor(
 }
 
 /**
+ * Archiving one: §21.3's `org:resident:archive`, and whatever scope the actor
+ * has (§47; #97).
+ *
+ * `requireScope` and not `requireBarangayScope`, for the reason the edit gives
+ * and one more. An archive is told which record by its id and that record
+ * already has a barangay, so the scope is a predicate over rows rather than a
+ * value to write. And §47's soft delete is deliberately reachable by a
+ * municipality-wide administrator across barangays — `registerResident`'s own
+ * audit comment anticipates it, which is why the audit row takes its barangay
+ * from the record rather than from the actor.
+ *
+ * The permission is the refusal a **barangay employee** meets: §21.3 gives
+ * them `org:resident:create` and `org:resident:update` and neither of the two
+ * lifecycle keys, so archiving is the barangay administrator's and above
+ * (`src/lib/authorization/role-matrix.ts`). That is a property of the matrix
+ * and this handler needs no case for it. A municipal employee is refused by
+ * the same line — §78's "reads every barangay, mutates none".
+ *
+ * Refusing on the permission before the id is parsed matters here as it does
+ * on the edit: an actor who may not archive residents is refused whatever id
+ * they named, so the refusal cannot be used to probe which residents exist
+ * (CODING_STANDARDS 7.2).
+ */
+export async function requireResidentArchiver(
+  context: RequestContext,
+): Promise<ScopedRequestContext> {
+  const tenant = requireTenant(context);
+
+  requirePermission(tenant, "org:resident:archive");
+
+  const scoped = requireScope(tenant);
+
+  await requireFeature(tenant, RESIDENT_REGISTRY_FLAG);
+
+  return scoped;
+}
+
+/**
+ * Restoring one: §21.3's **own** `org:resident:restore`, and whatever scope the
+ * actor has (§47; #97).
+ *
+ * A second permission and not the archive's, which is the ticket's point
+ * rather than symmetry for its own sake: putting a record back into
+ * circulation is a distinct authority from taking it out, and §21.3 declares
+ * both so a narrower role than today's could hold one without the other
+ * without either handler changing. Today the two are held by the same roles;
+ * the matrix is where that is decided and this file does not assume it.
+ *
+ * Restoring is emphatically not an edit that blanks a column: an actor holding
+ * `org:resident:update` and not this key is refused here, and
+ * `updateResidentInput` has no field that could reach `deleted_at` anyway.
+ */
+export async function requireResidentRestorer(
+  context: RequestContext,
+): Promise<ScopedRequestContext> {
+  const tenant = requireTenant(context);
+
+  requirePermission(tenant, "org:resident:restore");
+
+  const scoped = requireScope(tenant);
+
+  await requireFeature(tenant, RESIDENT_REGISTRY_FLAG);
+
+  return scoped;
+}
+
+/**
  * Whether this caller may see a resident's mobile number (§51's "mobile number
  * where permitted", §73's data minimization; #73).
  *
@@ -207,4 +274,31 @@ export function mayRegisterResidents(context: RequestContext): boolean {
  */
 export function mayEditResidents(context: RequestContext): boolean {
   return hasPermission(context, "org:resident:update") && context.scope !== null;
+}
+
+/**
+ * The archive's pairing as a question, for the record's page (§47; #97).
+ *
+ * `requireResidentArchiver`'s two checks and no third, so the page cannot
+ * offer a control the route would refuse nor hide one it would accept
+ * (CODING_STANDARDS 1.3, 1.6). Whether *this* record is archivable — it may
+ * already be — is the record's own state and the page reads it off the payload;
+ * whether this record is one of theirs is the repository's predicate, and a
+ * page reached for a resident out of scope was already refused the read (§79).
+ */
+export function mayArchiveResidents(context: RequestContext): boolean {
+  return hasPermission(context, "org:resident:archive") && context.scope !== null;
+}
+
+/**
+ * The restore's pairing, on its own key (§47; #97).
+ *
+ * Separate from `mayArchiveResidents` rather than one "may manage the
+ * lifecycle", because §21.3 declares two permissions and the page's whole job
+ * here is to offer restore *only to somebody the route would accept*. Reading
+ * one flag for both would offer the button to a role granted only the other
+ * the day the matrix stops granting them together.
+ */
+export function mayRestoreResidents(context: RequestContext): boolean {
+  return hasPermission(context, "org:resident:restore") && context.scope !== null;
 }

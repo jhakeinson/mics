@@ -12,6 +12,36 @@ import type {
 } from "@/modules/residents/repository";
 
 /**
+ * §47's archival on the wire: that the record is out of circulation, who took
+ * it out, when, and why (#97).
+ *
+ * One nullable object rather than three nullable fields, as the record type it
+ * is built from — `null` is a resident in the register, and anything else is
+ * all three facts together, which is what §47 says the columns mean
+ * (CODING_STANDARDS 4.5). A consumer therefore asks one question rather than
+ * three that can disagree, and the page's banner is `archived !== null`.
+ *
+ * It travels to **every reader the record travels to**, without a permission of
+ * its own, and that is #97's decision rather than an omission: the record's
+ * page opens to exactly the readers who could already list it, and a page that
+ * showed an archived record while withholding why it was archived would be the
+ * one reading the whole mechanism exists to provide.
+ *
+ * `by` is the archiver's Clerk user id — the identifier §56's roster prints —
+ * because §16.2's mirror carries no name. `null` when their membership has
+ * since gone away; §46's trail still holds the detail either way.
+ *
+ * `at` is serialized here rather than left to `Response.json` to turn a `Date`
+ * into a string behind the type's back, for the reason the two timestamps below
+ * are.
+ */
+export type ResidentArchivalPayload = {
+  at: string;
+  by: string | null;
+  reason: string | null;
+};
+
+/**
  * What the registry puts on the wire (PRD §39; #73).
  *
  * No `municipalityId`. Every record in a response belongs to the hostname's
@@ -42,10 +72,13 @@ import type {
  */
 export type ResidentPayload = Omit<
   ResidentRecord,
-  "createdAt" | "updatedAt" | "mobileNumber"
+  "createdAt" | "updatedAt" | "mobileNumber" | "archived"
 > & {
   createdAt: string;
   updatedAt: string;
+  /** §47's archival, or `null` for a record in circulation — see
+   * `ResidentArchivalPayload` (#97). */
+  archived: ResidentArchivalPayload | null;
   /**
    * §51's "mobile number where permitted", expressed as an optional property
    * rather than a nullable one.
@@ -99,12 +132,19 @@ export function residentPayload(
     classification: ResidentClassification;
   },
 ): ResidentPayload {
-  const { mobileNumber, createdAt, updatedAt, ...rest } = record;
+  const { mobileNumber, createdAt, updatedAt, archived, ...rest } = record;
 
   return {
     ...rest,
     createdAt: createdAt.toISOString(),
     updatedAt: updatedAt.toISOString(),
+    // Null stays null and is not spread away: unlike the mobile number, the
+    // absence of an archival is a *fact about the record* rather than a
+    // withheld one, so the key is always present and its value says which.
+    archived:
+      archived === null
+        ? null
+        : { at: archived.at.toISOString(), by: archived.by, reason: archived.reason },
     classification,
     // Spread of an empty object, so the key is absent rather than present and
     // undefined: `JSON.stringify` drops an undefined value, but the type would

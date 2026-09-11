@@ -1109,8 +1109,14 @@ describe("the update and its audit row share one transaction (§46, §84)", () =
     // A marker on both sides, and neither number anywhere in the row (§73).
     expect(entry!.previousValues).toEqual({ mobileNumber: "[withheld]" });
     expect(entry!.newValues).toEqual({ mobileNumber: "[withheld]" });
-    expect(JSON.stringify(entry)).not.toContain("0917");
-    expect(JSON.stringify(entry)).not.toContain("0918");
+    // Each number in both the spellings it exists in — as the clerk typed it,
+    // and as ADR-0007 stored it — rather than the four-digit prefix this
+    // asserted until #97. A UUID v7 begins with the millisecond timestamp
+    // (ADR-0003), so every id minted in certain minutes spells `0917` in its
+    // own prefix and failed a row that disclosed nothing.
+    for (const spelling of ["0917 123 4567", "09171234567", "0918 765 4321", "09187654321"]) {
+      expect(JSON.stringify(entry)).not.toContain(spelling);
+    }
   });
 
   it("names a cleared number as cleared, which is not a disclosure", async () => {

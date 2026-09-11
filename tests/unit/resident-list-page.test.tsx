@@ -732,21 +732,31 @@ describe("§52's filters (#79)", () => {
  * separation: the server renders every column, whatever the address says, and
  * nothing about columns reaches the API.
  */
-describe("§47's archived records, which §52's status filter makes reachable (#79)", () => {
-  it("names an archived resident without linking to a page that is not there", async () => {
+describe("§47's archived records, which §52's status filter makes reachable (#79, #97)", () => {
+  /**
+   * **This assertion was inverted by #97, deliberately** (CODING_STANDARDS
+   * 8.5).
+   *
+   * Until Phase 7 it read `not.toContain` and pinned #79's recorded decision:
+   * `findResident` excluded the soft-deleted, so `/residents/<id>` answered an
+   * archived resident with §85's `NOT_FOUND`, and a linked name would have been
+   * a table of names that all led to a 404. #97 is the ticket that closes that
+   * asymmetry — the record's own page now opens to exactly the readers who
+   * could already list it, so a row this table shows is a row whose page this
+   * caller can read, and the link is the correct rendering rather than a
+   * relaxation of the old one. The decision is argued at `findResident` and in
+   * `ResidentTable`'s own comment.
+   */
+  it("links an archived resident to the record, which #97 gave it a page for", async () => {
     const archived = row({ status: "ARCHIVED" });
 
     answeredWith([archived]);
 
     const rendered = await markup({ status: "ARCHIVED" });
 
-    // `findResident` excludes the soft-deleted, so `/residents/<id>` answers
-    // an archived resident with NOT_FOUND until Phase 7 owns that surface. The
-    // name is still on the row — it is how a person reads the record back —
-    // and it is not a link to a 404.
     expect(rendered).toContain("Juan Santos Dela Cruz Jr.");
     expect(rendered).toContain("Archived");
-    expect(rendered).not.toContain(`href="/residents/${archived.id}"`);
+    expect(rendered).toContain(`href="/residents/${archived.id}"`);
   });
 
   it("still links an active resident, which is every row of the ordinary registry", async () => {

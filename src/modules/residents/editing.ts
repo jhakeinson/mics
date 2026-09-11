@@ -1,5 +1,6 @@
 import type { SchemaDatabase } from "@/db/client";
 import type { ScopedRequestContext } from "@/lib/auth/tenant-request-context";
+import { AppError } from "@/lib/errors/app-error";
 import { writeAuditLog } from "@/modules/audit";
 
 import { auditableEditDiff } from "./auditable";
@@ -54,6 +55,16 @@ export const RESIDENT_UPDATED = "resident.updated";
  * detail is. A diff of `null` still writes the row, because that an actor
  * invoked the mutation is itself the auditable fact
  * (`@/modules/audit`'s writer).
+ *
+ * **An archived record is refused rather than corrected** (§47; #97). The lock
+ * reaches one now — the record's own page became readable, which is what #97
+ * opened — so the refusal is here, where the lifecycle question belongs, rather
+ * than hidden in a predicate that would answer it as "no such resident".
+ * `CONFLICT` and not `NOT_FOUND`: this caller can read the record, so its state
+ * is not something a refusal discloses, and "restore it first" is an answer
+ * they can act on. The screen matches it by offering no edit surface for an
+ * archived record, and the route refuses independently of the screen
+ * (CODING_STANDARDS 1.6).
  */
 export async function editResident(
   context: ScopedRequestContext,
@@ -66,6 +77,13 @@ export async function editResident(
 
     if (current === null) {
       return null;
+    }
+
+    if (current.archived !== null) {
+      throw new AppError("CONFLICT", {
+        detail: "An archived resident's record cannot be edited",
+        logFields: { residentId: id },
+      });
     }
 
     const updated = await updateResident(context, tx, current, patch);
