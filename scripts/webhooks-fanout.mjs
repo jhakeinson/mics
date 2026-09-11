@@ -239,14 +239,43 @@ server.listen(PORT, "127.0.0.1", () => {
     return;
   }
 
+  /*
+    `detached` so the relay leads its own process group, because killing it is
+    not one signal to one process: `clerk` on this machine is a node wrapper
+    that runs the platform binary as a *grandchild*, and a SIGTERM to the
+    wrapper leaves that grandchild holding the inbox. An orphaned relay is the
+    worst shape this can fail in — it keeps consuming the single-consumer
+    stream, forwards to a fan-out that is gone, and the next `pnpm webhooks` on
+    that token silently splits its deliveries with a ghost.
+
+    Found by testing: SIGTERM here left one `clerk webhooks listen` running.
+  */
   const relay = spawn(
     "clerk",
     ["webhooks", "listen", "--token", token, "--forward-to", `http://127.0.0.1:${PORT}/`],
-    { stdio: "inherit" },
+    { stdio: "inherit", detached: true },
   );
 
+  /**
+   * The whole group, so the grandchild goes too. The negative pid is what makes
+   * it the group rather than the leader; `kill` alone is per-process and would
+   * reproduce the leak above.
+   *
+   * Guarded because the group is already gone when this runs from the `exit`
+   * handler below, and `ESRCH` there is the ordinary case rather than a fault.
+   */
+  const stopRelay = () => {
+    if (relay.pid === undefined) return;
+
+    try {
+      process.kill(-relay.pid, "SIGTERM");
+    } catch {
+      relay.kill();
+    }
+  };
+
   const stop = () => {
-    relay.kill();
+    stopRelay();
     server.close();
     process.exit(0);
   };
