@@ -611,12 +611,16 @@ export async function listDuplicateCandidates(
  * screens.
  *
  * `pairInCirculation` matters more here than it does on the queue, and it is
- * the reason a confirmed pair can quietly leave this list: confirming is not
- * merging, so either record may be archived (§47) — or merged into a third by
- * a different pair — in the days between. The list withdraws the pair rather
- * than deciding it, so restoring the record brings the work back
- * (`lockDuplicateCandidate` applies the same predicate, which is what makes
- * the set an administrator can see and the set they can merge one set).
+ * the reason a confirmed pair can leave this list: confirming is not merging,
+ * so either record may be archived (§47) in the days between, and restoring it
+ * (§47's restore) brings the work back. What does *not* come back is a pair
+ * whose record a different merge absorbed first — a merged record has no
+ * transition back to `ACTIVE` — which is why `mergeDuplicateCandidate` settles
+ * such a pair as `MERGED` rather than leaving this predicate to hide it
+ * (`markCandidatesNamingResidentMerged`).
+ *
+ * `lockDuplicateCandidate` applies the same predicate, which is what makes the
+ * set an administrator can see and the set they can merge one set.
  */
 export async function listDuplicateMerges(
   context: ScopedRequestContext,
@@ -881,18 +885,26 @@ export async function markDuplicateCandidateDecided(
 }
 
 /**
- * Settles every *other* pending candidate that names the record a merge has
+ * Settles every *other* undecided candidate that names the record a merge has
  * just absorbed (§44, §53; #96).
  *
- * **A pair naming a merged-away record is work nobody can do.** The queue
- * withholds it — `pairInCirculation` drops a pair whose record has left the
+ * **A pair naming a merged-away record is work nobody can do.** Both lists
+ * withhold it — `pairInCirculation` drops a pair whose record has left the
  * register — so left alone it does not sit in front of a reviewer; it sits
- * *nowhere*, pending forever, and re-detection will never raise it again
- * because `notAlreadyDecided` looks only at the status. Meanwhile the question
- * it was raised about is still open, about the survivor. Marking it `MERGED`
- * is the honest close: the record this pair was about has been consolidated,
- * and the pair is resolved by that consolidation rather than by a judgement
- * nobody made.
+ * *nowhere*, and re-detection will never raise it again because
+ * `notAlreadyDecided` looks only at the status. Meanwhile the question it was
+ * raised about is still open, about the survivor. Marking it `MERGED` is the
+ * honest close: the record this pair was about has been consolidated, and the
+ * pair is resolved by that consolidation rather than by a judgement nobody
+ * made.
+ *
+ * **Both undecided states, not only `PENDING`.** A `CONFIRMED_DUPLICATE` pair
+ * naming the absorbed record is the worse of the two dead ends, because it is
+ * a merge somebody has already been told to do: it vanishes from
+ * `listDuplicateMerges`, `lockDuplicateCandidate` refuses it, and no path puts
+ * it back. `NOT_DUPLICATE` and `MERGED` are left alone, and that is the
+ * distinction — they are settled, so there is nothing here to settle, and
+ * touching them would overwrite a reviewer's name and time with this actor's.
  *
  * **It is not re-pointed at the survivor**, which is the obvious alternative
  * and the wrong one. A candidate carries a score, a threshold and the reasons
@@ -918,6 +930,15 @@ export async function markDuplicateCandidateDecided(
  * transition. It is the merge's transaction either way, so both rows commit
  * together or neither does (§84).
  *
+ * **No lock is taken here and none is needed**, which is not the reasoning
+ * `lockPair` applies to the two residents. This is a single `UPDATE`, so
+ * PostgreSQL takes and releases the row locks itself in one statement; there
+ * is no read this write depends on, so there is nothing to serialise against.
+ * Two merges reaching the same third candidate at once produce one update and
+ * one that matches nothing, which is the right outcome — the second's `where`
+ * no longer sees a `PENDING` or `CONFIRMED_DUPLICATE` row — and the candidate
+ * is reported by exactly the merge that closed it.
+ *
  * Returns the ids it closed, so §46's entry can name them: the actor is
  * accountable for candidates leaving the register, including the ones their
  * merge closed as a consequence rather than as its subject.
@@ -939,7 +960,10 @@ export async function markCandidatesNamingResidentMerged(
       tenantOwned(
         context,
         duplicateCandidates,
-        eq(duplicateCandidates.status, DUPLICATE_CANDIDATE_PENDING),
+        or(
+          eq(duplicateCandidates.status, DUPLICATE_CANDIDATE_PENDING),
+          eq(duplicateCandidates.status, DUPLICATE_CANDIDATE_CONFIRMED_DUPLICATE),
+        ),
         ne(duplicateCandidates.id, mergedCandidateId),
         or(
           eq(duplicateCandidates.residentAId, residentId),

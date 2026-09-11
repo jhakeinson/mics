@@ -152,6 +152,14 @@ const BARANGAY_ADMIN_GRANTS = [
   "org:resident:restore",
 ];
 const MUNICIPAL_ADMIN_GRANTS = [...BARANGAY_ADMIN_GRANTS];
+/**
+ * `org:duplicate:merge` without §51's contact grant — a combination §21.3 does
+ * not declare, asserted because the route's requirement must hold on its own
+ * rather than on the matrix happening to pair them (#96, §73).
+ */
+const MERGE_WITHOUT_CONTACT_GRANTS = BARANGAY_ADMIN_GRANTS.filter(
+  (grant) => grant !== "org:resident:update",
+);
 
 let sanRoqueId = "";
 let exampleCityId = "";
@@ -222,6 +230,16 @@ const asBarangayOneAdmin = () =>
     clerkUserId: "user_2barangay_one_admin",
     role: "org:barangay_admin",
     permissions: BARANGAY_ADMIN_GRANTS,
+    barangayId: barangayOne,
+  });
+
+const asMergerWithoutContactGrant = () =>
+  signIn({
+    host: SAN_ROQUE_HOST,
+    organizationId: SAN_ROQUE_ORG,
+    clerkUserId: "user_2merger_no_contact",
+    role: "org:barangay_admin",
+    permissions: MERGE_WITHOUT_CONTACT_GRANTS,
     barangayId: barangayOne,
   });
 
@@ -580,6 +598,22 @@ describe("who may merge two confirmed duplicates (§21.3, §33)", () => {
     await confirmedPair();
     await asBarangayOneEmployee();
 
+    expect((await outstanding()).status).toBe(403);
+  });
+
+  it("refuses a merger who may not see §51's mobile number", async () => {
+    const { candidateId, one } = await confirmedPair();
+
+    await asMergerWithoutContactGrant();
+
+    /*
+      §73, structurally: the comparison shows every §39 field including the
+      mobile number, and a merger who may not see one cannot choose between
+      two of them. Refused on both halves of the resource, because the screen
+      and the act are one authorizer.
+    */
+    expect((await comparison(candidateId)).status).toBe(403);
+    expect((await merge(candidateId, { survivorId: one, choices: {} })).status).toBe(403);
     expect((await outstanding()).status).toBe(403);
   });
 
@@ -986,6 +1020,36 @@ describe("what a merge leaves behind (§44, §47, §53; ADR-0006)", () => {
     expect((entry.previousValues as Record<string, unknown>).street).toBeNull();
   });
 
+  it("files a cross-barangay consolidation under no barangay at all (§46)", async () => {
+    const one = await resident({
+      municipalityId: sanRoqueId,
+      barangayId: barangayOne,
+      firstName: "Ben",
+      lastName: "Cruz",
+    });
+    const other = await resident({
+      municipalityId: sanRoqueId,
+      barangayId: poblacion,
+      firstName: "Ben",
+      lastName: "Cruz",
+    });
+    const candidateId = await candidate({ municipalityId: sanRoqueId, one, other });
+
+    await asMunicipalAdmin();
+    await merge(candidateId, { survivorId: one, choices: {} });
+
+    const [entry] = await mergeAuditRows();
+
+    /*
+      `null` and not the survivor's barangay: a consolidation reaching across
+      two units belongs to the municipality and to neither of them, which is
+      the same reading `reviewDuplicateCandidate` takes of the same pair.
+      Filing it under one would leave the other barangay's trail with nothing
+      saying its record left the register.
+    */
+    expect(entry!.barangayId).toBeNull();
+  });
+
   it("rolls the whole consolidation back when any part of it fails (§84)", async () => {
     const { candidateId, one, other } = await confirmedPair();
 
@@ -1067,6 +1131,21 @@ describe("the registry after a merge (§50, §51, §79; #91)", () => {
     expect(after.data?.total).toBe(before.data!.total - 1);
     expect(after.data?.residents.map((row) => row.id)).toContain(one);
     expect(after.data?.residents.map((row) => row.id)).not.toContain(other);
+  });
+
+  it("does not find the merged-away record through §51's search", async () => {
+    const { candidateId, one, other } = await confirmedPair();
+
+    await asBarangayOneAdmin();
+    await merge(candidateId, { survivorId: one, choices: { lastName: other, street: other } });
+
+    await asBarangayOneAdmin();
+    // Both records answered to this name before the merge — they are the same
+    // person — so a search is the read most likely to surface the absorbed row.
+    const found = await registry("?limit=100&search=Dela%20Cruz");
+
+    expect(found.data?.residents.map((row) => row.id)).toContain(one);
+    expect(found.data?.residents.map((row) => row.id)).not.toContain(other);
   });
 
   it("answers the merged-away id with the survivor rather than NOT_FOUND", async () => {
@@ -1169,6 +1248,63 @@ describe("the candidates a merge leaves behind (§44)", () => {
     await merge(candidateId, { survivorId: one, choices: { lastName: one, street: other } });
 
     expect((await candidateRow(dangling)).status).toBe("MERGED");
+  });
+
+  it("settles a confirmed candidate naming the merged-away record", async () => {
+    const { candidateId, one, other } = await confirmedPair();
+    const third = await resident({
+      municipalityId: sanRoqueId,
+      barangayId: barangayOne,
+      firstName: "Anna",
+      lastName: "Dela Cruz",
+    });
+    const alsoConfirmed = await candidate({
+      municipalityId: sanRoqueId,
+      one: other,
+      other: third,
+      status: "CONFIRMED_DUPLICATE",
+    });
+
+    await asBarangayOneAdmin();
+    const done = await merge(candidateId, {
+      survivorId: one,
+      choices: { lastName: one, street: other },
+    });
+
+    expect(done.body.data?.resolvedCandidateIds).toEqual([alsoConfirmed]);
+
+    /*
+      The worse of the two dead ends, and the reason the sweep is not only
+      `PENDING`: this is a merge somebody has already been told to do. Left
+      alone it vanishes from the outstanding merges, refuses every attempt with
+      a 404, and nothing ever puts it back.
+    */
+    expect((await candidateRow(alsoConfirmed)).status).toBe("MERGED");
+    expect((await outstanding()).body.data?.total).toBe(0);
+  });
+
+  it("leaves a candidate somebody has already settled alone", async () => {
+    const { candidateId, one, other } = await confirmedPair();
+    const third = await resident({
+      municipalityId: sanRoqueId,
+      barangayId: barangayOne,
+      firstName: "Anna",
+      lastName: "Dela Cruz",
+    });
+    const decided = await candidate({
+      municipalityId: sanRoqueId,
+      one: other,
+      other: third,
+      status: "NOT_DUPLICATE",
+    });
+
+    await asBarangayOneAdmin();
+    await merge(candidateId, { survivorId: one, choices: { lastName: one, street: other } });
+
+    // A reviewer's judgement, with their name and time on it. There is nothing
+    // here to settle, and overwriting it would attribute their decision to the
+    // administrator who merged.
+    expect((await candidateRow(decided)).status).toBe("NOT_DUPLICATE");
   });
 
   it("leaves a pending candidate naming the survivor alone", async () => {

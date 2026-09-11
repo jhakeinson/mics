@@ -142,7 +142,18 @@ const BARANGAY_EMPLOYEE_GRANTS = [
 ];
 /** §78's consolidator: reads the queue across barangays, judges nothing. */
 const MUNICIPAL_EMPLOYEE_GRANTS = ["org:resident:read", "org:duplicate:read"];
-const MUNICIPAL_ADMIN_GRANTS = [...BARANGAY_EMPLOYEE_GRANTS, "org:duplicate:merge"];
+/**
+ * `org:resident:update` is on this list beside the merge, and §21.3 puts it
+ * there: it is §51's contact grant, which `requireDuplicateMerger` requires
+ * alongside `org:duplicate:merge` because §53's comparison shows a resident's
+ * mobile number and a merger who may not see one cannot choose between two
+ * (#96, §73).
+ */
+const MUNICIPAL_ADMIN_GRANTS = [
+  ...BARANGAY_EMPLOYEE_GRANTS,
+  "org:resident:update",
+  "org:duplicate:merge",
+];
 
 let sanRoqueId = "";
 let exampleCityId = "";

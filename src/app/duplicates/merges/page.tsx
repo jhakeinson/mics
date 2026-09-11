@@ -19,8 +19,13 @@ export const metadata: Metadata = {
   description: "Confirmed duplicates waiting to be consolidated.",
 };
 
-/** The path this screen's own window is applied to. */
+/** The address this screen's own window is applied to — its links and its
+ * pagination. */
 const MERGES_PATH = "/duplicates/merges";
+
+/** The route it reads, which is a different path and not this one with a
+ * prefix: a page that fetched its own address would re-enter itself. */
+const MERGES_API_PATH = "/api/duplicates/merges";
 
 /**
  * The consolidations still to do (PRD §44, §53, §33, §82; ADR-0006; #96) —
@@ -74,7 +79,7 @@ export default async function DuplicateMergesPage({
   // not cover the capability's state, so an entry written while
   // `duplicate_detection` was on would outlive the write that turned it off.
   const merges = await serverApiFetch<DuplicateQueuePayload>(
-    `${MERGES_PATH}${duplicateQueueParams(query)}`,
+    `${MERGES_API_PATH}${duplicateQueueParams(query)}`,
     { cache: "no-store" },
   );
 

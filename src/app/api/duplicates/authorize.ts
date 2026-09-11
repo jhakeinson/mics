@@ -7,6 +7,7 @@ import {
 import { hasPermission, requirePermission } from "@/lib/authorization/permissions";
 import { DUPLICATE_DETECTION_FLAG } from "@/modules/duplicates";
 import { requireFeature } from "@/modules/feature-flags";
+import { RESIDENT_CONTACT_PERMISSION } from "@/modules/residents/contact";
 
 /**
  * What §44's review queue and §53's merge require of a caller, in §62's and
@@ -117,6 +118,18 @@ export async function requireDuplicateReviewer(
  * what proves the flag granted nothing (§33, ADR-0013,
  * CODING_STANDARDS 1.5).
  *
+ * **`RESIDENT_CONTACT_PERMISSION` is required beside it, and that is §73
+ * rather than a second rule this file invented.** A merge is a field-by-field
+ * choice over every field §39 has, and one of them is §51's mobile number —
+ * which the registry discloses only to holders of that grant
+ * (`maySeeMobileNumber`, `@/modules/residents/contact`). A merger who may not
+ * see it cannot choose between two of them, so either the screen would ask
+ * them about a field it could not show or the server would resolve it for
+ * them; both are worse than the refusal. Requiring it keeps §73's rule
+ * structural instead of resting on the observation that §21.3 happens to give
+ * both to the same two roles — and because it does, this refuses nobody the
+ * matrix means to allow.
+ *
  * `requireScope` and not `requireBarangayScope`, for the reviewer's reason:
  * the scope is a predicate over the pair's two residents rather than a
  * barangay to write into, so a municipality-wide administrator is the actor
@@ -129,6 +142,7 @@ export async function requireDuplicateMerger(
   const tenant = requireTenant(context);
 
   requirePermission(tenant, "org:duplicate:merge");
+  requirePermission(tenant, RESIDENT_CONTACT_PERMISSION);
 
   const scoped = requireScope(tenant);
 
@@ -176,5 +190,11 @@ export function mayReviewDuplicates(context: RequestContext): boolean {
  * the same caller on their own checks (§63).
  */
 export function mayMergeDuplicates(context: RequestContext): boolean {
-  return hasPermission(context, "org:duplicate:merge") && context.scope !== null;
+  return (
+    hasPermission(context, "org:duplicate:merge") &&
+    // The contact grant too, because the route requires it — see
+    // `requireDuplicateMerger` for why §73 makes it part of merging.
+    hasPermission(context, RESIDENT_CONTACT_PERMISSION) &&
+    context.scope !== null
+  );
 }

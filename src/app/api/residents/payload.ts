@@ -143,20 +143,12 @@ export function residentPayload(
     classification: ResidentClassification;
   },
 ): ResidentPayload {
-  // `mergedIntoId` is destructured only to keep it out of `rest`: §44's
-  // pointer is lifecycle machinery the route has already resolved, and the
-  // type above says why it does not travel.
-  const {
-    mobileNumber,
-    createdAt,
-    updatedAt,
-    archived,
-    mergedIntoId,
-    ...rest
-  } = record;
+  // `mergedIntoId` is bound only to keep it out of `rest`, which the `void`
+  // below states rather than leaving to a reader: the type above says why §44's
+  // pointer does not travel.
+  const { mobileNumber, createdAt, updatedAt, archived, mergedIntoId, ...rest } =
+    record;
 
-  // The discard, stated: the binding above exists to keep §44's pointer out of
-  // `rest`, and `void` is what says so to a reader and to the linter alike.
   void mergedIntoId;
 
   return {

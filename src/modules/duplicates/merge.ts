@@ -200,11 +200,21 @@ export async function mergeDuplicateCandidate(
         disagree about which of them survived.
       */
       entityId: merged.id,
-      // The event happened *to* a resident, so §46's scope is the record's own
-      // and not the actor's — a municipal administrator merging two records of
-      // one barangay files the event there, which is where somebody reading
-      // that barangay's trail would look for it.
-      barangayId: merged.barangayId,
+      /*
+        The barangay the event happened *in*, which is the records' and not the
+        actor's: a municipal administrator merging two records of one barangay
+        files the event there, which is where somebody reading that barangay's
+        trail would look for it.
+
+        `null` when the two records are in different barangays, which is
+        `reviewDuplicateCandidate`'s rule applied to the same shape of event
+        and for its reason: a consolidation reaching across two units belongs
+        to the municipality and to neither of them, and filing it under the
+        survivor's alone would put it in a trail that owns half of it while
+        leaving the absorbed record's barangay with no entry saying its record
+        left the register.
+      */
+      barangayId: mergeBarangay(merged, withdrawn),
       action: RESIDENT_MERGED,
       diff: buildAuditDiff(
         {
@@ -412,7 +422,7 @@ function chosenValues(
   const values: Partial<Pick<ResidentRecord, ResidentMergeField>> = {};
 
   for (const field of RESIDENT_MERGE_FIELDS) {
-    take(values, field, sourceFor(survivor, mergedAway, choices, field));
+    copyField(values, field, sourceFor(survivor, mergedAway, choices, field));
   }
 
   return values;
@@ -429,7 +439,7 @@ function chosenValues(
  * and a cast is exactly what must not stand between §39's enums and the column
  * they are written to. Bound to one key at a time, it is checkable.
  */
-function take<F extends ResidentMergeField>(
+function copyField<F extends ResidentMergeField>(
   values: Partial<Pick<ResidentRecord, F>>,
   field: F,
   source: ResidentRecord,
@@ -521,4 +531,21 @@ function agreedFields(
   );
 
   return RESIDENT_MERGE_FIELDS.filter((field) => !contested.has(field));
+}
+
+/**
+ * The barangay §46 files a merge under: the records', when the two share one.
+ *
+ * `null` for a cross-barangay consolidation, which is not a gap — it is the
+ * statement that the event belongs to the municipality rather than to either
+ * unit. `pairBarangay` in `./review.ts` is the same rule about the same pair,
+ * and the two agree deliberately: a reviewer's judgement and the merge that
+ * follows it are filed in the same place, so reading one barangay's trail
+ * shows both halves of a consolidation or neither.
+ */
+function mergeBarangay(
+  survivor: ResidentRecord,
+  mergedAway: ResidentRecord,
+): string | null {
+  return survivor.barangayId === mergedAway.barangayId ? survivor.barangayId : null;
 }
