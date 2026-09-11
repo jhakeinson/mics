@@ -2,7 +2,11 @@ import type { SchemaDatabase } from "@/db/client";
 import { serverEnv } from "@/lib/env";
 import type { TenantRequestContext } from "@/lib/auth/tenant-request-context";
 import { requestLogger } from "@/lib/logging/server";
-import { listApplicableSettings, type SystemSettingRecord } from "@/modules/settings";
+import {
+  decideSetting,
+  listApplicableSettings,
+  type DecidedSetting,
+} from "@/modules/settings";
 
 import { residentCalendarToday } from "./calendar";
 import {
@@ -12,7 +16,8 @@ import {
 } from "./classification";
 
 /**
- * Where §40's thresholds come from for one municipality (PRD §40; #75, #76).
+ * Where §40's thresholds come from for one municipality (PRD §40; #75, #76,
+ * #98).
  *
  * Three layers, most specific first:
  *
@@ -83,45 +88,6 @@ export type ResolvedClassificationThresholds = {
 };
 
 /**
- * The deciding row for one key, taking the tenant's own over the platform's,
- * and ignoring a row whose value is not a threshold.
- *
- * The rows arrive platform-first from `listApplicableSettings`, so the last
- * usable one wins. A malformed value is skipped rather than thrown on: this is
- * on the read path of every resident, and one bad row must not take a
- * municipality's registry down — it falls through to the layer behind it,
- * which is the same behaviour as having written no row at all. The reason it
- * is not silent is what it returns beside the value: the scopes it refused,
- * for the caller to log.
- */
-function thresholdFrom(
-  rows: readonly SystemSettingRecord[],
-  key: string,
-): { decided: ResolvedThreshold | null; rejected: string[] } {
-  let decided: ResolvedThreshold | null = null;
-  const rejected: string[] = [];
-
-  for (const row of rows) {
-    if (row.key !== key) {
-      continue;
-    }
-
-    const parsed = classificationThresholdValue.safeParse(row.value);
-
-    if (parsed.success) {
-      decided = {
-        value: parsed.data,
-        source: row.municipalityId === null ? "PLATFORM" : "MUNICIPALITY",
-      };
-    } else {
-      rejected.push(row.municipalityId === null ? `${key} (platform)` : key);
-    }
-  }
-
-  return { decided, rejected };
-}
-
-/**
  * §40's thresholds for the hostname-resolved tenant, with the layer each came
  * from (#76).
  *
@@ -145,8 +111,12 @@ export async function resolveClassificationThresholds(
   );
 
   const environment = serverEnv();
-  const minor = thresholdFrom(rows, MINOR_MAX_AGE_SETTING);
-  const senior = thresholdFrom(rows, SENIOR_MIN_AGE_SETTING);
+  // The rows are folded by `@/modules/settings`, which knows the table's two
+  // layers and nothing about what an age is: the schema below is §40's, and
+  // the layer behind both rows — the environment — is named here because it is
+  // §40's too (#98 generalized this; see `decideSetting`).
+  const minor = decideSetting(rows, MINOR_MAX_AGE_SETTING, classificationThresholdValue);
+  const senior = decideSetting(rows, SENIOR_MIN_AGE_SETTING, classificationThresholdValue);
 
   const rejected = [...minor.rejected, ...senior.rejected];
 
@@ -163,14 +133,22 @@ export async function resolveClassificationThresholds(
   }
 
   return {
-    minorMaxAge: minor.decided ?? fromEnvironment(environment.RESIDENT_MINOR_MAX_AGE),
-    seniorMinAge: senior.decided ?? fromEnvironment(environment.RESIDENT_SENIOR_MIN_AGE),
+    minorMaxAge: resolvedThreshold(minor.decided, environment.RESIDENT_MINOR_MAX_AGE),
+    seniorMinAge: resolvedThreshold(senior.decided, environment.RESIDENT_SENIOR_MIN_AGE),
   };
 }
 
-/** The last layer, which is configuration rather than a row (§40, ADR-0020). */
-function fromEnvironment(value: number): ResolvedThreshold {
-  return { value, source: "ENVIRONMENT" };
+/**
+ * One key's answer: the row that decided it, or the last layer, which is
+ * configuration rather than a row (§40, ADR-0020).
+ */
+function resolvedThreshold(
+  decided: DecidedSetting<number> | null,
+  fromEnvironment: number,
+): ResolvedThreshold {
+  return decided === null
+    ? { value: fromEnvironment, source: "ENVIRONMENT" }
+    : { value: decided.value, source: decided.layer };
 }
 
 /** The pair as the arithmetic wants it: two numbers, no provenance. */

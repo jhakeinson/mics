@@ -25,12 +25,10 @@ import {
  * supplies the tenant predicate and the write lock, which are properties of
  * the table and of no key.
  *
- * **The tenant is the hostname-resolved one and there is no parameter that
- * could name another.** Not in this function's signature, not in the contract
- * it parses, not in the route's path. An administrator who sends a
- * `municipalityId` is not refused by name — zod strips what the schema does
- * not name, and they are served their own municipality (§14,
- * CODING_STANDARDS 1.1).
+ * The tenant is the hostname-resolved one and there is no parameter that could
+ * name another — in this signature, in the contract it parses or in the
+ * route's path — for the reasons `updateClassificationThresholds` sets out
+ * (§14, CODING_STANDARDS 1.1).
  *
  * The thirteen rows and their audit row commit or roll back together (§84,
  * CODING_STANDARDS 4.2), and that matters more here than the size of the
@@ -92,11 +90,10 @@ function auditableScoring(
  * Sets §42's threshold and every weight for the caller's own municipality, and
  * records the change (§42, §46, §84).
  *
- * Every key, always. The contract refuses a request naming a subset
- * (`duplicateScoringInput`), so this cannot be reached with half a
- * configuration, and the rows move inside one transaction — a detection run
- * that resolved them either side of a partial write would score a candidate
- * against a set of weights that never existed.
+ * Every key, always: the contract refuses a subset, so this cannot be reached
+ * with half a configuration, and the rows move inside one transaction — a
+ * detection run that resolved them either side of a partial write would score
+ * a candidate against a set of weights that never existed.
  *
  * The values arrive already validated: each weight is a whole number within
  * `MAX_DUPLICATE_WEIGHT`, the floor is a similarity the retrieval query would

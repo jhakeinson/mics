@@ -16,6 +16,7 @@ import {
   type DuplicateScoringInput,
 } from "@/modules/duplicates/configuration";
 import { DUPLICATE_SIGNALS } from "@/modules/duplicates/contract";
+import { scoreDuplicate } from "@/modules/duplicates/scoring";
 import {
   duplicateScoringSeeds,
   duplicateWeightSetting,
@@ -146,6 +147,32 @@ describe("a cutoff nothing could reach", () => {
    */
   it("totals §42's defaults at the number their argument claims", () => {
     expect(maximumDuplicateScore(DEFAULT_DUPLICATE_WEIGHTS)).toBe(112);
+  });
+
+  /**
+   * The correspondence the arithmetic depends on, driven through the scorer
+   * rather than restated: `EXCLUSIVE_SIGNAL_TIERS` is a copy of what
+   * `nameTier` and `dateOfBirthTier` do, and a third tier added there would
+   * silently make this total unreachable — which is a cutoff
+   * `unreachableDuplicateThreshold` would then wrongly accept.
+   */
+  it("is a score two identical residents actually reach", () => {
+    const resident = {
+      firstName: "Juan",
+      middleName: "Santos",
+      lastName: "Dela Cruz",
+      dateOfBirth: "1990-01-15",
+      sex: "MALE" as const,
+      barangayId: "00000000-0000-7000-8000-000000000001",
+      purokSitio: "Purok 2",
+      houseNumber: "12",
+      street: "Rizal Street",
+      mobileNumber: "09171234567",
+    };
+
+    expect(scoreDuplicate(resident, resident, DEFAULT_DUPLICATE_SCORING).score).toBe(
+      maximumDuplicateScore(DEFAULT_DUPLICATE_WEIGHTS),
+    );
   });
 
   it("counts only the heavier end of each exclusive tier", () => {

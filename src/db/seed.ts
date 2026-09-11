@@ -59,11 +59,7 @@ export const PLATFORM_SETTINGS: readonly NewSystemSetting[] = [
   // the arguments for them stay in the one file that holds both
   // (`@/modules/duplicates/configuration`) and no key is spelled twice — the
   // write half seeds a municipality's own rows through the same function.
-  ...duplicateScoringSeeds(DEFAULT_DUPLICATE_SCORING).map((seed) => ({
-    key: seed.key,
-    value: seed.value,
-    description: seed.description,
-  })),
+  ...duplicateScoringSeeds(DEFAULT_DUPLICATE_SCORING),
 ];
 
 /**

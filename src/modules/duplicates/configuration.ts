@@ -2,7 +2,7 @@ import { z } from "zod";
 
 import { RESIDENT_NAME_SIMILARITY_THRESHOLD } from "@/modules/residents/search";
 
-import { DUPLICATE_SIGNALS, type DuplicateSignal } from "./contract";
+import { DUPLICATE_SIGNALS, signalRecord, type DuplicateSignal } from "./contract";
 
 /**
  * The one place §42's numbers are written down, and the argument for each
@@ -319,9 +319,7 @@ export const duplicateWeightValue = z.number().int().min(0).max(MAX_DUPLICATE_WE
  * and not this schema (ADR-0021's shape, one table over).
  */
 export const MAX_DUPLICATE_THRESHOLD = maximumDuplicateScore(
-  Object.fromEntries(
-    DUPLICATE_SIGNALS.map((signal) => [signal, MAX_DUPLICATE_WEIGHT]),
-  ) as Record<DuplicateSignal, number>,
+  signalRecord(() => MAX_DUPLICATE_WEIGHT),
 );
 
 export const duplicateThresholdValue = z.number().int().min(0).max(MAX_DUPLICATE_THRESHOLD);

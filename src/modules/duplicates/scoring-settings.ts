@@ -1,11 +1,10 @@
-import type { z } from "zod";
-
 import type { SchemaDatabase } from "@/db/client";
 import type { TenantRequestContext } from "@/lib/auth/tenant-request-context";
 import { requestLogger } from "@/lib/logging/server";
 import {
+  decideSetting,
   listApplicableSettings,
-  type SystemSettingRecord,
+  type DecidedSetting,
   type TenantSettingSeed,
 } from "@/modules/settings";
 
@@ -16,7 +15,7 @@ import {
   nameSimilarityFloorValue,
   type DuplicateScoringConfiguration,
 } from "./configuration";
-import { DUPLICATE_SIGNALS, type DuplicateSignal } from "./contract";
+import { DUPLICATE_SIGNALS, signalRecord, type DuplicateSignal } from "./contract";
 
 /**
  * Where §42's threshold and weights come from for one municipality (PRD §41,
@@ -130,47 +129,19 @@ export type ResolvedDuplicateScoring = {
 };
 
 /**
- * The deciding row for one key, taking the tenant's own over the platform's,
- * and ignoring a row whose value the key's own schema refuses.
+ * One key's answer: the row that decided it, or §42's compiled-in number.
  *
- * The rows arrive platform-first from `listApplicableSettings`, so the last
- * usable one wins. A malformed value is skipped rather than thrown on: this is
- * on the path of every registration, and one bad row must not refuse a clerk's
- * resident — it falls through to the layer behind it, which is the same
- * behaviour as having written no row at all. What it returns beside the value
- * is the scopes it refused, for the caller to log.
+ * The last layer is named here and not in `decideSetting`, because it is this
+ * feature's rather than the table's — §40's keys fall through to the
+ * environment and these fall through to `./configuration.ts`.
  */
-function settingFrom(
-  rows: readonly SystemSettingRecord[],
-  key: string,
-  schema: z.ZodType<number>,
-): { decided: ResolvedDuplicateValue | null; rejected: string[] } {
-  let decided: ResolvedDuplicateValue | null = null;
-  const rejected: string[] = [];
-
-  for (const row of rows) {
-    if (row.key !== key) {
-      continue;
-    }
-
-    const parsed = schema.safeParse(row.value);
-
-    if (parsed.success) {
-      decided = {
-        value: parsed.data,
-        source: row.municipalityId === null ? "PLATFORM" : "MUNICIPALITY",
-      };
-    } else {
-      rejected.push(row.municipalityId === null ? `${key} (platform)` : key);
-    }
-  }
-
-  return { decided, rejected };
-}
-
-/** The last layer, which is a compiled-in number rather than a row (§42). */
-function compiledIn(value: number): ResolvedDuplicateValue {
-  return { value, source: "COMPILED_IN" };
+function resolvedValue(
+  decided: DecidedSetting<number> | null,
+  compiledIn: number,
+): ResolvedDuplicateValue {
+  return decided === null
+    ? { value: compiledIn, source: "COMPILED_IN" }
+    : { value: decided.value, source: decided.layer };
 }
 
 /**
@@ -195,15 +166,15 @@ export async function resolveDuplicateScoring(
 ): Promise<ResolvedDuplicateScoring> {
   const rows = await listApplicableSettings(context, db, DUPLICATE_SCORING_SETTINGS);
 
-  const threshold = settingFrom(rows, DUPLICATE_THRESHOLD_SETTING, duplicateThresholdValue);
-  const floor = settingFrom(
+  const threshold = decideSetting(rows, DUPLICATE_THRESHOLD_SETTING, duplicateThresholdValue);
+  const floor = decideSetting(
     rows,
     DUPLICATE_NAME_SIMILARITY_FLOOR_SETTING,
     nameSimilarityFloorValue,
   );
   const weights = DUPLICATE_SIGNALS.map(
     (signal) =>
-      [signal, settingFrom(rows, duplicateWeightSetting(signal), duplicateWeightValue)] as const,
+      [signal, decideSetting(rows, duplicateWeightSetting(signal), duplicateWeightValue)] as const,
   );
 
   const rejected = [
@@ -223,16 +194,20 @@ export async function resolveDuplicateScoring(
     });
   }
 
+  const decided = new Map(weights);
+
   return {
-    weights: Object.fromEntries(
-      weights.map(([signal, resolved]) => [
-        signal,
-        resolved.decided ?? compiledIn(DEFAULT_DUPLICATE_SCORING.weights[signal]),
-      ]),
-    ) as Record<DuplicateSignal, ResolvedDuplicateValue>,
-    threshold: threshold.decided ?? compiledIn(DEFAULT_DUPLICATE_SCORING.threshold),
-    nameSimilarityFloor:
-      floor.decided ?? compiledIn(DEFAULT_DUPLICATE_SCORING.nameSimilarityFloor),
+    weights: signalRecord((signal) =>
+      resolvedValue(
+        decided.get(signal)!.decided,
+        DEFAULT_DUPLICATE_SCORING.weights[signal],
+      ),
+    ),
+    threshold: resolvedValue(threshold.decided, DEFAULT_DUPLICATE_SCORING.threshold),
+    nameSimilarityFloor: resolvedValue(
+      floor.decided,
+      DEFAULT_DUPLICATE_SCORING.nameSimilarityFloor,
+    ),
   };
 }
 
@@ -250,9 +225,7 @@ export function duplicateScoringConfiguration(
   resolved: ResolvedDuplicateScoring,
 ): DuplicateScoringConfiguration {
   return {
-    weights: Object.fromEntries(
-      DUPLICATE_SIGNALS.map((signal) => [signal, resolved.weights[signal].value]),
-    ) as Record<DuplicateSignal, number>,
+    weights: signalRecord((signal) => resolved.weights[signal].value),
     threshold: resolved.threshold.value,
     nameSimilarityFloor: resolved.nameSimilarityFloor.value,
   };

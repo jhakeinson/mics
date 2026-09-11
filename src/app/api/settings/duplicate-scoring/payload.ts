@@ -6,7 +6,7 @@ import type {
   ResolvedDuplicateScoring,
   ResolvedDuplicateValue,
 } from "@/modules/duplicates/scoring-settings";
-import { DUPLICATE_SIGNALS, type DuplicateSignal } from "@/modules/duplicates/contract";
+import { signalRecord, type DuplicateSignal } from "@/modules/duplicates/contract";
 
 /**
  * §42's tuning on the wire (PRD §42, §58; #98).
@@ -46,9 +46,7 @@ export function duplicateScoringPayload(
   resolved: ResolvedDuplicateScoring,
 ): DuplicateScoringPayload {
   return {
-    weights: Object.fromEntries(
-      DUPLICATE_SIGNALS.map((signal) => [signal, valuePayload(resolved.weights[signal])]),
-    ) as Record<DuplicateSignal, DuplicateScoringValuePayload>,
+    weights: signalRecord((signal) => valuePayload(resolved.weights[signal])),
     threshold: valuePayload(resolved.threshold),
     nameSimilarityFloor: valuePayload(resolved.nameSimilarityFloor),
   };

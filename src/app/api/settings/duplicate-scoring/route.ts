@@ -50,12 +50,9 @@ export const GET = apiRoute(async (context) => {
 });
 
 /**
- * `PUT` and not `PATCH`, for ADR-0021's reason over a larger set: the one rule
- * this write adds is that the cutoff must be reachable, and that is a property
- * of the threshold *and* the eleven weights together. A patch naming one of
- * them would be judged against whatever the others happen to be in the
- * database — a refusal whose cause the caller cannot see, on a stored set the
- * read path does not guarantee coherent.
+ * `PUT` and not `PATCH`, which is §40's shape and is argued where the contract
+ * is — see `duplicateScoringInput`: the one rule this write adds is over the
+ * whole set, so a request naming part of it could not be judged.
  *
  * `transactionalDb()` and not the pooled client: the thirteen settings rows
  * and their audit row share one transaction, which the `neon-http` driver
@@ -72,10 +69,9 @@ export const PUT = apiRoute(async (context, request) => {
   // Two steps rather than one schema, in the shape §40's pair takes: a zod
   // message is authored against a schema and stays in the log
   // (`src/lib/errors/map.ts`), while the reachability rule is ours and travels
-  // as `fieldErrors` — which is exactly the exception ADR-0015 carved out, a
-  // refusal the form cannot attach to an input being a message nobody can act
-  // on. There is still one statement of the rule: `unreachableDuplicateThreshold`
-  // is what an editor calls too.
+  // as `fieldErrors` — ADR-0015's exception, because a refusal the form cannot
+  // attach to an input is a message nobody can act on. There is still one
+  // statement of the rule: an editor calls the same function.
   const input = duplicateScoringInput.parse(await readJsonBody(request));
   const refusal = unreachableDuplicateThreshold(input);
 
