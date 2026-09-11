@@ -994,6 +994,9 @@ describe("§83's indexes are on the table, not only in the schema file", () => {
         "residents_municipality_id_status_idx",
         "residents_last_name_idx",
         "residents_normalized_name_trgm_idx",
+        // #81's, which is what §50's list total is answered from rather than
+        // one of §83's own — see `docs/runbooks/scale-proof.md`.
+        "residents_municipality_id_barangay_id_not_deleted_idx",
         // §60's scoped unique, which is also the index the code is looked up
         // by (§51's "Resident ID" search field).
         "residents_municipality_id_resident_code_key",
@@ -1005,5 +1008,17 @@ describe("§83's indexes are on the table, not only in the schema file", () => {
     // similarity queries §42 and §51 are built on.
     expect(byName.get("residents_normalized_name_trgm_idx")).toContain("USING gin");
     expect(byName.get("residents_normalized_name_trgm_idx")).toContain("gin_trgm_ops");
+    /*
+      #81's is a *partial* index specifically, and for the same reason: the
+      whole point of it is that `deleted_at is null` is the index's own
+      predicate, so the list's total is answered without visiting the heap. A
+      full index over the same two columns would exist, satisfy the name check
+      above, and leave the count doing what #80 found it doing. This is the
+      gate's copy of that claim — `pnpm test:scale` reads the plan, and it does
+      not run here.
+    */
+    expect(
+      byName.get("residents_municipality_id_barangay_id_not_deleted_idx"),
+    ).toContain("WHERE (deleted_at IS NULL)");
   });
 });

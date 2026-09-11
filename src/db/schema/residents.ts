@@ -266,6 +266,51 @@ export const residents = pgTable(
       table.status,
     ),
     /**
+     * **The index §50's total is answered from** — #80's first finding, fixed
+     * (#81, PRD §50, §82, §83).
+     *
+     * A list page is two statements, and this is the one for the second. The
+     * page of rows stops after twenty and reaches them through
+     * `residents_last_name_idx`; the total has to find *every* row the
+     * predicate matches, and for an unfiltered read that predicate is the
+     * tenant and `deleted_at is null` and nothing else (`residentLifecycle`).
+     * None of the indexes above can answer that: each of them can find the
+     * tenant's rows by its leading column, but not one holds `deleted_at`, so
+     * every row found needs a heap visit to be tested — which is more
+     * expensive than reading the table, and the planner was right to read the
+     * table instead.
+     *
+     * **What made that worth an index rather than a note is that the cost was
+     * the whole table's and not the tenant's.** #80 measured a sequential scan
+     * reading 15,000 rows to count 9,697, so one large municipality slowed the
+     * first list page of every *other* municipality on the deployment. The
+     * partial index removes that coupling: the rows it holds are the tenant's
+     * own, and the count is an index-only scan over them — `Heap Fetches: 0`,
+     * because `deleted_at is null` is the index's own predicate and nothing is
+     * left to recheck.
+     *
+     * **The barangay is the second column because it was measured and not
+     * assumed.** A barangay actor's total carries `barangay_id` too —
+     * `actorScoped` adds it to every read — so `(municipality_id)` alone was
+     * the other candidate, and it answers that count no better than the
+     * indexes above do. The pair answers both, from the index alone, and costs
+     * nothing extra in pages for the second column. The two candidates' plans
+     * and figures are in `docs/runbooks/scale-proof.md`, which is where they
+     * belong rather than copied here; `pnpm test:scale` holds both counts to
+     * the index by name, so the column has a test to lose if it stops earning
+     * its place.
+     *
+     * **It does not replace `(municipality_id, barangay_id)` above.** That one
+     * is not partial, so it is what serves a read of the *archived* rows,
+     * where `deleted_at is null` is precisely the predicate that does not hold
+     * (§47, `residentLifecycle`). Dropping it would be a decision about Phase
+     * 7's archive screens taken on evidence from queries that never ask for
+     * one.
+     */
+    index("residents_municipality_id_barangay_id_not_deleted_idx")
+      .on(table.municipalityId, table.barangayId)
+      .where(sql`${table.deletedAt} is null`),
+    /**
      * §52's registration and update date ranges, which #79 made filterable
      * and §83 asks for by name.
      *

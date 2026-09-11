@@ -1,0 +1,24 @@
+-- §50's list total, given an index it can be answered from alone (#81, #80's
+-- first finding).
+--
+-- A list page is two statements. The page of rows stops after twenty and
+-- reaches them through `residents_last_name_idx`; the total has to find every
+-- row the predicate matches, and for an unfiltered read that predicate is the
+-- tenant and `deleted_at is null`. No index this table already carries can
+-- answer it — each finds the tenant's rows by its leading column, none holds
+-- `deleted_at`, so every row found needs a heap visit to be tested and the
+-- planner is right to read the table instead.
+--
+-- #80 measured that as a sequential scan reading all 15,000 rows of a test
+-- population to count one municipality's 9,697, which is why this is an index
+-- and not a note: the cost is linear in the whole table rather than in the
+-- tenant's slice of it, so one large municipality slows the first list page of
+-- every other municipality on the deployment. With this index the count is an
+-- index-only scan over the tenant's own entries and touches the heap not at
+-- all, because the partial predicate is the index's own.
+--
+-- `src/db/schema/residents.ts` is the argument for the shape — why the
+-- barangay is the second column, and why this does not replace
+-- `residents_municipality_id_barangay_id_idx` — and
+-- `docs/runbooks/scale-proof.md` holds the plans and the figures.
+CREATE INDEX "residents_municipality_id_barangay_id_not_deleted_idx" ON "residents" USING btree ("municipality_id","barangay_id") WHERE "residents"."deleted_at" is null;
