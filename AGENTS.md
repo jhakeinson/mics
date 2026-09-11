@@ -38,6 +38,7 @@ pnpm test:run           # both Vitest projects; needs the test database up
 pnpm test:unit          # tests/unit; no database, no environment
 pnpm test:integration   # tests/integration; needs the test database up
 
+pnpm test:scale         # tests/scale; the registry's query plans at 10,000 residents
 pnpm test:e2e           # tests/e2e in Playwright; starts the app itself
 pnpm test:e2e:headed    # the same run, in a visible browser
 pnpm test:e2e:ui        # Playwright's watch UI
@@ -83,6 +84,16 @@ while the relay was down.
 An empty database reaches a working local state with `pnpm db:migrate && pnpm
 db:seed`. The test database gets there on its own: `tests/global-setup.ts`
 applies the same migrations before the suite runs.
+
+`pnpm test:scale` is #80's scale proof and is not in `pnpm test:run` either:
+it seeds fifteen thousand residents and reads PostgreSQL's plans for §50's
+list, §51's search and §52's filters, so it runs deliberately against a warm
+local database rather than in the gate's service container. It has its own
+configuration (`vitest.scale.config.mts`) for that reason, and
+`docs/runbooks/scale-proof.md` is how to run it and what it found — including
+two findings that are **not** fixed: the unfiltered list's total is a
+sequential scan of the whole `residents` table, and a bulk load costs the
+`pg_trgm` indexes their place in the plan until the table is vacuumed.
 
 `pnpm test:run` does not include the browser suite, and neither does the
 pull-request gate. Playwright needs its engine once per machine — `pnpm exec
