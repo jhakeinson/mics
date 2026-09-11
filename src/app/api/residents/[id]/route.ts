@@ -4,7 +4,6 @@ import { apiSuccess } from "@/lib/api/response";
 import { apiRoute } from "@/lib/api/route";
 import { uuidRouteParam } from "@/lib/api/route-params";
 import { revalidateTenantCache } from "@/lib/api/tenant-cache";
-import { AppError } from "@/lib/errors/app-error";
 import { editResident, findResident, resolveClassificationBasis } from "@/modules/residents";
 import { classifyOnBasis } from "@/modules/residents/classification";
 import { updateResidentInput } from "@/modules/residents/contract";
@@ -15,6 +14,7 @@ import {
   requireResidentReader,
 } from "../authorize";
 import { residentPayload, type ResidentPayload } from "../payload";
+import { missingResident } from "../refusal";
 
 /**
  * One resident of the tenant's own (PRD §39, §79).
@@ -53,12 +53,7 @@ export const GET = apiRoute(
     const resident = await findResident(scoped, db, id);
 
     if (resident === null) {
-      // The detail names the id for the operator; the caller is told only what
-      // `NOT_FOUND` says, which is the same thing either way (§85).
-      throw new AppError("NOT_FOUND", {
-        detail: "No resident with that id is within this actor's scope",
-        logFields: { residentId: id },
-      });
+      throw missingResident(id);
     }
 
     // After the refusal, so an id naming nothing costs no settings read.
@@ -115,10 +110,7 @@ export const PATCH = apiRoute(
     const resident = await editResident(scoped, transactionalDb(), id, patch);
 
     if (resident === null) {
-      throw new AppError("NOT_FOUND", {
-        detail: "No resident with that id is within this actor's scope",
-        logFields: { residentId: id },
-      });
+      throw missingResident(id);
     }
 
     // After the transaction, for the reason `POST /api/residents` gives. The

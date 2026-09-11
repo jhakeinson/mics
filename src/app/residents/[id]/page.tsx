@@ -29,7 +29,15 @@ export const metadata: Metadata = {
  * The edit surface is offered from here and only when §21.3 allows it — and
  * it is absent, rather than disabled, for everybody else. A municipality
  * without the capability never reaches this line at all, so the link goes
- * with the page (§33; #74).
+ * with the page (§33; #74). §47's archive and restore are offered the same
+ * way and on their own two permissions, and which of the pair appears is the
+ * *record's* state rather than the caller's (§47; #97).
+ *
+ * **An archived record has a page here, which it did not before #97.**
+ * `findResident` excluded the soft-deleted until Phase 7, so §52's archived
+ * filter could list a resident whose name led nowhere. It opens to exactly the
+ * readers who could already list it — the route's own scope predicate decides
+ * that and nothing here widens it — and the three 404s below are unchanged.
  *
  * Three refusals answer 404, deliberately identically: a municipality without
  * the capability (§33), an id that names nothing, and an id that names a
@@ -96,7 +104,12 @@ export default async function ResidentPage({
       >
         ← All residents
       </Link>
-      <ResidentDetail resident={result.data} mayEdit={access.mayEdit} />
+      <ResidentDetail
+        resident={result.data}
+        mayEdit={access.mayEdit}
+        mayArchive={access.mayArchive}
+        mayRestore={access.mayRestore}
+      />
     </main>
   );
 }

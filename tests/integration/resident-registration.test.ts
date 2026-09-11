@@ -890,7 +890,15 @@ describe("the mobile number is on the wire only where permitted (§51, §73)", (
     // No key at all. `null` would be the system asserting this resident has no
     // number, which is a different and false statement (#73).
     expect(JSON.parse(raw).data).not.toHaveProperty("mobileNumber");
-    expect(raw).not.toContain("917");
+    // The number in both the spellings it exists in — as the clerk typed it,
+    // and as ADR-0007 stored it — rather than a fragment of it. `"917"` was
+    // the fragment this asserted until #97, and it is a false positive
+    // waiting for a clock: a UUID v7 begins with the millisecond timestamp,
+    // so every id minted in certain minutes spells `917` in its own prefix
+    // and failed a payload that disclosed nothing (ADR-0003).
+    for (const spelling of ["+63 917 123 4567", "+639171234567", "09171234567"]) {
+      expect(raw).not.toContain(spelling);
+    }
   });
 });
 
