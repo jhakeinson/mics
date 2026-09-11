@@ -86,6 +86,18 @@ export type PlanNode = {
   readonly nodeType: string;
   readonly relationName: string | null;
   readonly indexName: string | null;
+  /**
+   * `Index Only Scan`'s own count of the tuples it could *not* answer from the
+   * index — `null` on every other node type, which is why it is nullable rather
+   * than zero-defaulted (#91).
+   *
+   * The figure #81's fix is actually about. "Index Only Scan" in the node type
+   * is the planner's intent; this is what it cost. An index that holds a
+   * filtered column as a *column* rather than in its predicate, and a table
+   * whose visibility map is stale, both still print `Index Only Scan` and then
+   * visit the heap for every row — the name of the fix without the fix.
+   */
+  readonly heapFetches: number | null;
 };
 
 export type QueryPlan = {
@@ -104,6 +116,7 @@ type RawPlan = {
   "Node Type": string;
   "Relation Name"?: string;
   "Index Name"?: string;
+  "Heap Fetches"?: number;
   Plans?: RawPlan[];
 };
 
@@ -113,6 +126,7 @@ function flatten(plan: RawPlan): PlanNode[] {
       nodeType: plan["Node Type"],
       relationName: plan["Relation Name"] ?? null,
       indexName: plan["Index Name"] ?? null,
+      heapFetches: plan["Heap Fetches"] ?? null,
     },
     ...(plan.Plans ?? []).flatMap(flatten),
   ];
@@ -170,6 +184,27 @@ export function indexesUsed(plan: QueryPlan): string[] {
   return plan.nodes
     .map((node) => node.indexName)
     .filter((name): name is string => name !== null);
+}
+
+/**
+ * How many heap tuples the plan's index-only scans of one relation had to
+ * fetch anyway — `null` when it made none, which is not the same as zero (#91).
+ *
+ * Summed per relation like `scansOf`, and separate from it for the same
+ * reason: a plan that joins `barangays` says nothing here about the registry.
+ * `null` is the answer worth distinguishing, because a scan that is not
+ * index-only reports no figure at all — and an assertion that read that as `0`
+ * would pass on exactly the regression it is there to catch.
+ */
+export function heapFetchesOf(plan: QueryPlan, relation: string): number | null {
+  const measured = plan.nodes
+    .filter((node) => node.relationName === relation)
+    .map((node) => node.heapFetches)
+    .filter((fetches): fetches is number => fetches !== null);
+
+  return measured.length === 0
+    ? null
+    : measured.reduce((total, fetches) => total + fetches, 0);
 }
 
 /** How the plan reached one table — `Index Scan`, `Bitmap Heap Scan`,

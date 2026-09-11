@@ -995,8 +995,9 @@ describe("§83's indexes are on the table, not only in the schema file", () => {
         "residents_last_name_idx",
         "residents_normalized_name_trgm_idx",
         // #81's, which is what §50's list total is answered from rather than
-        // one of §83's own — see `docs/runbooks/scale-proof.md`.
-        "residents_municipality_id_barangay_id_not_deleted_idx",
+        // one of §83's own — see `docs/runbooks/scale-proof.md`. #91 moved it
+        // when the lifecycle predicate grew §44's exclusion.
+        "residents_municipality_id_barangay_id_in_circulation_idx",
         // §60's scoped unique, which is also the index the code is looked up
         // by (§51's "Resident ID" search field).
         "residents_municipality_id_resident_code_key",
@@ -1010,15 +1011,23 @@ describe("§83's indexes are on the table, not only in the schema file", () => {
     expect(byName.get("residents_normalized_name_trgm_idx")).toContain("gin_trgm_ops");
     /*
       #81's is a *partial* index specifically, and for the same reason: the
-      whole point of it is that `deleted_at is null` is the index's own
-      predicate, so the list's total is answered without visiting the heap. A
-      full index over the same two columns would exist, satisfy the name check
-      above, and leave the count doing what #80 found it doing. This is the
-      gate's copy of that claim — `pnpm test:scale` reads the plan, and it does
-      not run here.
+      whole point of it is that the list's lifecycle predicate is the index's
+      own, so the total is answered without visiting the heap. A full index
+      over the same two columns would exist, satisfy the name check above, and
+      leave the count doing what #80 found it doing. This is the gate's copy of
+      that claim — `pnpm test:scale` reads the plan, and it does not run here.
+
+      **Both halves of the predicate are named** (#91). The soft-delete
+      exclusion alone was enough until §44's merged records joined it, and a
+      merged record is not soft-deleted — so an index still partial on
+      `deleted_at is null` by itself would be one clause short of the query,
+      which costs the count its `Heap Fetches: 0` while still looking like an
+      index scan in every plan and passing every other assertion here.
     */
     expect(
-      byName.get("residents_municipality_id_barangay_id_not_deleted_idx"),
-    ).toContain("WHERE (deleted_at IS NULL)");
+      byName.get("residents_municipality_id_barangay_id_in_circulation_idx"),
+    ).toContain(
+      "WHERE ((deleted_at IS NULL) AND (status <> 'MERGED'::resident_status))",
+    );
   });
 });

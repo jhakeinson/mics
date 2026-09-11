@@ -43,13 +43,25 @@ The fourth is #81's addition and differs from the first only in *who asks*:
 `actorScoped` adds `barangay_id = <the actor's>` for a barangay employee, so
 their unfiltered total is a different predicate and therefore a different plan
 — and it is the plan the second column of
-`residents_municipality_id_barangay_id_not_deleted_idx` exists for (§22.1,
+`residents_municipality_id_barangay_id_in_circulation_idx` exists for (§22.1,
 §61).
 
 The second municipality is there so the tenant predicate has something to
 exclude. Without it every row in the table belongs to the tenant, `WHERE
 municipality_id = $1` removes nothing, and a plan that had quietly stopped
 applying it would measure exactly the same.
+
+The tenant's own population carries two minorities for the same reason, and
+they are not interchangeable (#91). About 3% are §47's archived records, which
+are soft-deleted and so are excluded by `deleted_at is null` whatever the status
+test does. About 1% of the rest are §44's merged records, which are **not**
+soft-deleted — that is what §44's controlled merge leaves behind — so they are
+the rows only the status half of the predicate removes, and the rows that would
+show #91's exclusion going missing. The merged flag is drawn from its own
+generator rather than from the one every other field comes off: an extra draw
+inside that loop would shift the whole sequence and re-roll the population, and
+the figures below would then differ from the recorded ones for a reason that has
+nothing to do with any query.
 
 ## The plans, as measured
 
@@ -59,18 +71,27 @@ figures from `EXPLAIN (ANALYZE)`'s own `Execution Time`.
 | Query | Statement | Scan | Index | ms |
 | --- | --- | --- | --- | --- |
 | list | rows | Index Scan | `residents_last_name_idx` | 0.26 |
-| list | total | Index **Only** Scan | `residents_municipality_id_barangay_id_not_deleted_idx` | 0.62 |
-| search | rows | Bitmap Heap Scan | `BitmapOr` of `residents_normalized_name_trgm_idx` + `residents_address_trgm_idx` | 4.25 |
-| search | total | Bitmap Heap Scan | the same two | 3.58 |
-| filtered | rows | Index Scan | `residents_last_name_idx` | 0.18 |
-| filtered | total | Bitmap Heap Scan | `residents_municipality_id_barangay_id_not_deleted_idx` | 0.41 |
-| barangay | rows | Index Scan | `residents_last_name_idx` | 0.15 |
-| barangay | total | Index **Only** Scan | `residents_municipality_id_barangay_id_not_deleted_idx` | 0.18 |
+| list | total | Index **Only** Scan | `residents_municipality_id_barangay_id_in_circulation_idx` | 0.64 |
+| search | rows | Bitmap Heap Scan | `BitmapOr` of `residents_normalized_name_trgm_idx` + `residents_address_trgm_idx` | 4.04 |
+| search | total | Bitmap Heap Scan | the same two | 3.82 |
+| filtered | rows | Index Scan | `residents_last_name_idx` | 0.26 |
+| filtered | total | Bitmap Heap Scan | `residents_municipality_id_barangay_id_in_circulation_idx` | 0.41 |
+| barangay | rows | Index Scan | `residents_last_name_idx` | 0.16 |
+| barangay | total | Index **Only** Scan | `residents_municipality_id_barangay_id_in_circulation_idx` | 0.20 |
 
 Whole-call medians over nine runs — both statements, the driver and the row
-mapping — were 0.8 ms for the list, 5.5 ms for the search, 0.9 ms for the
-filtered page and 0.7 ms for the barangay page. The suite prints this table
+mapping — were 0.9 ms for the list, 5.8 ms for the search, 0.8 ms for the
+filtered page and 0.6 ms for the barangay page. The suite prints this table
 itself on every run, green or not.
+
+**#91 re-measured every row of this table and moved none of them.** Excluding
+§44's merged records added a clause to each of the four predicates, and the
+index the two index-only counts are answered from moved with it; the scans, the
+indexes and the figures are the ones above either way, which is the claim that
+ticket had to make good. The `OBSERVED` constants in the suite were left where
+#80 and #81 set them for the same reason — no plan changed, so there is no new
+normal to record, and re-recording one machine's noise over another's would lose
+the baseline the budgets are derived from.
 
 These are one representative run. The `OBSERVED` figures the test derives its
 budgets from are deliberately a little higher — the worst of several runs,
@@ -181,7 +202,8 @@ count can be answered from alone — and the second, an inexact total, was left
 alone: §50's screen says "showing 21–40 of 137", and "of about 140" is a
 product decision rather than a schema one.
 
-`0011_resident_list_total_index.sql`:
+`0011_resident_list_total_index.sql`, as #81 wrote it — `0012` has since
+replaced it, and the next section is why:
 
 ```sql
 CREATE INDEX "residents_municipality_id_barangay_id_not_deleted_idx"
@@ -189,7 +211,7 @@ CREATE INDEX "residents_municipality_id_barangay_id_not_deleted_idx"
  WHERE "residents"."deleted_at" is null;
 ```
 
-The same statement, now:
+The same statement, with it:
 
 ```
 Aggregate  (cost=234.03..234.03 rows=1) (actual time=0.584..0.584 rows=1)
@@ -246,6 +268,79 @@ Both halves are asserted by name in
 barangay's residents from #81's index alone" for the second, the latter being
 what the second column has to lose if it ever stops earning its place.
 
+#### The index moved with the predicate in #91, and here is what it cost not to
+
+§44's merged records had to leave the registry before Phase 7's merge could
+write one (#91), so `residentLifecycle`'s default arm grew a second clause. A
+merged record is deliberately *not* soft-deleted, so `deleted_at is null` does
+not remove it and the clause is a real addition rather than a restatement:
+
+```sql
+CREATE INDEX "residents_municipality_id_barangay_id_in_circulation_idx"
+    ON "residents" USING btree ("municipality_id","barangay_id")
+ WHERE "residents"."deleted_at" is null
+   and "residents"."status" not in ('MERGED');
+```
+
+The count as it now reads — the same shape as #81's, with the second clause
+absorbed into the index's own predicate and no `Filter` line left over:
+
+```
+Aggregate  (cost=232.36..232.37 rows=1) (actual time=0.637..0.637 rows=1)
+  ->  Index Only Scan using residents_municipality_id_barangay_id_in_circulation_idx on residents
+        (cost=0.29..208.35 rows=9604) (actual time=0.035..0.404 rows=9613)
+        Index Cond: (municipality_id = '…'::uuid)
+        Heap Fetches: 0
+```
+
+**Measured, rather than argued: the same query against #81's index left one
+clause short.** Both indexes were built on this population and the statement
+explained against each in turn. This is the second:
+
+```
+Aggregate  (cost=690.01..690.02 rows=1) (actual time=3.812..3.813 rows=1)
+  ->  Seq Scan on residents  (cost=0.00..666.00 rows=9604) (actual time=0.010..3.559 rows=9613)
+        Filter: ((deleted_at IS NULL) AND (status <> 'MERGED'::resident_status)
+                 AND (municipality_id = '…'::uuid))
+        Rows Removed by Filter: 5387
+```
+
+**0.68 ms to 3.8 ms, and finding 1 back in full** — the sequential scan itself,
+reading all 15,000 rows to count 9,613, with the cross-tenant coupling that was
+the reason to escalate it in the first place.
+
+**The index is not disqualified; it stops being index-*only*, and that is what
+loses it the plan.** `deleted_at is null` is still implied by the query, so the
+planner may use it — forced to, with `enable_seqscan = off`, it does:
+
+```
+Aggregate  (cost=729.65..729.66 rows=1) (actual time=3.109..3.110 rows=1)
+  ->  Bitmap Heap Scan on residents  (cost=119.34..705.64 rows=9604) (actual time=0.205..2.837 rows=9613)
+        Recheck Cond: ((municipality_id = '…'::uuid) AND (deleted_at IS NULL))
+        Filter: (status <> 'MERGED'::resident_status)
+        Rows Removed by Filter: 84
+        Heap Blocks: exact=294
+        ->  Bitmap Index Scan on tmp_not_deleted_idx  (cost=0.00..116.94 rows=9687)
+```
+
+`status` is neither a column of that index nor in its predicate, so every one of
+the 9,697 entries it finds needs a heap visit to be tested — 294 heap blocks,
+and 729.65 against the sequential scan's 690.01. The planner is right to prefer
+the table. Which of the two you get is a cost decision that will go either way
+with the population; what is gone in both is the index-only count, and that is
+the property #81 added and #91 had to keep.
+
+That is the failure this change existed to avoid, and it is silent — every row
+returned is the right row, no test in the pull-request gate touches a plan, and
+the only symptom is a list page that is linear in the whole deployment again. So
+the two predicates are built from one function (`residentInCirculation` in
+`src/db/schema/residents.ts`, called by `residentLifecycle` and by the index
+declaration beside it), `tests/unit/resident-circulation.test.ts` asserts in the
+gate that the migration's `WHERE` still contains that function's exact text, and
+the two index-only counts here assert `Heap Fetches: 0` rather than only the
+scan type — a node that says `Index Only Scan` and then fetches a heap tuple per
+row is the other shape this can take.
+
 ### 2. A bulk load silently removes the trigram indexes from the plan
 
 This one is not a missing index. It is a property of GIN that anybody loading
@@ -295,13 +390,28 @@ see finding 2.
 
 **A total falls back to `Seq Scan`, or to an index scan that fetches heap
 tuples.** Finding 1 has come back, and the assertions that name
-`residents_municipality_id_barangay_id_not_deleted_idx` are what say so. Two
-ordinary causes before suspecting the planner. The predicate may have stopped
-matching the index's `WHERE`: the count is only answerable from it while the
-query carries `deleted_at is null`, so a lifecycle branch that dropped it
-(`residentLifecycle` in the repository) reaches a different plan by design —
-that is what an archived read does, and it is the one place
+`residents_municipality_id_barangay_id_in_circulation_idx` and the two that
+require `Heap Fetches: 0` are what say so. Two ordinary causes before suspecting
+the planner. The predicate may have stopped matching the index's `WHERE`: the
+count is only answerable from it while the query carries the *whole* of
+`residentLifecycle`'s default arm — `deleted_at is null` **and** the exclusion
+of the states the registry does not circulate — so a clause added on one side
+and not the other is the usual cause, and #91's subsection above measures what
+it costs. A lifecycle branch that drops `deleted_at is null` reaches a different
+plan by design: that is what an archived read does, and it is the one place
 `residents_municipality_id_barangay_id_idx` is still the right answer. Or the
 table is not vacuumed: an index-only scan needs the visibility map, so a fresh
 bulk load shows heap fetches until `VACUUM` runs, which is finding 2 wearing a
 different hat.
+
+**The search stops reaching the trigram indexes and the plan names a
+tenant composite instead.** Check what changed in
+`tests/scale/helpers/registry-population.ts` before anything in the repository.
+Every field of a row is drawn from one seeded generator in a fixed order, so a
+draw added or removed inside that loop re-rolls the whole population — different
+names, different addresses, a different set of rows for §51's term to match —
+and the planner can pick a different shape for the search's *page* query on the
+new one while the total still reaches both GIN indexes. That asymmetry is the
+tell: a genuine index regression takes both statements, because they share a
+predicate. This was seen once, in #91, from exactly that cause; the merged flag
+is drawn from its own generator for that reason.

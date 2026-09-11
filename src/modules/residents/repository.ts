@@ -20,8 +20,10 @@ import {
   barangays,
   residentAddressText,
   residentCodeCounters,
+  residentInCirculation,
   residents,
   type CivilStatus,
+  type ResidentCirculatingStatus,
   type ResidentSex,
   type ResidentStatus,
 } from "@/db/schema";
@@ -648,14 +650,15 @@ function residentDayRange(
 /**
  * §52's "active or archived", which is §47's lifecycle and therefore also the
  * one filter that decides whether soft-deleted rows are in the answer at all
- * (#79).
+ * (#79) — and, since #91, the one place §44's merged records are excluded from
+ * the registry.
  *
  * Three answers, and the absent filter is not the same as either choice:
  *
- * - **Absent** is the registry in circulation, and is exactly what every read
- *   in this file did before this ticket: `deleted_at is null`. It stays the
- *   default because it is what a person opening the registry means, and
- *   because a filter nobody set must not start disclosing archived records.
+ * - **Absent** is the registry in circulation: `deleted_at is null`, and the
+ *   states the registry circulates. It stays the default because it is what a
+ *   person opening the registry means, and because a filter nobody set must not
+ *   start disclosing archived records.
  * - **`ACTIVE`** is the status *and* the soft-delete exclusion. Both, because
  *   they are written together or not at all (§47, CODING_STANDARDS 4.5) and a
  *   row carrying one without the other is a repair job rather than an active
@@ -667,6 +670,36 @@ function residentDayRange(
  *   answer with anything. `org:resident:read` is what governs it; Phase 7 owns
  *   the archive and restore operations, and an actor who may read a resident
  *   may read that a resident was archived.
+ *
+ * **Why the absent arm needed `MERGED` saying out loud** (#91, §44). §47's
+ * archived record is soft-deleted, so `deleted_at is null` removes it; §44's
+ * *merged* one is deliberately not — the absorbed record stays whole and
+ * traceable, with `deleted_at` still null — so that clause alone went on
+ * counting, listing and searching a record a duplicate review had already
+ * resolved into another. The exclusion is `residentInCirculation`'s, built from
+ * the status column's own closed set rather than spelled `<> 'MERGED'` here, so
+ * a fourth state added to the enum is a compile error in `@/db/schema` rather
+ * than a state this arm silently admits.
+ *
+ * The two named arms need no such clause and deliberately do not carry one:
+ * each names a circulating status by equality, and the line above is what keeps
+ * that true — a filter value that stopped circulating would stop compiling.
+ * Adding a redundant `not in ('MERGED')` beside `status = 'ACTIVE'` would be a
+ * second, weaker spelling of the same guarantee and a clause the planner has to
+ * carry.
+ *
+ * **The index moves with this function.** The absent arm is what §50's list
+ * total is counted under, and
+ * `residents_municipality_id_barangay_id_in_circulation_idx` is partial on
+ * exactly this predicate — built by the same `residentInCirculation` call, so
+ * the two match by construction and the planner can prove the clauses away and
+ * answer the count from the index alone. A clause here the index's `WHERE`
+ * does not cover leaves the index usable and stops it being index-*only*:
+ * every entry it finds then needs a heap visit to test the clause, which the
+ * planner prices above reading the table — so the count becomes #80's
+ * sequential scan of the whole table again, with nothing in the gate failing.
+ * `pnpm test:scale` and `docs/runbooks/scale-proof.md` are where that is
+ * measured.
  *
  * **`findResident` still excludes the soft-deleted, and the asymmetry is
  * deliberate rather than an oversight.** This list can name an archived
@@ -681,14 +714,45 @@ function residentDayRange(
  * the column's own enum, so a state added to §52's filter that `resident_status`
  * does not hold is a compile error here.
  */
-function residentLifecycle(status: ResidentListStatus | undefined): SQL | undefined {
+function residentLifecycle(
+  /*
+    §52's value set, narrowed to the states the registry circulates (#91).
+
+    The intersection is the coupling and not decoration: `RESIDENT_LIST_STATUSES`
+    is declared in `list-contract.ts`, which is the client-reachable half of
+    this module and has no business importing the database schema, so the check
+    that its values are ones the reads below actually answer with has to happen
+    here. Adding `"MERGED"` to that tuple would drop it from this intersection
+    and stop `residentFilters` compiling — rather than shipping a filter that is
+    applied in SQL, matches exactly the rows the absent arm has just removed,
+    and answers with an empty page nobody can explain from the address.
+  */
+  status: (ResidentListStatus & ResidentCirculatingStatus) | undefined,
+): SQL | undefined {
   switch (status) {
     case undefined:
-      return isNull(residents.deletedAt);
+      return and(
+        isNull(residents.deletedAt),
+        residentInCirculation(residents.status),
+      );
     case "ACTIVE":
       return and(eq(residents.status, "ACTIVE"), isNull(residents.deletedAt));
     case "ARCHIVED":
       return eq(residents.status, "ARCHIVED");
+    default: {
+      /*
+        The switch is total or this does not compile. The return type admits
+        `undefined` — an absent filter is a real answer here — so a state added
+        to §52's value set would otherwise fall through it silently as "no
+        lifecycle predicate at all", which is the whole registry including the
+        soft-deleted. The `never` binding is what makes the omission an error
+        instead, and the throw is what a value that reached here at runtime
+        anyway gets: louder than returning a bare string into a `where`.
+      */
+      const unclassified: never = status;
+
+      throw new Error(`unclassified resident lifecycle filter: ${String(unclassified)}`);
+    }
   }
 }
 

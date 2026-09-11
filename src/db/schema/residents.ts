@@ -80,6 +80,111 @@ export const residentStatus = pgEnum("resident_status", [
 ]);
 
 /**
+ * **Which of §44's and §47's lifecycle states the registry will ever answer
+ * with** (#91, PRD §44, §47, §50, §52).
+ *
+ * A total map over `resident_status`, and that totality is the whole point of
+ * writing it as one: `satisfies Record<ResidentStatus, boolean>` means a fourth
+ * state added to the enum above does not compile until somebody has said
+ * whether the registry lists it. The alternative — a hand-written
+ * `status <> 'MERGED'` somewhere in the repository — is a state silently
+ * included the day the enum grows, which is exactly the bug this shape exists
+ * to make impossible.
+ *
+ * `MERGED` is `false`. §44's controlled merge keeps the absorbed record for
+ * traceability rather than deleting it, so the row stays and — unlike an
+ * archived one — is **not** soft-deleted: `deleted_at is null` is true for it.
+ * A predicate that excluded only the soft-deleted would therefore go on
+ * counting, listing and searching a record the merge removed from the registry,
+ * under a name a duplicate review has already resolved.
+ *
+ * `ARCHIVED` is `true`, and that is not a contradiction with §47. Archived
+ * records are out of the *default* read because they are soft-deleted, but they
+ * are a state §52's filter deliberately asks for and the registry does answer
+ * with (`residentLifecycle`). Merged records are reachable by no filter at all.
+ */
+const RESIDENT_STATUS_IN_CIRCULATION = {
+  ACTIVE: true,
+  ARCHIVED: true,
+  MERGED: false,
+} as const satisfies Record<ResidentStatus, boolean>;
+
+/**
+ * The states above, narrowed to the ones the registry answers with — the type
+ * a filter's value set has to be a subset of.
+ *
+ * `src/modules/residents/repository.ts` holds `RESIDENT_LIST_STATUSES` to it,
+ * so §52's filter offering a state the registry does not circulate is a compile
+ * error there rather than an empty page nobody can explain.
+ */
+export type ResidentCirculatingStatus = {
+  [K in ResidentStatus]: (typeof RESIDENT_STATUS_IN_CIRCULATION)[K] extends true
+    ? K
+    : never;
+}[ResidentStatus];
+
+/**
+ * The complement, as literals — derived, never listed.
+ *
+ * Exported so a test can assert *which* states are excluded without restating
+ * the map, which would be the second spelling this file exists to avoid.
+ */
+export const RESIDENT_STATUSES_OUT_OF_CIRCULATION: readonly ResidentStatus[] =
+  residentStatus.enumValues.filter(
+    (status) => !RESIDENT_STATUS_IN_CIRCULATION[status],
+  );
+
+/**
+ * **The exclusion, as one SQL fragment used by both the predicate and the
+ * index** (#91, #81, #80's first finding).
+ *
+ * Called twice: by `residentLifecycle` to narrow the registry's reads, and by
+ * the partial index below that those reads' *total* is answered from. One
+ * function rather than two spellings, because what makes that count an
+ * **index-only** scan is that the index's predicate covers the whole of the
+ * query's — so a clause added to one and not the other is not a small cost, it
+ * is the fix.
+ *
+ * **What "the fix" means was measured rather than guessed** (the runbook has
+ * the plans). An index one clause short is not disqualified: `deleted_at is
+ * null` is still implied, so the planner may use it. What it loses is the
+ * *only* — `status` is neither a column of that index nor in its predicate, so
+ * every entry found needs a heap visit to be tested, and priced against simply
+ * reading the table that loses. PostgreSQL answered the count with a
+ * sequential scan of all 15,000 rows, which is #80's finding back in full:
+ * 0.68 ms to 3.8 ms, and linear in the deployment rather than in the tenant
+ * again.
+ *
+ * The implication is proved over parse trees rather than over text, but
+ * building both from one call is the reliable way to get clauses that match:
+ * it needs no reader to notice that two `WHERE`s in different files have to be
+ * edited together.
+ *
+ * The statuses are inlined as literals rather than bound as parameters, and
+ * they have to be: a `Const` is what the proof can match against an index's
+ * own `Const`, and a `Param` is not — and there the index really is
+ * disqualified, because nothing can imply a predicate over a value the planner
+ * does not have. They are this module's own enum values, so there is no caller
+ * input here to escape.
+ *
+ * Takes the column rather than reading `residents.status`, because the index
+ * below is declared inside the table's own callback where `residents` does not
+ * exist yet.
+ */
+export function residentInCirculation(column: PgColumn): SQL {
+  const excluded = RESIDENT_STATUSES_OUT_OF_CIRCULATION;
+
+  // `not in ()` is a syntax error, so the case where every state circulates
+  // gets the predicate that excludes nothing — valid in a `WHERE` and in an
+  // index alike.
+  return excluded.length === 0
+    ? sql`true`
+    : sql`${column} not in (${sql.raw(
+        excluded.map((status) => `'${status}'`).join(", "),
+      )})`;
+}
+
+/**
  * §39's citizenship default. Written by the column rather than by the contract
  * so a row inserted by an import or by hand carries it too; the form still
  * offers the field, because a resident who is not one has to be recordable.
@@ -267,18 +372,19 @@ export const residents = pgTable(
     ),
     /**
      * **The index §50's total is answered from** — #80's first finding, fixed
-     * (#81, PRD §50, §82, §83).
+     * (#81), and kept fixed when `MERGED` joined the exclusion (#91, PRD §44,
+     * §47, §50, §82, §83).
      *
      * A list page is two statements, and this is the one for the second. The
      * page of rows stops after twenty and reaches them through
      * `residents_last_name_idx`; the total has to find *every* row the
      * predicate matches, and for an unfiltered read that predicate is the
-     * tenant and `deleted_at is null` and nothing else (`residentLifecycle`).
-     * None of the indexes above can answer that: each of them can find the
-     * tenant's rows by its leading column, but not one holds `deleted_at`, so
-     * every row found needs a heap visit to be tested — which is more
-     * expensive than reading the table, and the planner was right to read the
-     * table instead.
+     * tenant, `deleted_at is null` and the states the registry circulates
+     * (`residentLifecycle`). None of the indexes above can answer that: each of
+     * them can find the tenant's rows by its leading column, but not one holds
+     * `deleted_at`, so every row found needs a heap visit to be tested — which
+     * is more expensive than reading the table, and the planner was right to
+     * read the table instead.
      *
      * **What made that worth an index rather than a note is that the cost was
      * the whole table's and not the tenant's.** #80 measured a sequential scan
@@ -286,8 +392,20 @@ export const residents = pgTable(
      * first list page of every *other* municipality on the deployment. The
      * partial index removes that coupling: the rows it holds are the tenant's
      * own, and the count is an index-only scan over them — `Heap Fetches: 0`,
-     * because `deleted_at is null` is the index's own predicate and nothing is
-     * left to recheck.
+     * because the whole of the query's lifecycle predicate is the index's own
+     * and nothing is left to recheck.
+     *
+     * **That last sentence is why this index moved in #91 rather than staying
+     * put.** Excluding `MERGED` adds a clause to every registry read, and a
+     * merged record is not soft-deleted — so `deleted_at is null` alone no
+     * longer covers the query. #81's index left as it was does not become
+     * unusable, it stops being *index-only*: `status` is not in it, so every
+     * entry found needs a heap visit, and the planner prices that above
+     * reading the table and reads the table. Measured at 0.68 ms to 3.8 ms in
+     * the runbook — #80's sequential scan back in full, with nothing in the
+     * pull-request gate failing. The predicate below is therefore built by the
+     * same `residentInCirculation` the repository builds its own from, so the
+     * two cannot drift apart into that state.
      *
      * **The barangay is the second column because it was measured and not
      * assumed.** A barangay actor's total carries `barangay_id` too —
@@ -307,9 +425,11 @@ export const residents = pgTable(
      * 7's archive screens taken on evidence from queries that never ask for
      * one.
      */
-    index("residents_municipality_id_barangay_id_not_deleted_idx")
+    index("residents_municipality_id_barangay_id_in_circulation_idx")
       .on(table.municipalityId, table.barangayId)
-      .where(sql`${table.deletedAt} is null`),
+      .where(
+        sql`${table.deletedAt} is null and ${residentInCirculation(table.status)}`,
+      ),
     /**
      * §52's registration and update date ranges, which #79 made filterable
      * and §83 asks for by name.
