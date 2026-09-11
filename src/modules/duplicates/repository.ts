@@ -1,4 +1,5 @@
-import { and, desc, eq, isNull, ne, notExists, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, isNull, ne, notExists, or, sql, type SQL } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
 import type { SchemaDatabase } from "@/db/client";
 import {
@@ -8,19 +9,29 @@ import {
   duplicateCandidates,
   residents,
   type DuplicateCandidate,
+  type DuplicateCandidateStatus,
 } from "@/db/schema";
 import { tenantOwned } from "@/db/tenant-scope";
 import type {
   BarangayScopedRequestContext,
+  ScopedRequestContext,
   TenantRequestContext,
 } from "@/lib/auth/tenant-request-context";
 import { RESIDENT_NAME_SIMILARITY_THRESHOLD } from "@/modules/residents/search";
 
 import {
   DUPLICATE_CANDIDATE_FETCH_LIMIT,
+  duplicateSignalMatches,
+  type DuplicateCandidateResident,
+  type DuplicateSignalMatch,
   type PossibleDuplicate,
 } from "./contract";
 import { duplicatePair } from "./pair";
+import {
+  MAX_DUPLICATE_QUEUE_PAGE_SIZE,
+  type DuplicateDecision,
+  type DuplicateQueueQuery,
+} from "./review-contract";
 
 /**
  * §42's candidate rows, read and written (PRD §41, §42, §44, §61; #92).
@@ -141,8 +152,10 @@ export type DuplicateSubjectRow = {
  *   that has already happened. (#91 owns the shared lifecycle predicate in the
  *   residents repository; this is detection's own and is written here rather
  *   than reaching across into it.)
- * * **Pairs already decided `NOT_DUPLICATE`** — §7's story 10, "a candidate
- *   marked not-a-duplicate stays quiet". Asked from both ends of the pair,
+ * * **Pairs somebody has already decided** — §7's story 10, "a candidate
+ *   marked not-a-duplicate stays quiet", widened by #95 to every judgement
+ *   §44 records: a pair a reviewer has settled is not re-raised the next time
+ *   one of its two records is touched. Asked from both ends of the pair,
  *   because which id sorts first is an accident of when the two were minted.
  *
  * Ordered by similarity and capped at `DUPLICATE_CANDIDATE_FETCH_LIMIT`, which
@@ -197,9 +210,13 @@ export async function findSimilarResidents(
  * foreign keys, but a subquery that relied on that would be a tenant predicate
  * derived from a constraint rather than written (CODING_STANDARDS 1.2).
  *
- * Only `NOT_DUPLICATE` silences a pair. A `PENDING` one has not been decided,
- * and a `CONFIRMED_DUPLICATE` or `MERGED` one was decided the other way — none
- * of the three is a reason to stop telling a clerk about it.
+ * **Any status but `PENDING` silences a pair**, which is #95's rule and
+ * supersedes #92's narrower one. `PENDING` is the state a pair is *raised* in
+ * and nobody has judged it; every other value is somebody's recorded
+ * judgement, and re-raising a pair a reviewer has already settled is exactly
+ * the re-litigation §44's decisions exist to end — a clerk correcting a
+ * spelling should not be asked again about a pair the municipality confirmed
+ * last month and has yet to merge (§44, §7's story 10; #95).
  */
 function notAlreadyDecided(
   context: TenantRequestContext,
@@ -214,7 +231,7 @@ function notAlreadyDecided(
         tenantOwned(
           context,
           duplicateCandidates,
-          eq(duplicateCandidates.status, DUPLICATE_CANDIDATE_NOT_DUPLICATE),
+          ne(duplicateCandidates.status, DUPLICATE_CANDIDATE_PENDING),
           or(
             and(
               eq(duplicateCandidates.residentAId, residentId),
@@ -352,4 +369,344 @@ export async function findDuplicateCandidate(
     .limit(1);
 
   return row ?? null;
+}
+
+/**
+ * §44's queue, and the row a decision is taken against (PRD §44, §61, §82;
+ * #95).
+ *
+ * **The two readings of the queue are one predicate applied to the pair's
+ * residents.** `duplicate_candidates` carries no `barangay_id` of its own and
+ * should not: a candidate is about two records, which may be filed in two
+ * different barangays, so there is no single unit the row belongs to and
+ * `actorScoped` has nothing to narrow by. The scope is therefore expressed
+ * over the joined residents, and the two readings §22.1 asks for fall out of
+ * it directly:
+ *
+ * * A **municipality-wide** reader adds no barangay condition and sees every
+ *   pending pair of the tenant — including the cross-barangay pair §7's story
+ *   18 is about, which is the duplicate nobody inside either barangay can see
+ *   and which #92 deliberately left `PENDING` for exactly this reader.
+ * * A **barangay** actor sees a pair only when **both** of its records are
+ *   theirs. Not either — a pair reaching outside their barangay is half a
+ *   record they may not read, and a queue that showed it would be §73's
+ *   minimization undone by a join. It is also the pair they are not the one to
+ *   judge (`recordDuplicateDecisions` above says why).
+ *
+ * Neither reading comes from anything the client sends: there is no barangay
+ * in `duplicateQueueQuery`, and the tenant is the hostname's (§14, §61,
+ * CODING_STANDARDS 1.1, 1.2).
+ */
+
+/**
+ * One side of a pair: §43's identifying details, which is what a reviewer
+ * judges "is this the same person" from.
+ *
+ * The same `DuplicateCandidateResident` the registration dialog is drawn from,
+ * imported rather than restated — §73's minimization was decided once, and a
+ * queue that widened it would be the same records disclosed more fully to a
+ * reader who is further from them than the clerk at the counter was.
+ */
+const residentA = alias(residents, "resident_a");
+const residentB = alias(residents, "resident_b");
+const barangayA = alias(barangays, "barangay_a");
+const barangayB = alias(barangays, "barangay_b");
+
+/**
+ * The parameters are the *aliases* and not `typeof residents`: `alias()`
+ * carries the new name in the table's type, so a parameter typed as the base
+ * table refuses the alias it exists to take.
+ */
+function pairSide(
+  resident: typeof residentA | typeof residentB,
+  barangay: typeof barangayA | typeof barangayB,
+) {
+  return {
+    id: resident.id,
+    residentCode: resident.residentCode,
+    firstName: resident.firstName,
+    middleName: resident.middleName,
+    lastName: resident.lastName,
+    suffix: resident.suffix,
+    dateOfBirth: resident.dateOfBirth,
+    barangayId: resident.barangayId,
+    barangayName: barangay.name,
+  } as const;
+}
+
+const PAIR_COLUMNS = {
+  id: duplicateCandidates.id,
+  score: duplicateCandidates.score,
+  threshold: duplicateCandidates.threshold,
+  signals: duplicateCandidates.signals,
+  detectedAt: duplicateCandidates.detectedAt,
+  status: duplicateCandidates.status,
+  residentA: pairSide(residentA, barangayA),
+  residentB: pairSide(residentB, barangayB),
+} as const;
+
+/**
+ * The join conditions, named because four of them are repeated between the
+ * page and its count.
+ *
+ * Each resident is joined on **the municipality as well as the id**, although
+ * the table's composite foreign keys already make the two agree: a join
+ * condition is a query over a tenant-owned table, and one written without the
+ * tenant is the one that leaks the day the constraint is relaxed (§61,
+ * CODING_STANDARDS 1.2). Inner, because a candidate whose residents do not
+ * exist is a row this table cannot hold.
+ */
+const RESIDENT_A_JOIN = and(
+  eq(residentA.municipalityId, duplicateCandidates.municipalityId),
+  eq(residentA.id, duplicateCandidates.residentAId),
+)!;
+const RESIDENT_B_JOIN = and(
+  eq(residentB.municipalityId, duplicateCandidates.municipalityId),
+  eq(residentB.id, duplicateCandidates.residentBId),
+)!;
+
+/**
+ * A candidate as §44's queue shows it: the pair, the score it was raised at,
+ * the threshold it was measured against and the reasons it matched.
+ *
+ * `detectedAt` and not `createdAt`: what a reviewer working a backlog wants to
+ * know is when the pair was *raised*, which for a candidate re-detected since
+ * is not when its row was written.
+ *
+ * `status` travels although the queue only ever lists `PENDING` rows, because
+ * the same shape is what a decision is computed from — and the decision's
+ * whole refusal is "this one has already been decided".
+ */
+export type DuplicateCandidatePair = {
+  readonly id: string;
+  readonly score: number;
+  readonly threshold: number;
+  readonly signals: readonly DuplicateSignalMatch[];
+  readonly detectedAt: Date;
+  readonly status: DuplicateCandidateStatus;
+  readonly residentA: DuplicateCandidateResident;
+  readonly residentB: DuplicateCandidateResident;
+};
+
+/** One page of the queue, plus how many pending candidates the reader's scope
+ * actually reaches and the window the query used (§82). */
+export type DuplicateCandidatePage = {
+  readonly candidates: readonly DuplicateCandidatePair[];
+  readonly total: number;
+  readonly limit: number;
+  readonly offset: number;
+};
+
+/**
+ * The scope, as the predicate over the pair's residents — see the section
+ * comment above for why it is here rather than in `actorScoped`.
+ *
+ * `undefined` for a municipality-wide scope, which composes into
+ * `tenantOwned`'s conjunction as *no further condition*: the tenant predicate
+ * is still applied and is still the boundary. There is no third branch,
+ * because an absent scope was refused at the route boundary and cannot reach
+ * a query to silently match everything (CODING_STANDARDS 1.4).
+ */
+function pairWithinScope(context: ScopedRequestContext): SQL | undefined {
+  if (context.scope.kind === "MUNICIPALITY") {
+    return undefined;
+  }
+
+  return and(
+    eq(residentA.barangayId, context.scope.barangayId),
+    eq(residentB.barangayId, context.scope.barangayId),
+  );
+}
+
+/**
+ * One page of §44's pending candidates, highest score first (§44, §82).
+ *
+ * **The order is the queue's whole argument for existing**, and it is the
+ * query's rather than a sort applied to rows already fetched
+ * (CODING_STANDARDS 4.7): a reviewer with an hour spends it on the pairs most
+ * likely to be one person. The tie-break is the candidate's own id, which for
+ * a UUID v7 is the order they were raised in — so two equally scored pairs
+ * come back in the same order on every page of every request, which is what
+ * stops a row from appearing twice across a page boundary or not at all.
+ *
+ * §82's ceiling is re-applied here rather than trusted from the boundary, as
+ * every other paged read in this codebase re-applies its own: the ceiling is a
+ * property of the query, so a caller that reached this function by another
+ * road is bounded too.
+ *
+ * The count carries the **same** predicate and the same two resident joins,
+ * because for a barangay actor the scope lives on those rows — a total taken
+ * without them would tell a reviewer their queue holds pairs they cannot see.
+ * The barangay joins are not repeated into it: they supply names for the
+ * cards and narrow nothing.
+ */
+export async function listDuplicateCandidates(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+  query: DuplicateQueueQuery,
+): Promise<DuplicateCandidatePage> {
+  const where = tenantOwned(
+    context,
+    duplicateCandidates,
+    eq(duplicateCandidates.status, DUPLICATE_CANDIDATE_PENDING),
+    pairWithinScope(context),
+  );
+  const limit = Math.min(query.limit, MAX_DUPLICATE_QUEUE_PAGE_SIZE);
+
+  const [rows, [counted]] = await Promise.all([
+    db
+      .select(PAIR_COLUMNS)
+      .from(duplicateCandidates)
+      .innerJoin(residentA, RESIDENT_A_JOIN)
+      .innerJoin(residentB, RESIDENT_B_JOIN)
+      .innerJoin(barangayA, eq(barangayA.id, residentA.barangayId))
+      .innerJoin(barangayB, eq(barangayB.id, residentB.barangayId))
+      .where(where)
+      .orderBy(desc(duplicateCandidates.score), asc(duplicateCandidates.id))
+      .limit(limit)
+      .offset(query.offset),
+    db
+      .select({ total: count() })
+      .from(duplicateCandidates)
+      .innerJoin(residentA, RESIDENT_A_JOIN)
+      .innerJoin(residentB, RESIDENT_B_JOIN)
+      .where(where),
+  ]);
+
+  return {
+    candidates: rows.map(duplicateCandidatePair),
+    total: Number(counted?.total ?? 0),
+    limit,
+    offset: query.offset,
+  };
+}
+
+/**
+ * The stored row as the queue's shape, with the explanation parsed rather than
+ * asserted.
+ *
+ * `signals` is `jsonb` and therefore `unknown` on the way back;
+ * `duplicateSignalMatches` is where this build says what it will accept and
+ * why a row it cannot read reads as a candidate with no reasons rather than as
+ * a queue that will not open (`./contract.ts`).
+ */
+function duplicateCandidatePair(row: {
+  id: string;
+  score: number;
+  threshold: number;
+  signals: unknown;
+  detectedAt: Date;
+  status: DuplicateCandidateStatus;
+  residentA: DuplicateCandidateResident;
+  residentB: DuplicateCandidateResident;
+}): DuplicateCandidatePair {
+  return { ...row, signals: duplicateSignalMatches.parse(row.signals) };
+}
+
+/**
+ * One candidate by id, with the row's write lock held until the caller's
+ * transaction ends (§44, §84).
+ *
+ * `null` covers three cases at once and deliberately does not separate them —
+ * an id that names nothing, one naming another municipality's candidate, and
+ * one whose pair reaches outside this actor's barangay. The caller reports the
+ * lot as §85's `NOT_FOUND`, so a reviewer cannot learn from a refusal that a
+ * candidate exists somewhere they cannot reach (§15,
+ * CODING_STANDARDS 7.2).
+ *
+ * **No status condition**, which is what makes the decision's refusals honest:
+ * a candidate that has already been decided is found and then refused as a
+ * `CONFLICT`, rather than being indistinguishable from one that does not
+ * exist. The reviewer is looking at a queue this row was on a moment ago;
+ * telling them somebody else got there first discloses nothing.
+ *
+ * The lock is what makes two reviewers deciding the same pair produce one
+ * decision and one `CONFLICT` rather than two audit rows claiming the same
+ * transition: the second reads the row after the first committed, because it
+ * waited for it.
+ *
+ * `of: duplicateCandidates` and not a bare `for("update")`: without it the
+ * lock would cover every table in the statement, so deciding a candidate would
+ * take write locks on two residents and two barangays — blocking an unrelated
+ * edit, and serialising two decisions in one barangay on the barangay.
+ *
+ * It must be called inside a transaction; outside one the statement commits on
+ * its own and the lock is released before the update that depends on it.
+ */
+export async function lockDuplicateCandidate(
+  context: ScopedRequestContext,
+  tx: SchemaDatabase,
+  id: string,
+): Promise<DuplicateCandidatePair | null> {
+  const [row] = await tx
+    .select(PAIR_COLUMNS)
+    .from(duplicateCandidates)
+    .innerJoin(residentA, RESIDENT_A_JOIN)
+    .innerJoin(residentB, RESIDENT_B_JOIN)
+    .innerJoin(barangayA, eq(barangayA.id, residentA.barangayId))
+    .innerJoin(barangayB, eq(barangayB.id, residentB.barangayId))
+    .where(
+      tenantOwned(
+        context,
+        duplicateCandidates,
+        eq(duplicateCandidates.id, id),
+        pairWithinScope(context),
+      ),
+    )
+    .for("update", { of: duplicateCandidates });
+
+  return row === undefined ? null : duplicateCandidatePair(row);
+}
+
+/**
+ * Whether a candidate is still waiting for a judgement (§44).
+ *
+ * Here rather than at the call site because `PENDING` is the schema's
+ * vocabulary, and this module keeps the enum's spelling inside the one file
+ * that already imports the schema — `tests/unit/tenant-repository-contract.test.ts`
+ * pins that boundary, and the reason it is worth pinning is that a status
+ * compared as a string literal somewhere else is the comparison that survives
+ * the value being renamed.
+ */
+export function isPendingDuplicateCandidate(candidate: DuplicateCandidatePair): boolean {
+  return candidate.status === DUPLICATE_CANDIDATE_PENDING;
+}
+
+/**
+ * Writes §44's judgement against a locked candidate: the decision, the
+ * reviewer and the time (§44, §46).
+ *
+ * All three together and never one without the others, which is what
+ * `decided_by` and `decided_at` being written here rather than defaulted is
+ * about: a decision with nobody's name on it is not one.
+ *
+ * The tenant predicate is on the update as well as on the read that preceded
+ * it. The row was already established to be this tenant's by the lock, so this
+ * is belt and braces — and it is the belt this codebase puts on every
+ * tenant-owned statement rather than on the ones that looked like they needed
+ * it (§61, CODING_STANDARDS 1.2).
+ *
+ * Takes the transaction it is given and opens none: §84 puts the decision and
+ * its audit row in one (CODING_STANDARDS 4.2, 4.3).
+ */
+export async function markDuplicateCandidateDecided(
+  context: ScopedRequestContext,
+  tx: SchemaDatabase,
+  candidateId: string,
+  decision: DuplicateDecision,
+): Promise<DuplicateCandidate> {
+  const [row] = await tx
+    .update(duplicateCandidates)
+    .set({
+      status: decision,
+      decidedBy: context.actorId,
+      decidedAt: new Date(),
+    })
+    .where(tenantOwned(context, duplicateCandidates, eq(duplicateCandidates.id, candidateId)))
+    .returning();
+
+  // The row was locked by the caller inside this transaction, so the update
+  // matches it; the assertion narrows the array type rather than assuming
+  // anything about the database.
+  return row!;
 }

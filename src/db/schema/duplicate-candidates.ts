@@ -244,8 +244,9 @@ export const duplicateCandidates = pgTable(
     /**
      * **The index the create path's own read is answered from.** Detection
      * asks, for each resident it is about to warn about, whether this pair has
-     * already been decided `NOT_DUPLICATE` — §7's story 10, "a candidate
-     * marked not-a-duplicate stays quiet". That question is asked from both
+     * already been decided at all — §7's story 10, "a candidate marked
+     * not-a-duplicate stays quiet", widened by #95 to every judgement §44
+     * records. That question is asked from both
      * sides of the pair, because which of the two ids is the smaller is an
      * accident of how they were minted, so both columns are indexed.
      *
@@ -256,6 +257,29 @@ export const duplicateCandidates = pgTable(
       table.municipalityId,
       table.residentBId,
     ),
+    /**
+     * **The order §44's queue is read in, as an index** (#95).
+     *
+     * The queue's only ordering is the highest score first, because that is
+     * the order the work is worth doing in, with the candidate's own id as the
+     * tie-break so a page boundary cannot show a row twice or skip one. Stated
+     * here so that ordering is the index's rather than a sort of the
+     * municipality's whole backlog — at §82's scale the alternative is reading
+     * every pending candidate to answer for twenty of them.
+     *
+     * **Partial, on `PENDING`**, which is what makes it the queue's index
+     * rather than the table's. A decided candidate is never listed again, so
+     * the settled rows — which is what this table mostly becomes — are simply
+     * not in it; the index stays the size of the *backlog* rather than of the
+     * history, and the predicate matching the query exactly is what lets
+     * PostgreSQL use it at all.
+     *
+     * It does not replace `..._status_idx` above, which answers "how has this
+     * municipality's matching been decided" across every state.
+     */
+    index("duplicate_candidates_pending_queue_idx")
+      .on(table.municipalityId, table.score.desc(), table.id)
+      .where(sql`${table.status} = 'PENDING'`),
   ],
 );
 

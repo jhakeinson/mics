@@ -14,6 +14,13 @@
  * would be able to read a page of the municipality's residents through a
  * surface whose authorization was written for a *warning*. `detectDuplicates`
  * and the degrading wrapper beside it are the whole of what a caller needs.
+ *
+ * `lockDuplicateCandidate` and `markDuplicateCandidateDecided` are held back
+ * for the same shape of reason (#95): they are the two halves of §44's
+ * decision, and a caller that could reach either on its own could move a
+ * candidate out of the queue without §46's entry — which is the one outcome
+ * §84 puts them in a transaction to rule out. `reviewDuplicateCandidate` is
+ * that transaction and is the whole of what a route needs.
  */
 export { DUPLICATE_DETECTION_FLAG } from "./capability";
 export {
@@ -21,4 +28,15 @@ export {
   detectDuplicatesOrDegrade,
   type DuplicateDetectionSubject,
 } from "./detection";
-export { findDuplicateCandidate, recordDuplicateDecisions } from "./repository";
+export {
+  findDuplicateCandidate,
+  listDuplicateCandidates,
+  recordDuplicateDecisions,
+  type DuplicateCandidatePage,
+  type DuplicateCandidatePair,
+} from "./repository";
+export {
+  reviewDuplicateCandidate,
+  DUPLICATE_CANDIDATE_ENTITY_TYPE,
+  DUPLICATE_CANDIDATE_REVIEWED,
+} from "./review";
