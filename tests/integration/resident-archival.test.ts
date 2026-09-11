@@ -546,11 +546,22 @@ async function registeredResident(
   await asBarangayOneEmployee();
 
   const response = await register(residentInput(overrides));
-  const { data } = (await response.json()) as ResidentBody;
+  // #92 made `POST /api/residents` answer a discriminated union: §45 has two
+  // endings and only one of them is a record. Asserting the arm rather than
+  // reaching past it means a fixture that silently started coming back
+  // `DUPLICATES_FOUND` fails here, where it is legible, instead of further
+  // down as an archive of `undefined`.
+  const { data } = (await response.json()) as ErrorBody & {
+    data?:
+      | { outcome: "REGISTERED"; resident: NonNullable<ResidentBody["data"]> }
+      | { outcome: "DUPLICATES_FOUND" };
+  };
 
   expect(response.status).toBe(201);
+  expect(data?.outcome).toBe("REGISTERED");
 
-  return data!;
+  return (data as { outcome: "REGISTERED"; resident: NonNullable<ResidentBody["data"]> })
+    .resident;
 }
 
 async function barangayIdNamed(
