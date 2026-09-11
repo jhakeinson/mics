@@ -129,6 +129,48 @@ direction. So:
   to every endpoint, so each worktree sees every event — fine for reading,
   worth remembering when two worktrees share the Clerk instance's state.
 
+### One inbox, every worktree: `pnpm webhooks:fanout`
+
+Minting a token per worktree needs a Svix endpoint per worktree, and that
+cannot be scripted — Clerk's Backend API has only `POST`/`DELETE
+/webhooks/svix` and `POST /webhooks/svix_url`, and the portal URL it returns
+carries a one-time *login* payload rather than a bearer token. Each endpoint
+also carries its own signing secret, so every worktree would need a different
+`CLERK_WEBHOOK_SIGNING_SECRET`.
+
+So fan out after the single consumer instead:
+
+```bash
+pnpm webhooks:fanout    # one relay -> every running worktree
+```
+
+It runs the one relay on the main checkout's token and re-POSTs each delivery
+to every live worktree's `WEBHOOK_FORWARD_TO`. One inbox, one endpoint, one
+signing secret, no dashboard. The body is forwarded as the exact bytes that
+arrived with the three `svix-*` headers untouched, because Svix signs
+`{id}.{timestamp}.{raw body}` — a proxy that re-serialized the JSON would
+invalidate every signature it passed on.
+
+How it answers the relay is the part worth knowing, because Svix disables an
+endpoint that fails often enough:
+
+| Target | Logged | Counts as |
+| --- | --- | --- |
+| Not listening | `skip` | not a destination — no retry |
+| 2xx | `ok` | delivered |
+| 4xx | `note` | delivered — the app verified and *decided* (`UNCLAIMED_ORGANIZATION` is a correct answer), so a retry cannot help |
+| 5xx or transport error | `FAIL` | retryable — the response is 502 and Svix redelivers |
+
+Retries are safe: the handler claims each delivery by its Svix message id
+(`claimWebhookEvent`, §16.3) and the claim is per database, so a redelivery is
+a no-op wherever it already landed.
+
+**A worker worktree will usually answer 404 to a membership event**, and that
+is not a fault: its dev database is freshly seeded and no municipality there
+claims the Clerk organization (the seed writes no `clerk_org_id`). Link the
+organization in that worktree's database before expecting a membership event to
+do anything.
+
 **The Clerk `dev` instance itself cannot be forked.** Users, organizations,
 memberships, roles and the invitation state are instance-wide, and
 `clerk:roles:apply` reconciles the whole instance. Two agents doing membership

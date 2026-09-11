@@ -31,6 +31,7 @@ Clerk B2B (Organizations) · Neon Postgres · Drizzle · OpenFeature · Vitest �
 ```bash
 pnpm dev
 pnpm webhooks           # Clerk deliveries -> local /api/webhooks/clerk
+pnpm webhooks:fanout    # the same relay, fanned out to every running worktree
 pnpm build
 pnpm lint
 pnpm typecheck          # runs `next typegen` first; route types are generated

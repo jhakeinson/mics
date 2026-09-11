@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "bash scripts/dev.sh dev",
     "webhooks": "bash scripts/webhooks-listen.sh",
+    "webhooks:fanout": "node scripts/webhooks-fanout.mjs",
     "build": "next build",
     "start": "bash scripts/dev.sh start",
     "lint": "eslint",
