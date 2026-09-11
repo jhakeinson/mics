@@ -116,9 +116,7 @@ export function proceedingNotice(
       : "Continuing does not settle these matches: the records are in other barangays, so the pairs go to the municipality's duplicate review.";
   }
 
-  return (
-    `Continuing settles ${settled} of these matches. ` +
-    `The other ${referred} ${referred === 1 ? "is" : "are"} in another barangay, ` +
-    `so ${referred === 1 ? "it goes" : "they go"} to the municipality's duplicate review instead.`
-  );
+  return referred === 1
+    ? `Continuing settles ${settled} of these matches. The other is in another barangay, so it goes to the municipality's duplicate review instead.`
+    : `Continuing settles ${settled} of these matches. The other ${referred} are in other barangays, so they go to the municipality's duplicate review instead.`;
 }

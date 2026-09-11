@@ -104,15 +104,21 @@ export function RegisterResidentForm() {
    * has always been, and the only body a municipality without the capability
    * ever sends (`duplicateConfirmation` defaults it).
    */
-  const save = (input: RegisterResidentInput, acknowledged: readonly string[]) =>
+  const save = (input: RegisterResidentInput, acknowledged: readonly string[]) => {
+    // Here rather than at the one call site that parses, so the dialog's
+    // *proceed* clears a previous refusal too: a message under an input the
+    // clerk has not touched since is a message about a request that is no
+    // longer being made (§85).
+    setErrors({});
+
     startTransition(async () => {
       const result = await apiFetch<ResidentRegistrationPayload>("/api/residents", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          ...(input satisfies RegisterResidentInput),
-          acknowledgedDuplicates: acknowledged,
-        }),
+        // §39's details and §45's confirmation in one body, parsed by the
+        // route through two schemas that own disjoint keys — neither can be
+        // used to smuggle the other's fields (`duplicateConfirmation`).
+        body: JSON.stringify({ ...input, acknowledgedDuplicates: acknowledged }),
       });
 
       if (!result.ok) {
@@ -139,6 +145,7 @@ export function RegisterResidentForm() {
       // would, and the navigation is the confirmation.
       router.push(`/residents/${result.data.resident.id}`);
     });
+  };
 
   const submit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -151,7 +158,6 @@ export function RegisterResidentForm() {
       return;
     }
 
-    setErrors({});
     save(parsed.data, []);
   };
 

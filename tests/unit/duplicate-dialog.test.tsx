@@ -151,13 +151,21 @@ describe("§43's comparison", () => {
     expect(html).toContain(DUPLICATE_SIGNAL_LABELS.NAME_EXACT);
     expect(html).toContain(DUPLICATE_SIGNAL_LABELS.DATE_OF_BIRTH_EXACT);
 
-    // Neither the score nor the threshold reaches the screen, although both
-    // travel on the payload and both are stored against the pair.
-    const text = visibleText(html);
+    /*
+      Neither the score nor the threshold reaches the screen, although both
+      travel on the payload and both are stored against the pair.
 
-    expect(text).not.toContain("87");
-    expect(text).not.toContain("70");
-    expect(text).not.toContain("%");
+      Asserted as "the only digits a clerk sees are the date of birth and the
+      resident code" rather than as the absence of this fixture's two numbers:
+      pinning `87` and `70` would pass the day the score became `88`, and would
+      fail the day a code happened to contain either.
+    */
+    const numbers = visibleText(html)
+      .replaceAll("1990-01-15", "")
+      .replaceAll("RES-000123", "");
+
+    expect(numbers).not.toMatch(/\d/);
+    expect(numbers).not.toContain("%");
   });
 
   /**
@@ -326,7 +334,7 @@ describe("what proceeding means", () => {
     ]);
 
     expect(notice).toContain("settles 1 of these matches");
-    expect(notice).toContain("The other 2 are in another barangay");
+    expect(notice).toContain("The other 2 are in other barangays");
     expect(notice).toContain("duplicate review");
   });
 });

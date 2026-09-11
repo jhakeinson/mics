@@ -96,9 +96,16 @@ export function DuplicateDialog({
         Radix closes on the scrim, on Escape and on the corner control, and all
         three mean *Cancel* — the one thing none of them may mean is a save.
         The form is untouched either way; there is nothing to discard.
+
+        **Not while a proceed is in flight.** The two buttons are disabled for
+        that, and these three routes out are not: dismissing the dialog with
+        Escape after pressing "this is a different person" would close the
+        warning over a `POST` that goes on to create the resident and navigate
+        — a cancel that saved, which is the one outcome §43's third choice must
+        never produce. The request cannot be recalled, so the dialog stays.
       */
       onOpenChange={(next) => {
-        if (!next) {
+        if (!next && !pending) {
           onCancel();
         }
       }}
@@ -170,12 +177,7 @@ export function DuplicateComparison({
           What you entered
         </h3>
         <p className="mt-1 text-base font-semibold">
-          {residentFullName({
-            firstName: entered.firstName,
-            middleName: entered.middleName ?? null,
-            lastName: entered.lastName,
-            suffix: entered.suffix ?? null,
-          })}
+          {residentFullName(entered)}
         </p>
         <p className="text-sm text-muted-foreground">
           Date of birth: {entered.dateOfBirth}

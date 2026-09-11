@@ -1,14 +1,16 @@
-import type { Browser, BrowserContext, Page } from "@playwright/test";
+import { randomBytes } from "node:crypto";
+
+import type { Browser, Page } from "@playwright/test";
 
 import { DUPLICATE_DETECTION_FLAG } from "../../src/modules/duplicates/capability";
 import { RESIDENT_REGISTRY_FLAG } from "../../src/modules/residents/capability";
 
 import { expect, test } from "./fixtures/tenant";
-import { platformHostname, tenantBaseUrl, withPlatformPort } from "./fixtures/base-url";
 import {
   clerkSessionConfig,
-  platformReadUrl,
-  signIn,
+  municipalityIdFor,
+  signedInAt,
+  signedInAtPlatform,
   writeMunicipalityFlag,
 } from "./fixtures/clerk-session";
 
@@ -53,8 +55,10 @@ import {
  * the branch `.env` names (`playwright.config.ts` reads it). That is accepted
  * for `resident-registration.spec.ts`'s reason: §47 makes a resident
  * soft-deleted and never removed, so tidying up would be the suite exercising
- * an archive this spec is not about. Every record carries the surname
- * `Duplicate-<timestamp>`, so the run's own rows are findable.
+ * an archive this spec is not about. Every record carries a random surname no
+ * municipality uses, so the run's own rows stay distinguishable from a
+ * municipality's real data — and from the previous run's, which is a
+ * constraint this spec has that the others do not (see `SURNAME`).
  *
  * ## What it needs, and why the nightly run does not have it
  *
@@ -110,15 +114,30 @@ const config = clerkSessionConfig(process.env);
 const employee = barangayEmployee(process.env);
 
 /**
- * A surname nobody in a municipality has, carrying the moment the run made it.
+ * A surname nobody in a municipality has — random letters, and **not** a word
+ * with a timestamp on it.
  *
- * Per run rather than per test: every registration below is deliberately the
- * *same person*, so the surname is what keeps this run's pairs apart from the
- * last one's — and from the `NOT_DUPLICATE` rows the last one recorded, which
- * would otherwise keep detection quiet about exactly the pair this run needs
- * it to raise (§7's story 10).
+ * The distinction is this spec's own trap, and it is worth stating because it
+ * is the mistake §42 is designed to catch. `Playwright-1789152357780` and
+ * `Playwright-1789155948120` normalize to two strings that share a word and
+ * most of a number, which is a trigram similarity well over
+ * `RESIDENT_NAME_SIMILARITY_THRESHOLD` — so a run using the other specs'
+ * convention would be warned about *the previous run's* residents on its very
+ * first registration, and the "no candidates, no dialog" claim would fail for
+ * a reason that has nothing to do with the code. Random letters share nothing
+ * but the first name.
+ *
+ * Per run rather than per test, because every registration below is
+ * deliberately the *same person*: the surname is what keeps this run's pairs
+ * apart from the last one's, and from the `NOT_DUPLICATE` rows the last one
+ * recorded — which would otherwise keep detection quiet about exactly the pair
+ * this run needs it to raise (§7's story 10).
  */
-const SURNAME = `Duplicate-${Date.now()}`;
+const SURNAME = randomBytes(12)
+  .toString("base64url")
+  .replace(/[^A-Za-z]/g, "")
+  .padEnd(10, "x")
+  .slice(0, 10);
 
 /** The person this run registers, twice on purpose. */
 const RESIDENT = {
@@ -149,60 +168,21 @@ test.describe("§43's duplicate dialog on the registration form", () => {
   const session = config!;
   const employeeActor = employee!;
 
-  /** A signed-in browser on one tenant's origin. Closed by the caller. */
-  async function signedInAt(
-    browser: Browser,
-    hostname: string,
-    actor: string,
-  ): Promise<BrowserContext> {
-    const context = await browser.newContext({
-      baseURL: tenantBaseUrl(withPlatformPort(hostname, process.env)),
-    });
-    const page = await context.newPage();
-
-    await signIn(page, actor);
-    await page.close();
-
-    return context;
-  }
-
-  /** The platform's own hostname, which already carries the run's port (§8.1). */
-  async function signedInAtPlatform(browser: Browser): Promise<BrowserContext> {
-    const context = await browser.newContext({
-      baseURL: tenantBaseUrl(platformHostname(process.env)),
-    });
-    const page = await context.newPage();
-
-    await signIn(page, session.actor);
-    await page.close();
-
-    return context;
-  }
-
   /**
-   * The tenant's id, read through the platform's own API rather than out of
-   * the database — the administration surface is what governs the rollout, and
-   * reaching into a table for the id it governs would be a different test.
+   * Detection off for the tenant when this file is done with it, whether its
+   * tests passed or failed.
+   *
+   * Not tidiness. `duplicate_detection` is instance state on a shared
+   * municipality, `playwright.config.ts` runs files in parallel, and a run
+   * that left it on would leave **every other spec registering a resident**
+   * matching the residents this one wrote — which is how a failure here turns
+   * into a failure in `resident-registration.spec.ts` that has nothing to do
+   * with either ticket. Off is also the default every municipality starts at
+   * (CODING_STANDARDS 5.2), so this restores rather than imposes.
    */
-  async function enabledMunicipalityId(platform: BrowserContext): Promise<string> {
-    const response = await platform.request.get(platformReadUrl("/api/municipalities"));
-
-    expect(
-      response.ok(),
-      `the platform register refused the super administrator: ${response.status()}`,
-    ).toBe(true);
-
-    const { data } = (await response.json()) as {
-      data: { domains: { municipalityId: string; hostname: string }[] };
-    };
-    const domain = data.domains.find(
-      (entry) => entry.hostname === session.enabledHostname,
-    );
-
-    expect(domain, `no municipality serves ${session.enabledHostname}`).toBeTruthy();
-
-    return domain!.municipalityId;
-  }
+  test.afterAll(async ({ browser }) => {
+    await setDetection(browser, false);
+  });
 
   /**
    * Puts the tenant in the state a test needs: the registry always on, and
@@ -211,12 +191,20 @@ test.describe("§43's duplicate dialog on the registration form", () => {
    * Written deliberately rather than assumed, because both flags default off
    * for every municipality (CODING_STANDARDS 5.2, §36) — so "on" and "off" are
    * both states this run established.
+   *
+   * The run therefore ends with detection **off** for the tenant, which is not
+   * a state left untidy: off is the default every municipality starts at, and
+   * a run that left the capability on would be the one that had changed
+   * something for whoever browses that tenant next.
    */
   async function setDetection(browser: Browser, enabled: boolean): Promise<void> {
-    const platform = await signedInAtPlatform(browser);
+    const platform = await signedInAtPlatform(browser, session.actor);
 
     try {
-      const municipalityId = await enabledMunicipalityId(platform);
+      const municipalityId = await municipalityIdFor(
+        platform,
+        session.enabledHostname,
+      );
 
       for (const [key, value] of [
         [REGISTRY, true],
@@ -264,16 +252,28 @@ test.describe("§43's duplicate dialog on the registration form", () => {
     page.getByRole("button", { name: "Register resident" }).click();
 
   /**
-   * §43's readable code off the record's own page — the number the dialog has
-   * to name the existing record by.
+   * §43's readable code and the barangay the record was filed in, both read
+   * off the record's own page.
+   *
+   * Read rather than asserted against a constant. Which barangay the clerk's
+   * mirror row names is instance state — `docs/runbooks/e2e.md` assigns
+   * whichever `ACTIVE` barangay the municipality has — so a spec naming one
+   * would be pinned to the setup that happened to run last. What the criterion
+   * is about is that the *same* two values reach the dialog, and that is a
+   * claim this run can make without knowing either in advance.
    */
-  async function residentCodeOn(page: Page): Promise<string> {
-    const line = await page.getByText(RESIDENT_CODE).first().innerText();
+  async function recordOn(page: Page): Promise<{ code: string; barangay: string }> {
+    // The header's whole line — `Resident code RES-000123 · Barangay San
+    // Roque` — located by the words around the code rather than by the code,
+    // which Playwright resolves to the `<code>` element holding it alone.
+    const line = await page.getByText(/Resident code/).first().innerText();
     const code = line.match(RESIDENT_CODE);
+    const barangay = line.match(/·\s*Barangay\s+(\S.*)/);
 
     expect(code, `no resident code on ${page.url()}`).toBeTruthy();
+    expect(barangay, `no barangay on ${page.url()}`).toBeTruthy();
 
-    return code![0];
+    return { code: code![0], barangay: barangay![1]!.trim() };
   }
 
   test("warns, explains, and honours all three of §43's choices", async ({
@@ -281,7 +281,11 @@ test.describe("§43's duplicate dialog on the registration form", () => {
   }) => {
     await setDetection(browser, true);
 
-    const tenant = await signedInAt(browser, session.enabledHostname, employeeActor);
+    const tenant = await signedInAt(
+      browser,
+      session.enabledHostname,
+      employeeActor,
+    );
 
     try {
       const page = await tenant.newPage();
@@ -305,7 +309,7 @@ test.describe("§43's duplicate dialog on the registration form", () => {
       // found nobody.
       await expect(page.getByRole("dialog")).toHaveCount(0);
 
-      const existingCode = await residentCodeOn(page);
+      const existing = await recordOn(page);
 
       /*
         **The same person again opens the dialog rather than saving.**
@@ -331,8 +335,10 @@ test.describe("§43's duplicate dialog on the registration form", () => {
       await expect(dialog).toContainText("What you entered");
       await expect(dialog).toContainText(`Juan ${SURNAME}`);
       await expect(dialog).toContainText(RESIDENT.dateOfBirth);
-      await expect(dialog).toContainText(existingCode);
-      await expect(dialog).toContainText("Barangay");
+      await expect(dialog).toContainText(existing.code);
+      // The barangay by its name, not by the `Barangay` term beside it: a
+      // label matches whatever the value is, including nothing.
+      await expect(dialog).toContainText(existing.barangay);
 
       /*
         **The reasons, in language a clerk can act on rather than a score.**
@@ -392,7 +398,7 @@ test.describe("§43's duplicate dialog on the registration form", () => {
       await page.waitForURL(RESIDENT_URL, { timeout: 30_000 });
 
       expect(page.url()).toBe(existingUrl);
-      await expect(page.getByText(existingCode).first()).toBeVisible();
+      await expect(page.getByText(existing.code).first()).toBeVisible();
 
       /*
         §43's third choice: **This is a different person** — the save completes
@@ -416,7 +422,7 @@ test.describe("§43's duplicate dialog on the registration form", () => {
         page.getByRole("heading", { name: `Juan ${SURNAME}`, level: 1 }),
       ).toBeVisible();
 
-      expect(await residentCodeOn(page)).not.toBe(existingCode);
+      expect((await recordOn(page)).code).not.toBe(existing.code);
     } finally {
       await tenant.close();
     }
@@ -436,7 +442,11 @@ test.describe("§43's duplicate dialog on the registration form", () => {
   }) => {
     await setDetection(browser, false);
 
-    const tenant = await signedInAt(browser, session.enabledHostname, employeeActor);
+    const tenant = await signedInAt(
+      browser,
+      session.enabledHostname,
+      employeeActor,
+    );
 
     try {
       const page = await tenant.newPage();
