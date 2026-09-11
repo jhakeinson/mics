@@ -10,6 +10,9 @@ import {
 import { hasPermission, requirePermission } from "@/lib/authorization/permissions";
 import { requireFeature } from "@/modules/feature-flags";
 import { RESIDENT_REGISTRY_FLAG } from "@/modules/residents";
+// The narrow file rather than the barrel: `./contact.ts` is one constant and
+// imports nothing, so naming the grant here pulls nothing in with it.
+import { RESIDENT_CONTACT_PERMISSION } from "@/modules/residents/contact";
 
 /**
  * What the resident handlers require of a caller, in §62's and §33's order, so
@@ -146,23 +149,23 @@ export async function requireResidentEditor(
  * Whether this caller may see a resident's mobile number (§51's "mobile number
  * where permitted", §73's data minimization; #73).
  *
- * `org:resident:update` is the grant, and the reasoning is §21.3's own shape
- * rather than an analogy: the roles that hold it are the ones that maintain a
- * resident's record — the barangay's own staff and the municipal administrator
- * — and the role that does not is the municipal employee, who reads every
- * barangay for consolidation and has no reason to hold a contact detail.
- * There is no `org:resident:contact:read` in §21.3 to use instead, and
- * inventing one would put a permission in the code that Clerk does not grant,
- * which `permissionsForRole` and `pnpm clerk:roles:check` would then disagree
- * about.
+ * `RESIDENT_CONTACT_PERMISSION` is the grant, and `@/modules/residents/contact`
+ * is where the choice of it is argued: §51's search asks the same question of
+ * the same grant (#78), so the constant is declared once where both this
+ * surface and the repository can reach it.
  *
  * A boolean rather than a refusal, because the caller has a second answer: the
  * payload simply omits the field. Omits, and does not blank — a `null` would
  * say "this resident has no number", which is a different and false statement
  * (#73).
+ *
+ * The repository refuses a term that looks like a phone number to a caller
+ * this function would refuse the field to, on the same constant: seeing a
+ * number and establishing one by typing it and watching a row appear are one
+ * disclosure (CODING_STANDARDS 7.2).
  */
 export function maySeeMobileNumber(context: RequestContext): boolean {
-  return hasPermission(context, "org:resident:update");
+  return hasPermission(context, RESIDENT_CONTACT_PERMISSION);
 }
 
 /**

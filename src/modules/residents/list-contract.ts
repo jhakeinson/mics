@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { MAX_RESIDENT_SEARCH_LENGTH } from "./search";
+
 /**
  * What a staff member asks the registry for (PRD §50, §50.1, §82; #77) — the
  * window and the order, parsed out of the address.
@@ -25,9 +27,9 @@ import { z } from "zod";
  * defaults.
  *
  * **The schema is composed rather than written flat**, and that is deliberate:
- * two tickets extend exactly this parse. #78 adds a search term, and #79 adds
- * §52's filters. Each is a group of fields spread into the object below, so
- * the addition is a spread and a constant rather than a rewrite — and the
+ * two tickets extend exactly this parse. #78 added §51's search term, and #79
+ * adds §52's filters. Each is a group of fields spread into the object below,
+ * so the addition is a spread and a constant rather than a rewrite — and the
  * default-bearing window keeps working underneath whatever is added.
  *
  * There is no `municipalityId` and no `barangayId` here, and their absence is
@@ -39,12 +41,12 @@ import { z } from "zod";
  * *filter*, and it will narrow within the actor's scope rather than replace
  * it — a filter cannot widen what `actorScoped` already decided.
  *
- * This file imports nothing but zod, so #79's `"use client"` filter controls
- * may import it without pulling the repository and the database driver into
- * the browser bundle (CODING_STANDARDS 6.6). It is separate from
- * `./contract.ts` — the registration input — because the two have no field in
- * common and different lifetimes: one is what a clerk types about a person,
- * this is what a reader asks of a table.
+ * This file imports zod and `./search`, which is pure, so #79's `"use client"`
+ * filter controls may import it without pulling the repository and the
+ * database driver into the browser bundle (CODING_STANDARDS 6.6). It is
+ * separate from `./contract.ts` — the registration input — because the two
+ * have no field in common and different lifetimes: one is what a clerk types
+ * about a person, this is what a reader asks of a table.
  */
 
 /**
@@ -136,11 +138,14 @@ const RESIDENT_LIST_WINDOW = {
 /**
  * Which order to answer in.
  *
- * #78 is the ticket that makes this conditional rather than absolute: while a
- * search term is present the ordering is `pg_trgm` similarity and these two
- * do not apply. They stay in the address regardless — the sort links go quiet
- * rather than disappearing — so the parse below does not change, only what
- * the repository does with the result.
+ * **Conditional rather than absolute** (#78): while a search term is present
+ * the ordering is relevance and these two do not apply. They stay in the
+ * address regardless, and the sort links go quiet rather than disappearing —
+ * so clearing the term restores the order the reader last chose instead of
+ * dropping them back into the registry's default, and a shared address
+ * carrying both a term and a sort reloads to the rows the sender saw. The
+ * parse is therefore unchanged by the search; what changes is what
+ * `residentOrder` in the repository does with the result.
  */
 const RESIDENT_LIST_ORDERING = {
   sort: z.enum(RESIDENT_SORTS).catch(DEFAULT_RESIDENT_SORT),
@@ -150,16 +155,51 @@ const RESIDENT_LIST_ORDERING = {
 };
 
 /**
+ * What to narrow to — §51's one box (#78).
+ *
+ * **One term and not one per field**, which is §51's own shape: a staff member
+ * types whatever the resident in front of them said, and
+ * `src/modules/residents/search.ts` decides whether that was a resident code,
+ * a date of birth, a phone number or a name. A parameter per search field
+ * would make the caller classify the term, and a caller cannot be trusted with
+ * that: the phone path is permitted only to some readers, so "which column
+ * does this term reach" is a decision the server has to keep (§21.3).
+ *
+ * `q`, which is the web's own name for the contents of a search box, so the
+ * shared address reads as what it is: `?q=pena&sort=name`.
+ *
+ * `.trim()` before `.min(1)`, so a box submitted with nothing but spaces in it
+ * is *no term* rather than a term matching nothing — the empty box and the
+ * cleared box are the same request, which is what makes one form both search
+ * and clear.
+ *
+ * `optional().catch(undefined)` rather than a default, because absence is
+ * meaningful here in a way it is not for the window: no term is the whole
+ * registry, in the order the address asked for. A term longer than
+ * `MAX_RESIDENT_SEARCH_LENGTH` is unusable and falls back the same way every
+ * other unreadable parameter does — the unsearched page, not a 422.
+ */
+const RESIDENT_LIST_SEARCH = {
+  q: z
+    .string()
+    .trim()
+    .min(1)
+    .max(MAX_RESIDENT_SEARCH_LENGTH)
+    .optional()
+    .catch(undefined),
+};
+
+/**
  * §50's page of the registry, as one query string.
  *
- * Spread from the groups above so #78's search term and #79's filters are
- * each one more spread. The route parses this, and the page parses the same
- * schema for itself so that the address it renders links from is the address
- * the route answered.
+ * Spread from the groups above so #79's filters are one more spread. The route
+ * parses this, and the page parses the same schema for itself so that the
+ * address it renders links from is the address the route answered.
  */
 const residentListFields = z.object({
   ...RESIDENT_LIST_WINDOW,
   ...RESIDENT_LIST_ORDERING,
+  ...RESIDENT_LIST_SEARCH,
 });
 
 /**

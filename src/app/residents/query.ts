@@ -21,30 +21,38 @@ import {
  *
  * **A sibling of `src/app/settings/users/query.ts` rather than a generic
  * shared with it**, and that is a decision rather than an oversight. The two
- * are the same shape today because both screens are §50.1 tables, and they are
- * about to stop being: #78 puts a search term in this address, which silences
- * the sort, and #79 puts §52's filters in it — none of which §56's staff list
- * has or wants. Unifying two things the next two tickets pull apart would buy
- * one deduplication now and pay for it in a shared abstraction with a flag for
- * each screen. It is worth revisiting if a third table appears and all three
- * still agree.
+ * looked the same when both were §50.1 tables and no longer do: #78 put §51's
+ * search term in this address, which silences the sort, and #79 puts §52's
+ * filters in it — neither of which §56's staff list has or wants. Unifying two
+ * things the next ticket pulls further apart would buy one deduplication now
+ * and pay for it in a shared abstraction with a flag for each screen. It is
+ * worth revisiting if a third table appears and all three still agree.
  */
 
 /**
  * One parsed query as a query string, exactly as it stands.
  *
- * Kept apart from `residentListSearch` below, which resets the window, because
+ * Kept apart from `residentListAddress` below, which resets the window, because
  * two callers want two different things and the difference is worth being in
  * the name: the page passes the query it parsed *on* to the API unchanged, and
  * the screen's controls change one thing about it.
  *
- * Every field of the contract is written out, so a field added there — #78's
- * search term, #79's filters — is a missing line here rather than a parameter
- * that silently stops travelling.
+ * Every field of the contract is written out, so a field added there — #79's
+ * filters — is a missing line here rather than a parameter that silently stops
+ * travelling.
  */
 export function residentListParams(query: ResidentListQuery): string {
   const params = new URLSearchParams();
 
+  // First, because it is the state a reader is most likely to recognise in a
+  // shared address — and omitted when there is none, so the unsearched
+  // registry has one URL rather than one with an empty box in it (§51).
+  if (query.q !== undefined) params.set("q", query.q);
+
+  // Kept in the address even while a term is present, although the answer is
+  // then ordered by relevance and not by these: clearing the term has to
+  // restore the order the reader last chose, and it can only do that if the
+  // order was still written down (#78).
   params.set("sort", query.sort);
   params.set("direction", query.direction);
   params.set("limit", String(query.limit));
@@ -60,14 +68,26 @@ export function residentListParams(query: ResidentListQuery): string {
  * The address one of the screen's controls asks for: the parsed query with
  * some of it replaced.
  *
+ * **`Address` and not `Search`**, although it builds a URL's search string:
+ * since #78, "search" in the registry means §51's *term*, and a function named
+ * for one that returns the other would read as the term being set at every
+ * call site that sets a sort.
+ *
+ * An override of `undefined` **clears** the field rather than leaving it
+ * alone, which is how the Clear link drops the term — spreading an explicit
+ * `undefined` over the parsed query removes it, exactly as §56's filter
+ * controls clear a filter. `Partial` is what allows the key to be omitted
+ * instead, and an omitted key is what "leave it alone" is spelled as.
+ *
  * A change to the sort resets the offset, because it has to: page three of one
  * ordering is not page three of another, and keeping the offset is how a
- * re-sorted list comes back looking like it skipped the beginning. A caller
+ * re-sorted list comes back looking like it skipped the beginning. A search
+ * term resets it for the stronger version of the same reason — page three of a
+ * narrowed registry may not exist at all — and so will #79's filters. A caller
  * that means to move the window says `offset` explicitly, and then it is
- * honoured. #79's filters reset it for the stronger version of the same
- * reason — page three of a narrowed list may not exist at all.
+ * honoured.
  */
-export function residentListSearch(
+export function residentListAddress(
   query: ResidentListQuery,
   overrides: Partial<ResidentListQuery>,
 ): string {

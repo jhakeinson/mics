@@ -25,7 +25,8 @@ import {
 } from "./payload";
 
 /**
- * One page of the municipality's registry (PRD §50, §50.1, §82; #77).
+ * One page of the municipality's registry (PRD §50, §50.1, §51, §82; #77,
+ * #78).
  *
  * There is no municipality and no barangay anywhere in this request. The
  * repository applies the tenant predicate *and* the actor's scope itself from
@@ -39,7 +40,15 @@ import {
  * The window, the order and the row set are all the query's work
  * (CODING_STANDARDS 4.7). Nothing here reads a municipality's residents and
  * slices them: at §82's scale that is slow, and it hands the process rows the
- * caller may not be entitled to hold.
+ * caller may not be entitled to hold. **§51's search is the same rule.** The
+ * term is one parameter of the same contract, and `listResidents` classifies
+ * it and reaches a column with it — so this handler gained no code for the
+ * search, which is what "searching happens in the query" means in practice.
+ * The one part of it that is authorization rather than matching, whether a
+ * term that looks like a phone number reaches `normalized_phone`, is applied
+ * in the repository from the same context this handler resolved, beside §82's
+ * page-size ceiling and for the same reason (§21.3; see
+ * `RESIDENT_CONTACT_PERMISSION`).
  *
  * The parse cannot fail. Every field of the contract carries its own fallback,
  * so a hand-edited or malformed parameter yields the first page rather than a

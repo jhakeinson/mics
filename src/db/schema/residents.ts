@@ -1,3 +1,4 @@
+import { sql, type SQL } from "drizzle-orm";
 import {
   date,
   index,
@@ -8,6 +9,7 @@ import {
   timestamp,
   unique,
   uuid,
+  type PgColumn,
 } from "drizzle-orm/pg-core";
 
 import { uuidV7 } from "@/lib/utils/uuid";
@@ -280,8 +282,66 @@ export const residents = pgTable(
       "gin",
       table.normalizedName.op("gin_trgm_ops"),
     ),
+    /**
+     * §51's other fuzzy column: the address, as one searchable line (#78).
+     *
+     * §51 asks a search to find a resident by their address, and §39 spreads
+     * one address over four columns. A staff member types "123 Rizal" — a
+     * house number and a street, in that order — so the searchable thing is
+     * the four columns *joined*, and this indexes exactly the expression
+     * `src/modules/residents/repository.ts` matches with `ILIKE`. The two have
+     * to be written identically or the planner will not use this, which is why
+     * `residentAddressText` below is the one spelling of it and both sides read
+     * it.
+     *
+     * **It exists so that §51's text search has no unindexed branch.** The
+     * text term is matched against `normalized_name` by trigram similarity
+     * *or* against the address, and an `or` whose second branch has no index
+     * is a sequential scan over the whole tenant however good the first index
+     * is — which at §82's hundreds of thousands of residents is the search
+     * being slow rather than the address search being slow. With both branches
+     * indexed the plan is a `BitmapOr` of two GIN scans (§83's "validated with
+     * PostgreSQL query plans"; #80 measures it).
+     *
+     * `coalesce` and `||` rather than `concat_ws`, which reads better and
+     * cannot be used: `concat_ws` is *stable* rather than immutable, because
+     * it depends on type output functions, and PostgreSQL refuses a
+     * non-immutable expression in an index. `unaccent` is out for the same
+     * reason, which is why the address is matched by containment rather than
+     * by ADR-0007's normalization — accent-insensitivity is a property of the
+     * *name* search, where the normalization is stored in a column and does
+     * not have to be immutable.
+     */
+    index("residents_address_trgm_idx").using(
+      "gin",
+      sql`(${residentAddressText(table)}) gin_trgm_ops`,
+    ),
   ],
 );
+
+/**
+ * §39's address as the one line §51 searches, built from whichever of the four
+ * columns a record actually has (#78).
+ *
+ * A function of the table rather than a constant, so the index definition
+ * above and the repository's predicate are the same expression — a
+ * character's difference between them is an index PostgreSQL will not use, and
+ * a search that reads as slow rather than as broken. The order is the order an
+ * address is written in, so "123 Rizal" spans the house number and the street
+ * as typed.
+ *
+ * `''` rather than nothing for an absent column, because `text || null` is
+ * null in SQL: one missing purok would otherwise erase the whole address from
+ * the search.
+ */
+export function residentAddressText(table: {
+  purokSitio: PgColumn;
+  houseNumber: PgColumn;
+  street: PgColumn;
+  additionalAddress: PgColumn;
+}): SQL {
+  return sql`coalesce(${table.purokSitio}, '') || ' ' || coalesce(${table.houseNumber}, '') || ' ' || coalesce(${table.street}, '') || ' ' || coalesce(${table.additionalAddress}, '')`;
+}
 
 /**
  * The allocator behind `residents.resident_code` (#73, ADR-0019) — one row per

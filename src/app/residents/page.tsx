@@ -10,8 +10,9 @@ import { serverApiFetch } from "@/lib/api/server-fetch";
 import { residentListQuery } from "@/modules/residents/list-contract";
 
 import { residentRegistryAccess } from "./access";
-import { residentListParams } from "./query";
+import { residentListParams, residentListAddress } from "./query";
 import { ResidentPagination } from "./resident-pagination";
+import { ResidentSearchBox } from "./resident-search";
 import { ResidentTable } from "./resident-table";
 
 export const metadata: Metadata = {
@@ -20,8 +21,10 @@ export const metadata: Metadata = {
 };
 
 /**
- * The registry (PRD §50, §50.1, §82, §33; #77) — one page of residents,
- * ordered by a column somebody clicked, with the window in the address.
+ * The registry (PRD §50, §50.1, §51, §82, §33; #77, #78) — one page of
+ * residents, narrowed by whatever was typed into the search box and ordered by
+ * relevance, or by a column somebody clicked when nothing was, with all of it
+ * in the address.
  *
  * A server component that queries nothing of its own: it reads
  * `/api/residents` as the signed-in user, so the §21.3 permission, the §22.1
@@ -32,14 +35,18 @@ export const metadata: Metadata = {
  * not because anything here filtered what arrived (§50.1, §52,
  * CODING_STANDARDS 1.2).
  *
- * The sort and the window are parsed from the URL and passed on to the API
- * unchanged, which is what keeps them in one place: the address is the state
- * (§50.1, CODING_STANDARDS 6.5), the query does the work (4.7), and a reload
- * or a shared link comes back as the same page. The parse cannot fail —
- * every field of the contract carries its own fallback — so a hand-edited
- * parameter yields the first page rather than an error boundary
- * (CODING_STANDARDS 2.1), and the route parses the same schema again for
- * itself.
+ * The term, the sort and the window are parsed from the URL and passed on to
+ * the API unchanged, which is what keeps them in one place: the address is the
+ * state (§50.1, CODING_STANDARDS 6.5), the query does the work (4.7), and a
+ * reload or a shared link comes back as the same rows in the same order. **The
+ * search is not narrowed here.** The term travels to the route, which parses
+ * it and reaches a column with it; this page receives the rows that matched
+ * and never a candidate set to pick through (§51, CODING_STANDARDS 4.7).
+ *
+ * The parse cannot fail — every field of the contract carries its own
+ * fallback — so a hand-edited parameter yields the first page rather than an
+ * error boundary (CODING_STANDARDS 2.1), and the route parses the same schema
+ * again for itself.
  *
  * A municipality without `resident_registry` has no page here at all, exactly
  * as it has no registration page and no resident page: the 404 is what a URL
@@ -118,6 +125,16 @@ export default async function ResidentsPage({
         ) : null}
       </header>
 
+      {/*
+        Above the table and outside the `list.ok` branch, so a failed read
+        still leaves the reader the control that changes the address — a
+        search that errored has to be editable, not stranded behind an alert.
+      */}
+      <ResidentSearchBox
+        query={query}
+        mobileNumberSearchable={access.maySearchMobileNumber}
+      />
+
       {list.ok ? (
         <>
           {/*
@@ -131,7 +148,27 @@ export default async function ResidentsPage({
           {list.data.residents.length === 0 ? (
             <p className="text-muted-foreground">
               {list.data.total === 0 ? (
-                "No residents have been registered yet."
+                /*
+                  Two different nothings, and telling them apart is the whole
+                  value of the message: an empty registry is something to do
+                  something about, and a search that matched nobody is a term
+                  to correct. The term is quoted back because a shared link
+                  may be the first the reader has seen of it.
+                */
+                query.q === undefined ? (
+                  "No residents have been registered yet."
+                ) : (
+                  <>
+                    No residents match &ldquo;{query.q}&rdquo;.{" "}
+                    <Link
+                      href={residentListAddress(query, { q: undefined })}
+                      className="underline"
+                    >
+                      Clear the search
+                    </Link>
+                    .
+                  </>
+                )
               ) : (
                 // A window past the end of the registry, which an old link or
                 // a hand-edited offset produces. The way out is an address,

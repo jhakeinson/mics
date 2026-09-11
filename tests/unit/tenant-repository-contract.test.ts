@@ -105,6 +105,8 @@ const QUERY_BUILDERS: Record<string, string> = {
   "src/db/schema/municipality-domains.ts": "a column default, not a query",
   "src/db/schema/pending-invitations.ts":
     "a partial index predicate, not a query: the two unique indexes are conditional, and `sql` is how drizzle spells the condition (#66)",
+  "src/db/schema/residents.ts":
+    "an index *expression*, not a query: §51's address search is over the four address columns joined, so `residents_address_trgm_idx` is a GIN trigram index on that expression and `sql` is how drizzle spells one (#78). `residentAddressText` is exported from here rather than written in the repository for the reason the index exists — the predicate and the index have to be the same text or the planner will not use it (§83) — and it takes the columns as a parameter, so it names no tenant and cannot be a predicate",
   "src/db/seed.ts": "bootstraps the tenants, so it predates having one",
   "src/modules/audit/writer.ts":
     "an insert: it writes the tenant the context names rather than filtering by it",

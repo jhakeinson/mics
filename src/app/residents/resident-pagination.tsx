@@ -3,7 +3,7 @@ import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import type { ResidentListQuery } from "@/modules/residents/list-contract";
 
-import { residentListSearch } from "./query";
+import { residentListAddress } from "./query";
 
 /**
  * The window over §50's registry, moved by link (PRD §50.1, §82,
@@ -20,8 +20,8 @@ import { residentListSearch } from "./query";
  * the client router, and the sortable column headers above are `Link`s for the
  * same reason. Numbered pages are deliberately absent — a municipality of
  * hundreds of thousands of residents has thousands of them — and the count is
- * what says how large the registry is. #78's search and #79's filters are the
- * way to a particular person.
+ * what says how large the registry is. §51's search above is the way to a
+ * particular person, and #79's filters are the way to a few.
  */
 export function ResidentPagination({
   query,
@@ -73,7 +73,7 @@ export function ResidentPagination({
               where it goes.
             */}
             <Link
-              href={residentListSearch(query, {
+              href={residentListAddress(query, {
                 offset: Math.max(query.offset - query.limit, 0),
               })}
             >
@@ -83,7 +83,7 @@ export function ResidentPagination({
         ) : null}
         {hasNext ? (
           <Button asChild variant="outline" size="sm">
-            <Link href={residentListSearch(query, { offset: last })}>Next</Link>
+            <Link href={residentListAddress(query, { offset: last })}>Next</Link>
           </Button>
         ) : null}
       </div>

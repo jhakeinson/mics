@@ -2,6 +2,7 @@ import {
   mayEditResidents,
   mayReadResidents,
   mayRegisterResidents,
+  maySeeMobileNumber,
 } from "@/app/api/residents/authorize";
 import { isTenantRequestContext } from "@/lib/auth/tenant-request-context";
 import { resolveRequestContext } from "@/modules/auth";
@@ -42,6 +43,18 @@ export type ResidentRegistryAccess = {
    * repository's predicate rather than this flag's question.
    */
   readonly mayEdit: boolean;
+  /**
+   * Whether a term that looks like a mobile number reaches the column for
+   * them (§51's "mobile number where permitted"; #78).
+   *
+   * The same grant `mayEdit` reads and a different question, so it is its own
+   * field: what it decides here is a *word in a placeholder* — whether the
+   * search box offers a mobile number as something to type — and the two
+   * would have to be untangled the day §21.3 grows a permission of its own for
+   * contact details. The repository refuses the term independently either way
+   * (CODING_STANDARDS 1.6).
+   */
+  readonly maySearchMobileNumber: boolean;
 };
 
 /**
@@ -84,5 +97,6 @@ export async function residentRegistryAccess(): Promise<ResidentRegistryAccess |
     mayRead: mayReadResidents(context),
     mayRegister: mayRegisterResidents(context),
     mayEdit: mayEditResidents(context),
+    maySearchMobileNumber: maySeeMobileNumber(context),
   };
 }

@@ -22,19 +22,21 @@ import {
   residentFullName,
   SEX_LABELS,
 } from "./labels";
-import { nextDirection, residentListSearch } from "./query";
+import { nextDirection, residentListAddress } from "./query";
 
 /**
  * §50's table: one page of residents, with the age and the classification
- * derived for the day it was read (PRD §50, §50.1, §40; #77).
+ * derived for the day it was read (PRD §50, §50.1, §40, §51; #77, #78).
  *
  * A server component, and the whole of §50.1's diagram ends here: the rows
  * arrive already ordered and windowed by the query, and the column headers are
  * *links* rather than click handlers, because the sort is part of the address
- * (CODING_STANDARDS 4.7, 6.5). There is no client-side grid, no accumulated
- * row list and nothing to hide — a row this page did not receive is a row the
- * browser cannot recover, which is §50.1's own requirement and the reason a
- * barangay user's restriction is enforced by the predicate rather than here.
+ * (CODING_STANDARDS 4.7, 6.5) — links that go quiet while §51's search is
+ * deciding the order instead (`SortableHead`). There is no client-side grid,
+ * no accumulated row list and nothing to hide — a row this page did not
+ * receive is a row the browser cannot recover, which is §50.1's own
+ * requirement and the reason a barangay user's restriction is enforced by the
+ * predicate rather than here.
  *
  * `Age` and `Classification` are not columns of any table. They come off
  * `resident.classification`, which the route derived from this municipality's
@@ -107,13 +109,21 @@ function SortIndicator({
 }
 
 /**
- * One column heading, as the link that asks for it.
+ * One column heading: the link that asks for that order, or the plain words
+ * while a search is deciding the order instead (§50, §51; #78).
  *
- * A component of its own rather than markup in the header row, because #78
- * needs exactly one place to silence them: while a search term is present the
- * ordering is relevance and the column sort does not apply, and the headers go
- * quiet — still headings, no longer links — rather than disappearing and
- * moving every column under the reader's eye.
+ * **Quiet rather than gone.** A search orders by relevance and the column sort
+ * does not apply, so a link that still offered to sort would be offering
+ * something the query will ignore, and an arrow on the current column would be
+ * claiming an order the rows are not in. Removing the headings instead would
+ * move every column under the reader's eye the moment they typed, on the one
+ * screen where they are trying to read across a row — so the words stay, in
+ * the same place, and stop being clickable.
+ *
+ * `title` says why on hover, because a control that has gone quiet with no
+ * explanation reads as broken. Nothing here decides the order; the repository
+ * does, from the same `q` (CODING_STANDARDS 1.6's UI-half reasoning applied to
+ * an ordering rather than to a permission).
  */
 function SortableHead({
   query,
@@ -122,10 +132,21 @@ function SortableHead({
   query: ResidentListQuery;
   column: ResidentSort;
 }) {
+  if (query.q !== undefined) {
+    return (
+      <TableHead
+        className="text-muted-foreground"
+        title="A search is ordered by how closely each resident matches. Clear the search to sort by a column."
+      >
+        {SORTABLE[column]}
+      </TableHead>
+    );
+  }
+
   return (
     <TableHead>
       <Link
-        href={residentListSearch(query, {
+        href={residentListAddress(query, {
           sort: column,
           direction: nextDirection(query, column),
         })}
@@ -163,6 +184,15 @@ export function ResidentTable({
   return (
     <Table>
       <TableCaption>
+        {/*
+          Said out loud, because the order of the rows is the one thing on this
+          screen a reader cannot check for themselves: the closest name matches
+          come first, and a resident matched by their address or their number
+          sits below every resident matched by name (§51).
+        */}
+        {query.q === undefined
+          ? null
+          : "Ordered by how closely each resident matches the search. "}
         Age and classification derived on {asOf}, from this municipality&apos;s
         thresholds.
       </TableCaption>
