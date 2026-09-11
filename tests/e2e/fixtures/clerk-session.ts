@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
-import type { BrowserContext, Page } from "@playwright/test";
+import type { Browser, BrowserContext, Page } from "@playwright/test";
 
 import { computeScopeKey, SCOPE_KEY_PARAM } from "../../../src/lib/api/scope-key";
 
+import { platformHostname, tenantBaseUrl, withPlatformPort } from "./base-url";
 import { usersWithEmail } from "./clerk-cli";
 
 /**
@@ -334,4 +335,90 @@ export async function writeMunicipalityFlag(
         `${response.status()} ${await response.text()}`,
     );
   }
+}
+
+/**
+ * A signed-in browser on one tenant's origin, closed by the caller.
+ *
+ * The origin is the whole point: a journey is only meaningful on a hostname
+ * (§14), and `withPlatformPort` puts the run's own port on the hostname
+ * `municipality_domains` stores without one — so a worktree serving on 3041 is
+ * browsed on 3041 and nothing has to be told which (`../fixtures/base-url`).
+ *
+ * Here rather than in each spec because three of them now need it, and a copy
+ * that drifted would be a spec browsing a *different* origin than the one the
+ * suite's base URL names — which reads as a tenant resolution bug rather than
+ * as a harness one.
+ */
+export async function signedInAt(
+  browser: Browser,
+  hostname: string,
+  actor: string,
+  env: Partial<Record<string, string>> = process.env,
+): Promise<BrowserContext> {
+  const context = await browser.newContext({
+    baseURL: tenantBaseUrl(withPlatformPort(hostname, env)),
+  });
+  const page = await context.newPage();
+
+  await signIn(page, actor);
+  await page.close();
+
+  return context;
+}
+
+/**
+ * The same, on the platform's own hostname — which already carries the run's
+ * port (§8.1), so there is nothing to add to it.
+ *
+ * This is the context §36's administration API is driven from: a super
+ * administrator acts on the platform, and the capability they switch on is
+ * read by a tenant browsed from a different origin entirely.
+ */
+export async function signedInAtPlatform(
+  browser: Browser,
+  actor: string,
+  env: Partial<Record<string, string>> = process.env,
+): Promise<BrowserContext> {
+  const context = await browser.newContext({
+    baseURL: tenantBaseUrl(platformHostname(env)),
+  });
+  const page = await context.newPage();
+
+  await signIn(page, actor);
+  await page.close();
+
+  return context;
+}
+
+/**
+ * The municipality serving one hostname, read through the platform's own API
+ * rather than out of the database.
+ *
+ * The administration surface is what governs the rollout, and reaching into a
+ * table for the id it governs would be a different test — one that could pass
+ * against a register the API cannot actually read.
+ */
+export async function municipalityIdFor(
+  platform: BrowserContext,
+  hostname: string,
+): Promise<string> {
+  const response = await platform.request.get(platformReadUrl("/api/municipalities"));
+
+  if (!response.ok()) {
+    throw new Error(
+      `the platform register refused the super administrator: ${response.status()}`,
+    );
+  }
+
+  const { data } = (await response.json()) as {
+    data: { domains: { municipalityId: string; hostname: string }[] };
+  };
+  const domain = data.domains.find((entry) => entry.hostname === hostname);
+
+  if (domain === undefined) {
+    throw new Error(`no municipality serves ${hostname}`);
+  }
+
+  return domain.municipalityId;
 }

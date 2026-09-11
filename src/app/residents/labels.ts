@@ -79,14 +79,21 @@ export const RESIDENT_STATUS_LABELS = {
  *
  * The parts rather than a payload, so both the list row and the record — which
  * are different types carrying the same four fields — can be named by it.
+ *
+ * The two optional parts are read as `null` *or* `undefined`, because the
+ * shapes that carry them disagree and neither is wrong: a record read from the
+ * database has `null` where a column is empty, and a body parsed by
+ * `registerResidentInput` has an absent key (#93's dialog names the details a
+ * clerk has typed but not yet saved). Adapting at each call site would be the
+ * same `?? null` written in several places.
  */
 export function residentFullName(parts: {
   firstName: string;
-  middleName: string | null;
+  middleName?: string | null;
   lastName: string;
-  suffix: string | null;
+  suffix?: string | null;
 }): string {
   return [parts.firstName, parts.middleName, parts.lastName, parts.suffix]
-    .filter((part): part is string => part !== null && part.length > 0)
+    .filter((part): part is string => part != null && part.length > 0)
     .join(" ");
 }
