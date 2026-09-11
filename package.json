@@ -3,10 +3,11 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
+    "dev": "bash scripts/dev.sh dev",
     "webhooks": "bash scripts/webhooks-listen.sh",
+    "webhooks:fanout": "node scripts/webhooks-fanout.mjs",
     "build": "next build",
-    "start": "next start",
+    "start": "bash scripts/dev.sh start",
     "lint": "eslint",
     "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest",
@@ -22,6 +23,7 @@
     "db:generate": "dotenv -e .env -- drizzle-kit generate",
     "db:migrate": "dotenv -e .env -- drizzle-kit migrate",
     "db:seed": "dotenv -e .env -- tsx scripts/db-seed.mts",
+    "db:link:org": "dotenv -e .env -- tsx scripts/db-link-org.mts",
     "db:push": "dotenv -e .env -- drizzle-kit push",
     "db:studio": "dotenv -e .env -- drizzle-kit studio",
     "db:test:push": "dotenv -e .env.test -e .env -- drizzle-kit push",
@@ -34,6 +36,7 @@
     "clerk:roles:check": "tsx scripts/clerk-role-matrix.mts --instance dev",
     "clerk:roles:apply": "tsx scripts/clerk-role-matrix.mts --instance dev --apply",
     "setup:worktree": "bash scripts/setup-worktree.sh",
+    "teardown:worktree": "bash scripts/teardown-worktree.sh",
     "db:test:prune": "bash scripts/db-test-prune.sh"
   },
   "dependencies": {

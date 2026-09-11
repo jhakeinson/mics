@@ -10,14 +10,19 @@ This runbook is how to make it not silent, and what to do when it has been.
 
 ## When you need this
 
-Whenever you run `pnpm dev` and intend to exercise anything that changes a
-membership: issuing an invitation, accepting one, changing a role, assigning a
-barangay, deactivating or reactivating a user. Treat starting the relay as part
-of starting the dev server for that work.
+Treat starting the relay as part of starting the dev server, always — not only
+for work that changes a membership. It is cheap, and the alternative is a guess:
+an event that arrives while nothing is consuming the inbox is dropped rather
+than queued (measured — `parallel-worktrees.md`), so a task that turned out to
+touch a membership after all leaves a gap nothing reports. `pnpm
+db:mirror:reconcile` repairs such a gap, but only for somebody who knows it
+happened.
 
-You do **not** need it to work on pages, styling, barangays, feature flags, or
-anything that never changes a membership. Without the relay the mirror simply
-drifts, and `pnpm db:mirror:reconcile` repairs it.
+**If this machine has git worktrees, do not start a relay here.** The inbox has
+a single consumer, so one `pnpm webhooks:fanout` in the main checkout serves
+every worktree; a second listener on the same token splits the deliveries
+between the two in silence. `parallel-worktrees.md` is that arrangement, and
+`agent-orchestration.md` is who starts it.
 
 ## One-time setup (already done for the `dev` instance)
 
