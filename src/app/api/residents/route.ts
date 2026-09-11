@@ -4,8 +4,11 @@ import { apiSuccess } from "@/lib/api/response";
 import { apiRoute } from "@/lib/api/route";
 import { revalidateTenantCache } from "@/lib/api/tenant-cache";
 import { listBarangays } from "@/modules/barangays";
-import { DUPLICATE_DETECTION_FLAG } from "@/modules/duplicates";
-import { DEFAULT_DUPLICATE_SCORING } from "@/modules/duplicates/configuration";
+import {
+  duplicateScoringConfiguration,
+  resolveDuplicateScoring,
+  DUPLICATE_DETECTION_FLAG,
+} from "@/modules/duplicates";
 import { duplicateConfirmation } from "@/modules/duplicates/contract";
 import { availableFeature } from "@/modules/feature-flags";
 import {
@@ -194,19 +197,34 @@ export const POST = apiRoute(async (context, request) => {
   // nothing to do with allocating a code.
   //
   // `null` is the whole of "this municipality does not warn about duplicates",
-  // and `registerResident` takes it as such — the compiled-in configuration is
-  // the last layer #98 will resolve municipality → platform → this, and it is
-  // handed in from here rather than reached for inside the write.
+  // and `registerResident` takes it as such.
   const capability = await availableFeature(barangay, DUPLICATE_DETECTION_FLAG);
+
+  // **One settings read for the whole detection run** (#98). §42's cutoff and
+  // its eleven weights are resolved once, here, and handed down — the scorer
+  // takes them as an argument and reads no setting itself, so however many
+  // candidates the trigram query returns, they are all scored against one
+  // configuration and cost one query between them. Resolving per candidate
+  // would also make the comparison meaningless: `detectDuplicates` sorts by
+  // score, which only orders candidates measured the same way.
+  //
+  // Only when the capability is there: a municipality that does not warn about
+  // duplicates pays nothing for the rows, exactly as it did before this
+  // ticket. The pooled `db` and not the transactional client, for the reason
+  // above — this is a read (CODING_STANDARDS 4.3).
+  const scoring =
+    capability === null
+      ? null
+      : duplicateScoringConfiguration(await resolveDuplicateScoring(barangay, db));
 
   const registration = await registerResident(
     barangay,
     transactionalDb(),
     input,
-    capability === null
+    scoring === null
       ? null
       : {
-          configuration: DEFAULT_DUPLICATE_SCORING,
+          configuration: scoring,
           acknowledged: acknowledgedDuplicates,
         },
   );

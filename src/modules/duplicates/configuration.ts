@@ -1,6 +1,8 @@
+import { z } from "zod";
+
 import { RESIDENT_NAME_SIMILARITY_THRESHOLD } from "@/modules/residents/search";
 
-import type { DuplicateSignal } from "./contract";
+import { DUPLICATE_SIGNALS, type DuplicateSignal } from "./contract";
 
 /**
  * The one place §42's numbers are written down, and the argument for each
@@ -22,7 +24,13 @@ import type { DuplicateSignal } from "./contract";
  * below is the *last* layer and never the only one.
  *
  * Pure: this file reads no setting, no environment variable and no row. It is
- * a table of numbers and the paragraphs that justify them.
+ * a table of numbers, the paragraphs that justify them, and — since #98 — the
+ * single declaration of what a valid number is, which the read path parses a
+ * stored row through and the write path refuses an administrator by. Two
+ * copies would drift, and the drift has a direction that matters: a value the
+ * write accepted and the read rejects is a municipality whose configured
+ * tuning silently does nothing (`@/modules/residents/classification` states
+ * the same argument for §40's ages).
  */
 
 /**
@@ -207,3 +215,202 @@ export const DEFAULT_DUPLICATE_SCORING: DuplicateScoringConfiguration = {
   threshold: DEFAULT_DUPLICATE_THRESHOLD,
   nameSimilarityFloor: RESIDENT_NAME_SIMILARITY_THRESHOLD,
 };
+
+/**
+ * §42's two pairs of signals that cannot both fire, as `./scoring.ts` fires
+ * them (#92, #98).
+ *
+ * `DUPLICATE_SIGNALS` splits §42's name and birth date into a strong and a
+ * weaker tier each, and `nameTier` and `dateOfBirthTier` return one signal or
+ * neither — two names are the same string or they are merely similar, never
+ * both. Anything that adds weights up has to know that, or it computes a score
+ * no pair of residents could ever have.
+ *
+ * Declared here rather than inferred from the scorer because it is a property
+ * of §42's reading, and `tests/unit/duplicate-scoring.test.ts` already pins
+ * the exclusivity itself — this is the same fact, in the form arithmetic can
+ * use.
+ */
+const EXCLUSIVE_SIGNAL_TIERS: readonly (readonly DuplicateSignal[])[] = [
+  ["NAME_EXACT", "NAME_SIMILAR"],
+  ["DATE_OF_BIRTH_EXACT", "DATE_OF_BIRTH_TRANSPOSED"],
+];
+
+/**
+ * The largest score a configuration can actually produce (#98).
+ *
+ * Not the sum of every weight: the tiers above are exclusive, so the most a
+ * pair can score is every independent signal plus the heavier end of each
+ * tier. §42's defaults total 160 added up naively and 112 like this, and 112
+ * is the number `DEFAULT_DUPLICATE_THRESHOLD` is argued out of — the naive
+ * total would say a cutoff of 130 is reachable when nothing could ever reach
+ * it.
+ *
+ * A function of the weights rather than a constant, because the weights move —
+ * that is #98's whole subject. It is what a percentage on a surface would be
+ * out of, and it is what makes a threshold *reachable*: a cutoff above it is a
+ * municipality that has quietly switched detection off, which
+ * `unreachableDuplicateThreshold` refuses on the way in.
+ */
+export function maximumDuplicateScore(
+  weights: Readonly<Record<DuplicateSignal, number>>,
+): number {
+  const tiered = new Set(EXCLUSIVE_SIGNAL_TIERS.flat());
+
+  const independent = DUPLICATE_SIGNALS.filter((signal) => !tiered.has(signal)).reduce(
+    (total, signal) => total + weights[signal],
+    0,
+  );
+
+  return EXCLUSIVE_SIGNAL_TIERS.reduce(
+    (total, tier) => total + Math.max(...tier.map((signal) => weights[signal])),
+    independent,
+  );
+}
+
+/**
+ * The most a single signal may be worth, and the bound every other number
+ * below is derived from (#98).
+ *
+ * The scale is arbitrary — `DEFAULT_DUPLICATE_WEIGHTS` says so, and the
+ * *ratios* are what carry the meaning — so there is no natural ceiling the
+ * domain supplies, the way §40's oldest recordable resident bounds an age. A
+ * bound is still needed, because the write half is administrator input
+ * (CODING_STANDARDS 2.4), and this is the one that costs nothing real: the
+ * defaults' heaviest signal is 45 and their whole scale is 112, so a weight in
+ * the thousands is a typo or a paste, not a policy. A municipality that wants
+ * finer ratios has three digits to express them in.
+ */
+export const MAX_DUPLICATE_WEIGHT = 1_000;
+
+/**
+ * One of §42's weights as a settings row may legitimately hold it — **the one
+ * declaration of what a valid weight is, read and write** (#98).
+ *
+ * Parsed rather than cast, for the reason `classificationThresholdValue`
+ * gives: `system_settings.value` is `jsonb` and this value is
+ * administrator-supplied, so a string, a boolean or a negative number is a row
+ * the read path has to survive rather than a shape it may assume.
+ *
+ * `int()`, because `DEFAULT_DUPLICATE_WEIGHTS` argues whole numbers as a
+ * property of the scoring rather than as a convenience: a score is the sum of
+ * the weights that fired, integers sum exactly, and §44's queue orders two
+ * candidates without a floating-point tie that depends on the order the
+ * signals were added in. A municipality tuning the weights inherits that
+ * property instead of being the first caller to lose it.
+ *
+ * Negative weights are refused for a related reason: a signal that *subtracted*
+ * would let an agreeing field lower a score, and detection's retrieval step
+ * narrows by name similarity alone — so the pairs such a weight would rescue
+ * are pairs the query never fetched. It would be a rule with no rows to apply
+ * it to, which is `nameSimilarityFloor`'s argument in the other direction.
+ */
+export const duplicateWeightValue = z.number().int().min(0).max(MAX_DUPLICATE_WEIGHT);
+
+/**
+ * The cutoff as a settings row may hold it, bounded by what any configuration
+ * could possibly score (#98).
+ *
+ * The upper bound is `maximumDuplicateScore` with every weight at its own
+ * ceiling — derived rather than chosen, so the two numbers cannot disagree
+ * about what a score can be. It is deliberately *not* the bound that matters — a threshold above the weights
+ * actually configured is already unreachable, and that is a property of the
+ * whole set rather than of this value, so it is `unreachableDuplicateThreshold`
+ * and not this schema (ADR-0021's shape, one table over).
+ */
+export const MAX_DUPLICATE_THRESHOLD = maximumDuplicateScore(
+  Object.fromEntries(
+    DUPLICATE_SIGNALS.map((signal) => [signal, MAX_DUPLICATE_WEIGHT]),
+  ) as Record<DuplicateSignal, number>,
+);
+
+export const duplicateThresholdValue = z.number().int().min(0).max(MAX_DUPLICATE_THRESHOLD);
+
+/**
+ * The name floor as a settings row may hold it: a `pg_trgm` similarity, and
+ * one the retrieval query would actually have fetched (#98).
+ *
+ * `pg_trgm`'s `similarity()` produces a value in `[0, 1]` and nothing outside
+ * it is a similarity at all, which is the upper bound. The lower bound is
+ * tighter than that range and is the load-bearing one:
+ * `RESIDENT_NAME_SIMILARITY_THRESHOLD` is the floor the *query* narrows by, so
+ * a municipality that lowered this below it would be configuring the scorer to
+ * accept names the query never returned — a rule with no rows to apply it to,
+ * and detection quietly weaker than its configuration claims. `DuplicateScoringConfiguration`
+ * states the relationship; this is where it is enforced on the way in.
+ *
+ * Not `int()`, unlike the two above: a similarity is a ratio of trigram sets
+ * and 0.3 is the only kind of value it takes.
+ */
+export const nameSimilarityFloorValue = z
+  .number()
+  .min(RESIDENT_NAME_SIMILARITY_THRESHOLD)
+  .max(1);
+
+/**
+ * §42's numbers as an administrator submits them — the whole set, always
+ * (#98).
+ *
+ * Every weight, the cutoff and the floor together, and a request naming one of
+ * them is refused. That is ADR-0021's argument applied to a larger set: the
+ * one rule this write adds is that the cutoff must be reachable, which is a
+ * property of the threshold *and* the eleven weights, and a patch naming one
+ * of them would be judged against whatever the others happen to be in the
+ * database — a refusal whose cause the caller cannot see, on a stored set that
+ * is not guaranteed coherent to begin with (the read path falls through a
+ * malformed row rather than failing, so it never is).
+ *
+ * `z.record` over `DUPLICATE_SIGNALS` rather than an object literal of eleven
+ * keys: it is exhaustive — a missing signal is refused — and closed, so a
+ * signal that is not §42's is `unrecognized_keys` rather than a weight nothing
+ * will ever read.
+ */
+export const duplicateScoringInput = z.object({
+  weights: z.record(z.enum(DUPLICATE_SIGNALS), duplicateWeightValue),
+  threshold: duplicateThresholdValue,
+  nameSimilarityFloor: nameSimilarityFloorValue,
+});
+
+export type DuplicateScoringInput = z.infer<typeof duplicateScoringInput>;
+
+/**
+ * The message an unreachable cutoff is refused with, and the field it is
+ * reported against (#98).
+ *
+ * Named rather than inlined for the reason `OVERLAPPING_THRESHOLDS_MESSAGE` is:
+ * the same string has to be the issue an editor shows against an input, the
+ * `fieldErrors` entry a non-browser caller is answered with (ADR-0015), and
+ * what a test asserts. It says what the consequence is rather than restating
+ * the arithmetic, because "threshold <= sum(weights)" is true and unhelpful to
+ * somebody who has just typed a number.
+ */
+export const UNREACHABLE_THRESHOLD_MESSAGE =
+  "No pair could reach this score: it is above the total of every signal's weight, so nothing would ever be warned about.";
+
+/** The input it is reported against, so the message lands on one field. */
+export const UNREACHABLE_THRESHOLD_FIELD = "threshold";
+
+/**
+ * The one rule #98 adds: the refusal an unreachable cutoff earns, or `null`
+ * when the set is coherent.
+ *
+ * A property of twelve numbers rather than of any one of them — a cutoff of
+ * 200 is meaningless beside these weights and ordinary beside weights ten
+ * times larger — and §41 calls duplicate prevention a core feature, so a
+ * configuration under which no candidate can ever be raised is detection
+ * switched off by a number nobody could read as switching it off. A
+ * municipality that wants no warnings has `duplicate_detection` for that, and
+ * a flag is the thing a surface can show as absent (§33).
+ *
+ * Returned as the `fieldErrors` shape rather than as a boolean, in the shape
+ * `overlappingThresholds` returns for the same reason: the schema's two
+ * consumers — the route and the editor — must attach the same message to the
+ * same field.
+ */
+export function unreachableDuplicateThreshold(
+  input: DuplicateScoringInput,
+): Record<string, string> | null {
+  return input.threshold <= maximumDuplicateScore(input.weights)
+    ? null
+    : { [UNREACHABLE_THRESHOLD_FIELD]: UNREACHABLE_THRESHOLD_MESSAGE };
+}
