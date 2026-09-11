@@ -200,14 +200,29 @@ pnpm db:seed >/dev/null
 # was one developer's one-time chore before every worktree had a database of
 # its own.
 #
-# `|| true` under `set -e`, and that is the point rather than an oversight. It
-# exits non-zero for things that are not this script's business — a demo tenant
-# no organization is named after, a `clerk` CLI that is not authenticated, no
-# network — and none of them should cost a worker its port, its databases and
-# its dependencies. The output says what is unlinked; `pnpm db:link:org` re-runs
-# it alone.
+# Not fatal, and that is the point rather than an oversight. It exits non-zero
+# for things that are not this script's business — a demo tenant no organization
+# is named after, a `clerk` that is not on this environment's PATH or not
+# authenticated, no network — and none of them should cost a worker its port, its
+# databases and its dependencies.
+#
+# But it is carried into the summary rather than left to scroll past. This is a
+# hook's output: nobody is watching it, and the failure it produces downstream is
+# a webhook answered 404 by a worktree that otherwise looks completely healthy.
+# `2` in particular is worth a line of its own, because the likeliest cause is a
+# hook environment whose PATH resolves `pnpm` and not `clerk`.
 echo "==> linking Clerk organizations"
-pnpm db:link:org --apply || true
+linked=0
+pnpm db:link:org --apply || linked=$?
+
+case "$linked" in
+  0) ORGS="linked; membership webhooks resolve a tenant here" ;;
+  # Partly linked is the ordinary outcome, not an alarm: a demo tenant no
+  # organization is named after stays unlinked forever, and a `!!!` on every
+  # single setup is a `!!!` nobody reads by the third worktree.
+  1) ORGS="partly linked — a tenant named above has no organization; the rest resolve" ;;
+  *) ORGS="!!! COULD NOT LINK — every membership webhook will 404 in this worktree" ;;
+esac
 
 cat <<SUMMARY
 
@@ -216,8 +231,15 @@ cat <<SUMMARY
     test db    $TEST_DB       (pnpm test:integration)
     port       $PORT          (pnpm dev, pnpm test:e2e — no flag needed)
     webhooks   no relay inbox here; run \`pnpm webhooks:fanout\` in $MAIN
-    orgs       linked above; re-run \`pnpm db:link:org\` to see the state
+    orgs       $ORGS
 
   Clerk's dev instance is still shared and cannot be forked — see
   docs/runbooks/parallel-worktrees.md for what that does and does not allow.
 SUMMARY
+
+# Only the total failure is repeated. Its likeliest cause is a hook environment
+# whose PATH resolves `pnpm` and not `clerk`, which is invisible from inside the
+# worktree afterwards and reads as an application bug when a webhook 404s.
+if [[ "$linked" -gt 1 ]]; then
+  echo "    fix the cause above, then: pnpm db:link:org --apply" >&2
+fi

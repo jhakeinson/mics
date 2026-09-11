@@ -72,16 +72,30 @@ to active (§56.2); a municipality with no `clerk_org_id` is refused rather than
 guessed at. It is not reachable as a route handler, and
 `tests/unit/mirror-reconciliation-boundary.test.ts` keeps it that way.
 
-**Running the dev server for anything that touches a membership means running
-`pnpm webhooks` beside it.** The users mirror's only writer is
-`/api/webhooks/clerk`, and Clerk cannot reach `localhost`, so without the relay
-an invitation is accepted, the membership appears in Clerk, and the mirror never
-learns — silently, with nothing reporting an error. Invitations, role changes,
-barangay assignment, deactivation and reactivation all need it; pages, styling,
-barangays and flags do not. `docs/runbooks/local-webhooks.md` is the runbook:
-the one-time Svix endpoint, why the relay token must be pinned, how to tell a
-bad signature from an absent secret, and how to repair a mirror that drifted
-while the relay was down.
+**A relay must be running beside the dev server, always — not only for work
+that touches a membership.** The users mirror's only writer is
+`/api/webhooks/clerk` and Clerk cannot reach `localhost`, so without one an
+invitation is accepted, the membership appears in Clerk, and the mirror never
+learns — silently, with nothing reporting an error. An event that arrives while
+nothing is consuming the inbox is dropped rather than queued, so the gap cannot
+be noticed afterwards; deciding per task whether a relay is "needed" is a guess
+that is only ever discovered when it was wrong.
+
+Which command depends on how many checkouts exist, and the rule is one relay per
+machine, never one per worktree — the inbox is a single-consumer stream, and two
+listeners on one token split its deliveries between them in silence:
+
+```bash
+pnpm webhooks           # a single checkout, working alone
+pnpm webhooks:fanout    # in the MAIN checkout, when worktrees exist: serves them all
+```
+
+`docs/runbooks/local-webhooks.md` is the single-checkout runbook — the one-time
+Svix endpoint, why the token must be pinned, how to tell a bad signature from an
+absent secret, and how to repair a mirror that drifted while the relay was down.
+`docs/runbooks/parallel-worktrees.md` is the fan-out, and
+`docs/runbooks/agent-orchestration.md` is who runs what when several agents are
+working at once.
 
 An empty database reaches a working local state with `pnpm db:migrate && pnpm
 db:seed`. The test database gets there on its own: `tests/global-setup.ts`
@@ -125,8 +139,9 @@ false result:
   (`clerk users list`, `clerk users create`, the metadata and membership calls
   the runbook spells out), then write what you verified into `.env`. Do not
   weaken the spec to fit whatever account happens to exist.
-- **Run `pnpm webhooks` beside every run, even one that touches no
-  membership.** The mirror's only writer is unreachable from Clerk otherwise, so
+- **Run a relay beside every run, even one that touches no membership** —
+  `pnpm webhooks`, or `pnpm webhooks:fanout` in the main checkout if worktrees
+  exist. The mirror's only writer is unreachable from Clerk otherwise, so
   membership changes made during the run are lost silently and the *next* run
   reads a stale row.
 
@@ -233,10 +248,26 @@ removal hook needs, since prune only finds orphans.
 
 **Run it in every worktree before working there.** Without it a worktree
 inherits main's `.env` and writes to the shared Neon `dev` branch on port 3000,
-silently sharing rows with every other agent. Clerk's `dev` instance is shared
-regardless and cannot be forked, so membership work stays one agent at a time —
-`docs/runbooks/parallel-worktrees.md` is the whole picture, including why the
-relay inbox is not shared and what a fresh dev database does and does not have.
+silently sharing rows with every other agent.
+
+Webhooks are *not* per worktree. One `pnpm webhooks:fanout` in the main checkout
+serves every worktree that is running, so a worker runs `pnpm dev` and nothing
+else — it never runs `pnpm webhooks` (its token is blank on purpose; a second
+consumer on the shared token splits deliveries in silence) and never runs the
+fan-out itself (archiving that worktree would stop webhooks for every other
+one).
+
+What the per-worktree databases do *not* fix is Clerk: the `dev` instance is
+instance-wide and cannot be forked, so every worktree sees every event and two
+agents creating fixtures will see each other's. That is a reason to mint unique
+fixtures and to serialize instance-wide work like `clerk:roles:apply` — not a
+reason to withhold the relay from anyone.
+
+`docs/runbooks/parallel-worktrees.md` is the mechanism — what is allocated, the
+fan-out's delivery semantics, and what a fresh dev database does and does not
+have. `docs/runbooks/agent-orchestration.md` is the division of labour when an
+orchestrator and several workers are running at once: who starts the relay, what
+each hook does, and what a worker must never touch.
 
 ## Traps
 

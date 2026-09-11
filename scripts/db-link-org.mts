@@ -113,9 +113,26 @@ function readOrganizations(): readonly LinkableOrganization[] {
       stdio: ["ignore", "pipe", "pipe"],
     });
   } catch (cause) {
+    /*
+      The two failures read identically from the outside and want opposite
+      fixes, so they are told apart here rather than left to whoever finds the
+      404 later. `clerk` is installed under one node version on a machine that
+      may have several — `pnpm` resolving does not mean `clerk` does — so a hook
+      that inherits a thinner PATH than a terminal hits ENOENT specifically, and
+      "try `clerk whoami`" would send its reader to look at authentication that
+      is perfectly fine.
+    */
+    if ((cause as { code?: unknown })?.code === "ENOENT") {
+      throw new Error(
+        "`clerk` is not on PATH. It is installed per node version, so a PATH that resolves " +
+          "`pnpm` need not resolve it (AGENTS.md, Provider CLIs). `command -v clerk` in the " +
+          "environment this ran in is the check",
+      );
+    }
+
     throw new Error(
-      "could not read the dev instance's organizations. `clerk` must be installed and " +
-        "authenticated (AGENTS.md, Provider CLIs); try `clerk whoami`",
+      "`clerk` is on PATH but could not read the dev instance's organizations. It must be " +
+        "authenticated (AGENTS.md, Provider CLIs); `clerk whoami` is the check",
       { cause },
     );
   }

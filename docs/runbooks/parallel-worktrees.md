@@ -10,7 +10,7 @@ out one of each:
 | Test database | `mics_test` unless the script had been run | `mics_test_<slug>`, local |
 | HTTP port | 3000 for everybody | 3001–3099, one per worktree |
 | Webhook forward target | `localhost:3000` | the worktree's own port |
-| Webhook relay inbox | one token, copied into every `.env` | dropped; mint your own |
+| Webhook relay inbox | one token, copied into every `.env` | one relay in main, fanned out to all |
 | Clerk `dev` instance | shared | **still shared — see below** |
 
 ## Setting a worktree up
@@ -111,48 +111,73 @@ behaviour. A setup hook that merely copies `.env` is the collision this whole
 runbook exists to prevent — it hands every worker main's Neon branch and port
 3000.
 
-## Webhooks, and what is still shared
+## Webhooks: one relay, every worktree
+
+**There is nothing to enable per worktree, and no decision to make per
+ticket.** One process in the main checkout serves every worktree that is
+running, membership work or not:
+
+```bash
+cd <main checkout> && pnpm webhooks:fanout
+```
+
+Leave it running for as long as any worktree exists. That is the whole of the
+webhook setup.
+
+It is unconditional on purpose. The alternative — deciding per ticket whether a
+worker "needs" webhooks — is a judgement made before the work starts, by
+somebody reading a ticket title, about a mirror whose failure mode is *silence*:
+the invitation is accepted, Clerk shows the membership, the local database never
+learns, and nothing anywhere reports an error. A wrong guess costs a debugging
+session; being always-on costs one terminal.
+
+### Why it is fanned out rather than one inbox each
 
 Clerk's relay inbox is a **single-consumer** stream keyed by
-`CLERK_WEBHOOK_RELAY_TOKEN`. Two relays on one token split the deliveries
-between them with nothing reporting an error — the same silent half-mirror the
-unpinned-token trap in `local-webhooks.md` produces, reached from the other
-direction. So:
+`CLERK_WEBHOOK_RELAY_TOKEN`. Two `clerk webhooks listen` processes on one token
+split the deliveries between them with nothing reporting an error — the same
+silent half-mirror as the unpinned-token trap in `local-webhooks.md`, reached
+from the other direction. So one token cannot simply be copied around, and
+`setup-worktree.sh` blanks the inherited one rather than leaving a footgun in
+every `.env`.
 
-- `setup-worktree.sh` blanks the inherited token. `pnpm webhooks` then refuses
-  with the message that says how to mint one — loud, rather than a mirror that
-  quietly stops updating.
-- `webhooks-listen.sh` refuses to start a second relay on a token another
-  process is already listening on.
-- A worktree that genuinely needs the relay mints its own (`clerk webhooks
-  token`) and gets its own Svix endpoint pointed at it. Deliveries then fan out
-  to every endpoint, so each worktree sees every event — fine for reading,
-  worth remembering when two worktrees share the Clerk instance's state.
-
-### One inbox, every worktree: `pnpm webhooks:fanout`
-
-Minting a token per worktree needs a Svix endpoint per worktree, and that
-cannot be scripted — Clerk's Backend API has only `POST`/`DELETE
+Giving each worktree its own token instead needs a Svix endpoint per worktree,
+and that cannot be scripted: Clerk's Backend API has only `POST`/`DELETE
 /webhooks/svix` and `POST /webhooks/svix_url`, and the portal URL it returns
 carries a one-time *login* payload rather than a bearer token. Each endpoint
 also carries its own signing secret, so every worktree would need a different
-`CLERK_WEBHOOK_SIGNING_SECRET`.
+`CLERK_WEBHOOK_SIGNING_SECRET` too.
 
-So fan out after the single consumer instead:
-
-```bash
-pnpm webhooks:fanout    # one relay -> every running worktree
-```
-
-It runs the one relay on the main checkout's token and re-POSTs each delivery
-to every live worktree's `WEBHOOK_FORWARD_TO`. One inbox, one endpoint, one
-signing secret, no dashboard. The body is forwarded as the exact bytes that
-arrived with the three `svix-*` headers untouched, because Svix signs
+So the fan-out happens *after* the single consumer. `webhooks-fanout.mjs` runs
+the one relay on the main checkout's token and re-POSTs each delivery to every
+live worktree's `WEBHOOK_FORWARD_TO`. One inbox, one endpoint, one signing
+secret, no dashboard. The body is forwarded as the exact bytes that arrived with
+the three `svix-*` headers untouched, because Svix signs
 `{id}.{timestamp}.{raw body}` — a proxy that re-serialized the JSON would
 invalidate every signature it passed on.
 
-How it answers the relay is the part worth knowing, because Svix disables an
-endpoint that fails often enough:
+### How it finds its targets
+
+Nothing registers with it. It rediscovers them **per delivery**, from
+`git worktree list --porcelain` → each worktree's `.env` → `WEBHOOK_FORWARD_TO`,
+cached 5s so a burst does not fork a `git` per event. A worktree created
+mid-run joins within 5s and an archived one drops out, both without a restart.
+
+Then each target is probed (250ms TCP connect) and skipped if nothing is
+listening — a worktree whose dev server is down is **not a destination**, which
+is different from a failed delivery in the way that matters below.
+
+### Where it runs, and why not in a worktree
+
+The main checkout, which is the one nobody archives. `teardown-worktree.sh`
+stops any fan-out running inside the worktree it is archiving — correct for that
+worktree and catastrophic for every other one still working. The script warns
+at startup when it is not in main.
+
+### What it reports back, and why that matters
+
+Svix disables an endpoint that fails often enough, so what the fan-out answers
+the relay with is a real decision rather than bookkeeping:
 
 | Target | Logged | Counts as |
 | --- | --- | --- |
@@ -164,6 +189,22 @@ endpoint that fails often enough:
 Retries are safe: the handler claims each delivery by its Svix message id
 (`claimWebhookEvent`, §16.3) and the claim is per database, so a redelivery is
 a no-op wherever it already landed.
+
+### What a stopped relay costs, measured
+
+An event that arrives while nothing is consuming the inbox is **dropped, not
+queued**, and this is the reason the fan-out is always-on rather than started
+when somebody expects an event.
+
+Tested against the live instance: with no consumer attached, the inbox accepts
+every delivery with `204`. So Svix records a success and the endpoint's health
+is never at risk — but reconnecting a consumer afterwards receives *nothing*.
+Two membership events fired during a gap never arrived, before or after the
+reconnect; the next event, with a consumer attached, arrived immediately.
+
+The mirror's repair for such a gap is `pnpm db:mirror:reconcile` (§16.3), which
+re-reads Clerk and converges. That works, but only for somebody who knows to run
+it — and the gap itself is invisible.
 
 ### The organization behind the seeded tenants
 
@@ -189,28 +230,45 @@ Every worktree links the *same* organization to its own copy of the row, which
 is what makes fan-out work: the column is unique per database, so N worktrees
 claiming one organization is N separate claims, not a conflict.
 
-A demo tenant no organization is named after stays unlinked and says so — name
-the pair explicitly, or create the organization. Setup runs this with `|| true`
-for that reason: an unlinked tenant is not worth costing a worker its port, its
-databases and its dependencies.
+A demo tenant no organization is named after stays unlinked and says so. Setup
+does not fail over it — an unlinked tenant is not worth costing a worker its
+port, its databases and its dependencies — but the setup summary carries the
+outcome so it cannot scroll past:
 
-**The Clerk `dev` instance itself cannot be forked.** Users, organizations,
-memberships, roles and the invitation state are instance-wide, and
-`clerk:roles:apply` reconciles the whole instance. Two agents doing membership
-work at once *will* see each other's fixtures.
+```
+orgs       linked; membership webhooks resolve a tenant here
+orgs       partly linked — a tenant named above has no organization; the rest resolve
+orgs       !!! COULD NOT LINK — every membership webhook will 404 in this worktree
+```
 
-Also note the seed creates its municipalities with **no `clerk_org_id`** — it
-never reaches out to Clerk. So a fresh per-worktree dev database has demo
-tenants, barangays and residents, but no organization behind them: anything
-that invites, changes a role or assigns a barangay needs an organization
-linked by hand first, on the shared instance.
+The third is worth acting on before any work starts. Its likeliest cause is a
+hook environment whose `PATH` resolves `pnpm` and not `clerk`: the two come from
+per-version node installs on this machine, so one resolving does not imply the
+other. `command -v clerk` in the hook's own environment is the check, and
+`pnpm db:link:org --apply` re-runs the step alone.
 
-The practical rule, and it covers most work:
+## What is still shared, and what that costs
 
-- Pages, styling, residents, barangays, flags, reports, the audit trail — fully
-  parallel, nothing shared, no relay needed.
-- Invitations, role changes, barangay assignment, deactivation — one agent at a
-  time, with the relay, and say so in the task spec.
+**The Clerk `dev` instance cannot be forked.** Users, organizations,
+memberships, roles and invitation state are instance-wide, and
+`clerk:roles:apply` reconciles the whole instance. Everything below follows from
+that one fact, and none of it is changed by the fan-out:
+
+- **Every worktree sees every event.** Clerk has one set of organizations, so a
+  membership created by one worker is delivered to all of them. Harmless —
+  separate databases, and each claims the delivery by its Svix message id — but
+  a worker asserting on "the" mirror row should assert on the fixture it
+  created, not on a count.
+- **Fixtures collide.** Two workers creating a user with the same email, or
+  reusing one organization's membership list, will see each other. A task spec
+  that needs a Clerk fixture should mint its own with a unique address.
+- **Role and permission changes are instance-wide.** `clerk:roles:apply` is not
+  a per-worktree operation; a ticket that changes §21.3's matrix is one agent's
+  work, alone.
+
+None of these are reasons to withhold the relay from a worker. The relay is
+plumbing and is always on; this is about what the shared instance's *state*
+means when several agents read it at once.
 
 ## Verifying isolation before trusting a parallel run
 
