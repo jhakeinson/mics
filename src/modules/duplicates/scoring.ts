@@ -85,8 +85,14 @@ export type DuplicateScore = {
   readonly score: number;
   readonly threshold: number;
   readonly signals: readonly DuplicateSignalMatch[];
-  /** Whether the score reached the cutoff. At the threshold is a match. */
-  readonly possibleDuplicate: boolean;
+  /**
+   * Whether the score reached the cutoff. At the threshold is a match.
+   *
+   * Named for the arithmetic rather than for the verdict, because the verdict
+   * is not this module's: a score at the cutoff is what makes a row a
+   * `PossibleDuplicate`, and detection is what turns the one into the other.
+   */
+  readonly reachedThreshold: boolean;
 };
 
 /**
@@ -138,11 +144,11 @@ export function scoreDuplicate(
     fire("ADDRESS");
   }
 
-  if (sameDetail(detail(subject.houseNumber), detail(other.houseNumber))) {
+  if (sameDetail(comparableDetail(subject.houseNumber), comparableDetail(other.houseNumber))) {
     fire("HOUSE_NUMBER");
   }
 
-  if (sameDetail(detail(subject.purokSitio), detail(other.purokSitio))) {
+  if (sameDetail(comparableDetail(subject.purokSitio), comparableDetail(other.purokSitio))) {
     fire("PUROK_SITIO");
   }
 
@@ -152,7 +158,7 @@ export function scoreDuplicate(
     fire("MOBILE_NUMBER");
   }
 
-  if (sameDetail(detail(subject.middleName), detail(other.middleName))) {
+  if (sameDetail(comparableDetail(subject.middleName), comparableDetail(other.middleName))) {
     fire("MIDDLE_NAME");
   }
 
@@ -165,7 +171,7 @@ export function scoreDuplicate(
     // At the threshold and not above it: the cutoff is the lowest score worth
     // warning about, and `>` would make the documented number one that never
     // fires — the misspelling case in `./configuration.ts` scores exactly 70.
-    possibleDuplicate: score >= threshold,
+    reachedThreshold: score >= threshold,
   };
 }
 
@@ -292,15 +298,16 @@ function transposed(subject: string, other: string): boolean {
  * search side.
  */
 function addressLine(resident: DuplicateSubject): string | null {
-  return detail(
+  return comparableDetail(
     [resident.street, resident.additionalAddress]
       .filter((part): part is string => typeof part === "string")
       .join(" "),
   );
 }
 
-/** One optional §39 detail, normalized, with "nothing was written" as `null`. */
-function detail(value: string | null | undefined): string | null {
+/** One optional §39 detail, normalized for comparison, with "nothing was
+ * written" as `null`. */
+function comparableDetail(value: string | null | undefined): string | null {
   if (typeof value !== "string") {
     return null;
   }

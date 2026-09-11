@@ -21,8 +21,4 @@ export {
   detectDuplicatesOrDegrade,
   type DuplicateDetectionSubject,
 } from "./detection";
-export {
-  findDuplicateCandidate,
-  recordDuplicateDecisions,
-  type DuplicateDecision,
-} from "./repository";
+export { findDuplicateCandidate, recordDuplicateDecisions } from "./repository";

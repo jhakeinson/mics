@@ -149,10 +149,10 @@ const { featureFlagRowCache } = await import("@/modules/feature-flags/source");
 const { RESIDENT_REGISTRY_FLAG } = await import("@/modules/residents");
 const { DUPLICATE_DETECTION_FLAG } = await import("@/modules/duplicates");
 const { nameSimilarity } = await import("@/modules/duplicates/trigram");
-const { DEFAULT_DUPLICATE_THRESHOLD } = await import(
+const { DEFAULT_DUPLICATE_SCORING, DEFAULT_DUPLICATE_THRESHOLD } = await import(
   "@/modules/duplicates/configuration"
 );
-const { findDuplicateCandidate } = await import("@/modules/duplicates");
+const { detectDuplicates, findDuplicateCandidate } = await import("@/modules/duplicates");
 const { POST: REGISTER } = await import("@/app/api/residents/route");
 const { mirrorMembership } = await import("../helpers/mirror");
 
@@ -661,7 +661,61 @@ describe("proceeding with a different person (§7's story 4, §44)", () => {
     expect(new Set(rows.map((row) => row.normalizedName)).size).toBe(1);
   });
 
-  it("does not warn again about a pair already decided NOT_DUPLICATE", async () => {
+  /**
+   * §7's story 10 — "a candidate marked not-a-duplicate stays quiet" — asked of
+   * detection directly, because the create path cannot ask it.
+   *
+   * A registration's subject is a resident that did not exist a moment ago, so
+   * every pair it forms is new and none of them can have been decided. The
+   * exclusion therefore has to be exercised where it is reachable: with a
+   * subject that *is* a resident, which is what #94's edit and every later
+   * re-detection hand it — and what the create path's own
+   * `recordDuplicateDecisions` writes the decided row for.
+   */
+  it("goes quiet about a pair already decided NOT_DUPLICATE (§7's story 10)", async () => {
+    const first = await registered();
+    const second = await registeredPastWarnings();
+
+    const context = {
+      municipalityId: sanRoqueId,
+    } as Parameters<typeof detectDuplicates>[0];
+
+    const subject = {
+      firstName: "Juan",
+      lastName: "Dela Cruz",
+      dateOfBirth: "1990-01-15",
+      sex: "MALE" as const,
+      barangayId: barangayOne,
+      residentId: second,
+    };
+
+    // The pair the second registration settled. Asked again from the second
+    // record's side it is not raised, and the second record is not a duplicate
+    // of itself either.
+    expect(
+      await detectDuplicates(context, db, subject, DEFAULT_DUPLICATE_SCORING),
+    ).toEqual([]);
+
+    // A third namesake, one barangay over. The clerk there proceeded past the
+    // same warnings, but neither barangay owns that pair alone — so it was
+    // left `PENDING` rather than decided, and a pending pair is still raised.
+    // Only a decision silences one, and it silences exactly the pair it was
+    // taken about.
+    await asPoblacionEmployee();
+
+    const third = await registeredPastWarnings();
+
+    await asBarangayOneEmployee();
+
+    expect(
+      (await detectDuplicates(context, db, subject, DEFAULT_DUPLICATE_SCORING)).map(
+        (candidate) => candidate.resident.id,
+      ),
+    ).toEqual([third]);
+    expect(first).not.toBe(third);
+  });
+
+  it("still warns a fresh registration about both namesakes (ADR-0006)", async () => {
     await registered();
 
     const { body } = await registerBody(residentInput());
@@ -669,16 +723,17 @@ describe("proceeding with a different person (§7's story 4, §44)", () => {
 
     await registerBody(residentInput({ acknowledgedDuplicates: shown }));
 
-    // The decided pair is the *second* registration against the first. Asked
-    // again from the second record's side — which is what #94's edit and any
-    // re-detection do — it is silent, and the record it is still not a
-    // duplicate of is the one it was decided against.
+    // The decided pair was between the first two records. A *third*
+    // registration is a new person as far as the registry knows, so both of
+    // them are raised against it — which is ADR-0006 working rather than the
+    // decision being ignored: a judgement about two records says nothing about
+    // a third.
     const { body: again } = await registerBody(residentInput());
 
     expect(again.data?.outcome).toBe("DUPLICATES_FOUND");
-    // The first record still matches, because the pair against *this* new
-    // registration has never been decided; the pair that was decided is not
-    // raised a second time, which is what the single candidate row shows.
+    expect(candidatesOf(again)).toHaveLength(2);
+    // And the pair that was settled is still the only row: nothing re-raised
+    // it, and nothing wrote it twice.
     expect(await candidateRows()).toHaveLength(1);
   });
 

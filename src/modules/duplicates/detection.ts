@@ -5,7 +5,7 @@ import { normalizeResidentName } from "@/modules/residents/normalization";
 
 import { DUPLICATE_DETECTION_FLAG } from "./capability";
 import type { DuplicateScoringConfiguration } from "./configuration";
-import type { PossibleDuplicate } from "./contract";
+import { MAX_DUPLICATE_CANDIDATES, type PossibleDuplicate } from "./contract";
 import { findSimilarResidents, type DuplicateCandidateRow } from "./repository";
 import { scoreDuplicate, type DuplicateSubject } from "./scoring";
 
@@ -53,6 +53,13 @@ export type DuplicateDetectionSubject = DuplicateSubject & {
  * Sorted by score and then by resident code, so a dialog listing two equally
  * scored candidates lists them in the same order twice. The scores come from
  * one configuration, so comparing them is meaningful.
+ *
+ * **The sort is what the fetch bound exists to make honest.** The query can
+ * only order by name similarity, which is not the score — an exact name with a
+ * transposed birth date outscores a closer name that agrees on nothing else —
+ * so the rows are fetched wide, reordered here by what they are actually worth,
+ * and only then cut to the number §43's dialog can show
+ * (`MAX_DUPLICATE_CANDIDATES`).
  */
 export async function detectDuplicates(
   context: TenantRequestContext,
@@ -66,24 +73,25 @@ export async function detectDuplicates(
   });
 
   return rows
-    .map((row) => possibleDuplicate(subject, row, configuration))
+    .map((row) => candidateFrom(subject, row, configuration))
     .filter((candidate): candidate is PossibleDuplicate => candidate !== null)
     .sort(
       (one, other) =>
         other.score - one.score ||
         one.resident.residentCode.localeCompare(other.resident.residentCode),
-    );
+    )
+    .slice(0, MAX_DUPLICATE_CANDIDATES);
 }
 
 /** One fetched row scored against the subject, or nothing if it fell short. */
-function possibleDuplicate(
+function candidateFrom(
   subject: DuplicateSubject,
   row: DuplicateCandidateRow,
   configuration: DuplicateScoringConfiguration,
 ): PossibleDuplicate | null {
   const score = scoreDuplicate(subject, row, configuration);
 
-  if (!score.possibleDuplicate) {
+  if (!score.reachedThreshold) {
     return null;
   }
 

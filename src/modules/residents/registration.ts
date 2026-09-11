@@ -1,11 +1,7 @@
 import type { SchemaDatabase } from "@/db/client";
 import type { BarangayScopedRequestContext } from "@/lib/auth/tenant-request-context";
 import { buildAuditDiff, writeAuditLog } from "@/modules/audit";
-import {
-  detectDuplicatesOrDegrade,
-  recordDuplicateDecisions,
-  type DuplicateDecision,
-} from "@/modules/duplicates";
+import { detectDuplicatesOrDegrade, recordDuplicateDecisions } from "@/modules/duplicates";
 import type { DuplicateScoringConfiguration } from "@/modules/duplicates/configuration";
 import type { PossibleDuplicate } from "@/modules/duplicates/contract";
 
@@ -170,24 +166,8 @@ export async function registerResident(
     // with no record are both states nobody could explain afterwards. Which of
     // the pairs this settles and which it merely raises is the repository's —
     // it is the actor's barangay that decides, not this function.
-    await recordDuplicateDecisions(context, tx, created.id, decisionsFor(candidates));
+    await recordDuplicateDecisions(context, tx, created.id, candidates);
 
     return { outcome: "REGISTERED", resident: created };
   });
-}
-
-/** The pairs a proceeding registration raises, as the repository records them. */
-function decisionsFor(
-  candidates: readonly PossibleDuplicate[],
-): readonly DuplicateDecision[] {
-  return candidates.map((candidate) => ({
-    candidateId: candidate.resident.id,
-    candidateBarangayId: candidate.resident.barangayId,
-    score: {
-      score: candidate.score,
-      threshold: candidate.threshold,
-      signals: candidate.signals,
-      possibleDuplicate: true,
-    },
-  }));
 }

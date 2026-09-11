@@ -4,10 +4,14 @@ import {
   DEFAULT_DUPLICATE_SCORING,
   DEFAULT_DUPLICATE_THRESHOLD,
   DEFAULT_DUPLICATE_WEIGHTS,
-  maximumDuplicateScore,
   type DuplicateScoringConfiguration,
 } from "@/modules/duplicates/configuration";
-import { DUPLICATE_SIGNALS, type DuplicateSignal } from "@/modules/duplicates/contract";
+import {
+  DUPLICATE_CANDIDATE_FETCH_LIMIT,
+  DUPLICATE_SIGNALS,
+  MAX_DUPLICATE_CANDIDATES,
+  type DuplicateSignal,
+} from "@/modules/duplicates/contract";
 import { duplicatePair } from "@/modules/duplicates/pair";
 import { scoreDuplicate, type DuplicateSubject } from "@/modules/duplicates/scoring";
 import { nameSimilarity, trigrams } from "@/modules/duplicates/trigram";
@@ -91,12 +95,15 @@ describe("the configuration §42's weights are declared in", () => {
     );
   });
 
-  it("counts each exclusive tier once in the maximum a surface renders against", () => {
-    expect(maximumDuplicateScore(DEFAULT_DUPLICATE_SCORING)).toBe(
-      DUPLICATE_SIGNALS.filter(
-        (signal) => signal !== "NAME_SIMILAR" && signal !== "DATE_OF_BIRTH_TRANSPOSED",
-      ).reduce((total, signal) => total + DEFAULT_DUPLICATE_WEIGHTS[signal], 0),
-    );
+  /**
+   * The query can only order by name similarity; the score is a different
+   * quantity, and an exact name with a transposed birth date outscores a
+   * closer name that agrees on nothing else. Fetching only as many rows as the
+   * dialog shows would cut by the wrong measure and drop the better candidate
+   * before it was ever weighed.
+   */
+  it("fetches more rows than it shows, because similarity is not the score", () => {
+    expect(DUPLICATE_CANDIDATE_FETCH_LIMIT).toBeGreaterThan(MAX_DUPLICATE_CANDIDATES);
   });
 });
 
@@ -112,7 +119,7 @@ describe("an exact match on §42's strong signals", () => {
         DEFAULT_DUPLICATE_WEIGHTS.BARANGAY,
     );
     expect(score.score).toBeGreaterThan(DEFAULT_DUPLICATE_THRESHOLD);
-    expect(score.possibleDuplicate).toBe(true);
+    expect(score.reachedThreshold).toBe(true);
   });
 
   it("names exactly the signals that fired, and no others", () => {
@@ -241,7 +248,7 @@ describe("two genuinely different people with similar names", () => {
 
     expect(score.signals.map((match) => match.signal)).toContain("NAME_SIMILAR");
     expect(score.score).toBeLessThan(DEFAULT_DUPLICATE_THRESHOLD);
-    expect(score.possibleDuplicate).toBe(false);
+    expect(score.reachedThreshold).toBe(false);
   });
 
   it("score nothing at all for a name that is not close", () => {
@@ -261,7 +268,7 @@ describe("the errors a duplicate is usually made of", () => {
     const swapped = scoreOf({ firstName: "Dela Cruz", lastName: "Juan" });
 
     expect(swapped.signals.map((match) => match.signal)).toContain("NAME_EXACT");
-    expect(swapped.possibleDuplicate).toBe(true);
+    expect(swapped.reachedThreshold).toBe(true);
   });
 
   it("catches transposed birth-date digits, and warns about the pair", () => {
@@ -275,7 +282,7 @@ describe("the errors a duplicate is usually made of", () => {
       "BARANGAY",
     ]);
     expect(transposed.score).toBeGreaterThanOrEqual(DEFAULT_DUPLICATE_THRESHOLD);
-    expect(transposed.possibleDuplicate).toBe(true);
+    expect(transposed.reachedThreshold).toBe(true);
   });
 
   it("catches a day and a month read the other way round", () => {
@@ -302,7 +309,7 @@ describe("the errors a duplicate is usually made of", () => {
     const elsewhere = scoreOf({ barangayId: OTHER_BARANGAY });
 
     expect(elsewhere.signals.map((match) => match.signal)).not.toContain("BARANGAY");
-    expect(elsewhere.possibleDuplicate).toBe(true);
+    expect(elsewhere.reachedThreshold).toBe(true);
   });
 });
 
@@ -319,7 +326,7 @@ describe("the misspelling the threshold is set for", () => {
     // At the threshold is a match: the cutoff is the lowest score worth
     // warning about, so `>` would make the documented number one that never
     // fires.
-    expect(score.possibleDuplicate).toBe(true);
+    expect(score.reachedThreshold).toBe(true);
   });
 });
 

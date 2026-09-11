@@ -1,6 +1,6 @@
 import { RESIDENT_NAME_SIMILARITY_THRESHOLD } from "@/modules/residents/search";
 
-import { DUPLICATE_SIGNALS, type DuplicateSignal } from "./contract";
+import type { DuplicateSignal } from "./contract";
 
 /**
  * The one place §42's numbers are written down, and the argument for each
@@ -207,28 +207,3 @@ export const DEFAULT_DUPLICATE_SCORING: DuplicateScoringConfiguration = {
   threshold: DEFAULT_DUPLICATE_THRESHOLD,
   nameSimilarityFloor: RESIDENT_NAME_SIMILARITY_THRESHOLD,
 };
-
-/**
- * The score a pair agreeing on every signal would reach, for a surface that
- * wants to render a proportion.
- *
- * Derived from the configuration in hand rather than from the defaults, so a
- * municipality that has tuned its weights (#98) gets a percentage of *its*
- * maximum. The mutually exclusive tiers are counted once each — a pair cannot
- * fire both `NAME_EXACT` and `NAME_SIMILAR` — so this is the real ceiling and
- * not the sum of the table.
- */
-export function maximumDuplicateScore(
-  configuration: DuplicateScoringConfiguration,
-): number {
-  const { weights } = configuration;
-  const tiered = new Set<DuplicateSignal>([
-    "NAME_SIMILAR",
-    "DATE_OF_BIRTH_TRANSPOSED",
-  ]);
-
-  return DUPLICATE_SIGNALS.filter((signal) => !tiered.has(signal)).reduce(
-    (total, signal) => total + weights[signal],
-    0,
-  );
-}

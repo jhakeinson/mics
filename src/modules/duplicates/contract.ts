@@ -120,20 +120,41 @@ export type PossibleDuplicate = {
 };
 
 /**
- * How many candidates one detection may raise.
+ * How many candidates one detection may *raise*, after scoring.
  *
- * A bound rather than none, for two reasons that point the same way. A common
- * Philippine surname in a municipality §82 sizes at hundreds of thousands of
- * residents can be similar to a great many rows, and scoring them all in
- * application code is unbounded work inside the write transaction. And a
- * dialog listing forty possible duplicates is not a dialog anybody reads — §43
- * draws one existing record, and a clerk who is shown the closest handful can
- * act; one who is shown everything cannot.
+ * A dialog listing forty possible duplicates is not a dialog anybody reads —
+ * §43 draws one existing record, and a clerk who is shown the closest handful
+ * can act while one who is shown everything cannot. Applied to the scored
+ * list, so what it drops is the lowest-scoring candidates: the ones §42 is
+ * least confident about.
  *
- * The candidates are taken by descending similarity, so the bound drops the
- * least likely matches rather than an arbitrary set.
+ * It is **not** the bound the query fetches by, and the two must not be
+ * collapsed into one. The query can only order by name similarity, which is a
+ * different quantity from the score — an exact name with a transposed birth
+ * date outscores a closer name that agrees on nothing else, and cutting the
+ * fetch at ten by similarity would drop it before it was ever weighed.
+ * `DUPLICATE_CANDIDATE_FETCH_LIMIT` is the query's bound and is deliberately
+ * wider.
  */
 export const MAX_DUPLICATE_CANDIDATES = 10;
+
+/**
+ * How many rows the retrieval query fetches to score.
+ *
+ * A bound rather than none, because a common Philippine surname in a
+ * municipality §82 sizes at hundreds of thousands of residents is similar to a
+ * great many rows, and scoring all of them in application code is unbounded
+ * work inside the write transaction. Wide enough that the reordering scoring
+ * does — see above — happens over the rows that could plausibly win rather
+ * than over a list already cut to the answer's size.
+ *
+ * The rows are taken by descending name similarity, which is the only ordering
+ * the query has and the right one: no combination of §42's other signals can
+ * reach the threshold without a name signal (`./configuration.ts`), so a row
+ * this cuts off is one whose name was further away than fifty others' — and
+ * there is no score it could have reached from there.
+ */
+export const DUPLICATE_CANDIDATE_FETCH_LIMIT = 50;
 
 /**
  * §45's "User Confirms", as the only thing a caller sends about duplicates:

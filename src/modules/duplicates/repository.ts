@@ -16,9 +16,11 @@ import type {
 } from "@/lib/auth/tenant-request-context";
 import { RESIDENT_NAME_SIMILARITY_THRESHOLD } from "@/modules/residents/search";
 
-import { MAX_DUPLICATE_CANDIDATES, type DuplicateSignalMatch } from "./contract";
+import {
+  DUPLICATE_CANDIDATE_FETCH_LIMIT,
+  type PossibleDuplicate,
+} from "./contract";
 import { duplicatePair } from "./pair";
-import type { DuplicateScore } from "./scoring";
 
 /**
  * §42's candidate rows, read and written (PRD §41, §42, §44, §61; #92).
@@ -143,9 +145,13 @@ export type DuplicateSubjectRow = {
  *   marked not-a-duplicate stays quiet". Asked from both ends of the pair,
  *   because which id sorts first is an accident of when the two were minted.
  *
- * Ordered by similarity and capped at `MAX_DUPLICATE_CANDIDATES`, so the bound
- * drops the least likely matches rather than an arbitrary set (§50.1,
- * CODING_STANDARDS 4.7: the window is the query's, never a slice taken after).
+ * Ordered by similarity and capped at `DUPLICATE_CANDIDATE_FETCH_LIMIT`, which
+ * is the *fetch* bound and deliberately wider than the number of candidates a
+ * detection raises: similarity is the only ordering a query has, and it is not
+ * the score — so cutting here at the answer's size would drop a
+ * transposed-birth-date match with an exact name in favour of a closer name
+ * that agrees on nothing (§50.1, CODING_STANDARDS 4.7: the window is the
+ * query's, never a slice taken after).
  */
 export async function findSimilarResidents(
   context: TenantRequestContext,
@@ -173,7 +179,7 @@ export async function findSimilarResidents(
       ),
     )
     .orderBy(desc(similarity))
-    .limit(MAX_DUPLICATE_CANDIDATES);
+    .limit(DUPLICATE_CANDIDATE_FETCH_LIMIT);
 }
 
 /**
@@ -224,18 +230,16 @@ function notAlreadyDecided(
   );
 }
 
-/** One pair to record, as the clerk's action left it. */
-export type DuplicateDecision = {
-  /** The candidate the subject was matched against. */
-  readonly candidateId: string;
-  /** The barangay that candidate's record is filed in (§22.1). */
-  readonly candidateBarangayId: string;
-  readonly score: DuplicateScore;
-};
-
 /**
  * Records §44's candidate rows for a registration the clerk proceeded with
  * (§7's story 4, §44, §84; #92).
+ *
+ * Takes the candidates detection raised, exactly as it raised them. There is
+ * nothing for a caller to rebuild or re-derive: the score, the threshold and
+ * the signals stored against the pair are the ones that were measured, and the
+ * barangay the decision turns on is the one already on the candidate. A caller
+ * assembling a second shape to hand over here would be a second place the
+ * stored explanation could diverge from the one the clerk was shown.
  *
  * **Whether a pair is decided or merely raised is the barangay's question, and
  * it is answered here rather than by the caller.** A clerk who says "this is a
@@ -253,10 +257,10 @@ export type DuplicateDecision = {
  *   what puts §7's story 18's cross-barangay duplicate in front of the reader
  *   who can act on it (#95's queue).
  *
- * The stored score, threshold and signals are the ones that were measured,
- * not the ones a reader would measure later: the weights are tunable (#98) and
- * the records themselves are editable, so an explanation recomputed on read
- * would quietly rewrite why the pair was raised.
+ * The stored score, threshold and signals are the ones that were measured, not
+ * the ones a reader would measure later: the weights are tunable (#98) and the
+ * records themselves are editable, so an explanation recomputed on read would
+ * quietly rewrite why the pair was raised.
  *
  * `onConflictDoNothing` on the pair's unique constraint. On the create path the
  * subject is a resident that did not exist a moment ago, so no row for the pair
@@ -276,9 +280,9 @@ export async function recordDuplicateDecisions(
   context: BarangayScopedRequestContext,
   tx: SchemaDatabase,
   residentId: string,
-  decisions: readonly DuplicateDecision[],
+  candidates: readonly PossibleDuplicate[],
 ): Promise<void> {
-  if (decisions.length === 0) {
+  if (candidates.length === 0) {
     return;
   }
 
@@ -287,15 +291,15 @@ export async function recordDuplicateDecisions(
   await tx
     .insert(duplicateCandidates)
     .values(
-      decisions.map((decision) => {
-        const settled = decision.candidateBarangayId === context.scope.barangayId;
+      candidates.map((candidate) => {
+        const settled = candidate.resident.barangayId === context.scope.barangayId;
 
         return {
           municipalityId: context.municipalityId,
-          ...duplicatePair(residentId, decision.candidateId),
-          score: decision.score.score,
-          threshold: decision.score.threshold,
-          signals: decision.score.signals satisfies readonly DuplicateSignalMatch[],
+          ...duplicatePair(residentId, candidate.resident.id),
+          score: candidate.score,
+          threshold: candidate.threshold,
+          signals: candidate.signals,
           status: settled
             ? DUPLICATE_CANDIDATE_NOT_DUPLICATE
             : DUPLICATE_CANDIDATE_PENDING,
