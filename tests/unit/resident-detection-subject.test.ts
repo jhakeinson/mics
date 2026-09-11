@@ -42,6 +42,8 @@ const STORED: ResidentRecord = {
   createdAt: new Date("2026-01-01T00:00:00.000Z"),
   updatedAt: new Date("2026-01-01T00:00:00.000Z"),
   archived: null,
+  // #96's pointer: a record in circulation has absorbed nobody.
+  mergedIntoId: null,
 };
 
 const patch = (input: Record<string, unknown>) => input as UpdateResidentInput;
