@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
 import { residentListItemPayload } from "@/app/api/residents/payload";
@@ -6,13 +9,24 @@ import {
   residentListParams,
   residentListAddress,
 } from "@/app/residents/query";
+import {
+  HIDEABLE_RESIDENT_COLUMNS,
+  PINNED_RESIDENT_COLUMN,
+  RESIDENT_COLUMNS,
+  RESIDENT_COLUMN_LABELS,
+  sortableResidentColumn,
+} from "@/app/residents/columns";
 import type { ResidentClassification } from "@/modules/residents/classification";
 import {
   DEFAULT_RESIDENT_PAGE_SIZE,
   DEFAULT_RESIDENT_SORT,
   DEFAULT_RESIDENT_SORT_DIRECTION,
   MAX_RESIDENT_PAGE_SIZE,
+  residentFiltersApplied,
   residentListQuery,
+  withoutResidentFilters,
+  RESIDENT_FILTER_FIELDS,
+  RESIDENT_LIST_STATUSES,
   RESIDENT_SORTS,
   type ResidentListQuery,
 } from "@/modules/residents/list-contract";
@@ -39,6 +53,15 @@ import { MAX_RESIDENT_SEARCH_LENGTH } from "@/modules/residents/search";
  * error boundary. That is a property of every field at once, so it is asserted
  * over every field at once.
  */
+
+/** Every module one of the registry's files imports, by specifier. */
+function importsOf(file: string): string[] {
+  const source = readFileSync(join(process.cwd(), "src/app/residents", file), "utf8");
+
+  return [...source.matchAll(/^import[^;]*?from "([^"]+)";/gm)].map(
+    (match) => match[1]!,
+  );
+}
 
 /** A query as the contract produces one, for the address helpers to work on. */
 const FIRST_PAGE: ResidentListQuery = {
@@ -178,10 +201,32 @@ describe("§82's page-size ceiling", () => {
 });
 
 describe("what the contract will not carry (§14, §22.1)", () => {
-  it("has no field for a municipality or a barangay, however one is spelled", () => {
+  /*
+    **This assertion changed deliberately in #79** (CODING_STANDARDS 8.5).
+
+    Until then the claim was "no field for a municipality *or a barangay*",
+    because §52's filters did not exist and a `barangayId` in the address could
+    only have been an attempt to name a scope. §52 asks for a barangay
+    *filter*, so the field is now parsed — and the claim it pinned has been
+    split rather than relaxed:
+
+    - The municipality is still nowhere, in any spelling. That half is below,
+      unchanged, and it is the half CODING_STANDARDS 1.1 is about.
+    - That the barangay field cannot *widen* anybody's row set is not a
+      property of this parse and never was: it is the repository's, where the
+      actor's scope is applied first and the filter is dropped outright for an
+      actor whose scope already names one barangay.
+      `tests/integration/resident-list.test.ts` asserts it against real
+      Postgres, from both sides — a barangay actor naming another barangay, and
+      a filter naming another municipality's.
+
+    Relaxing this to "the parse strips whatever it does not want" would have
+    discarded the warning the next phase gets, which is why the shape of the
+    claim is written out here.
+  */
+  it("has no field for a municipality, however one is spelled", () => {
     const parsed = residentListQuery.parse({
       municipalityId: "0192f0e1-4c2a-7f3b-8a11-000000000001",
-      barangayId: "0192f0e1-4c2a-7f3b-8a11-000000000002",
       municipality_id: "spoofed",
       barangay: "San Isidro",
       scope: "MUNICIPALITY",
@@ -198,7 +243,21 @@ describe("what the contract will not carry (§14, §22.1)", () => {
     // registry rather than an empty search.
     expect(parsed.q).toBeUndefined();
     expect(JSON.stringify(parsed)).not.toContain("spoofed");
+    // A barangay by *name* is not the filter either: the filter names a row of
+    // `barangays` by id, and a name is not unique across municipalities.
     expect(JSON.stringify(parsed)).not.toContain("San Isidro");
+    expect(parsed.barangayId).toBeUndefined();
+  });
+
+  it("parses §52's barangay filter, and only as an id", () => {
+    const barangayId = "0192f0e1-4c2a-7f3b-8a11-000000000002";
+
+    expect(residentListQuery.parse({ barangayId }).barangayId).toBe(barangayId);
+    // Not a name, not a number, not "all" — anything that is not a uuid is no
+    // filter rather than a value the database is asked about.
+    for (const value of ["San Isidro", "1", "any", ""]) {
+      expect(residentListQuery.parse({ barangayId: value }).barangayId).toBeUndefined();
+    }
   });
 
   it("orders only by the closed set of columns", () => {
@@ -349,5 +408,264 @@ describe("a row on the wire (§50, §73)", () => {
     expect(
       residentListItemPayload(ROW, { classification: other }).classification,
     ).toEqual(other);
+  });
+});
+
+
+/**
+ * §52's filters at the same pure seam (PRD §52, §50.1; #79).
+ *
+ * The value sets, the forgiveness and — the part no other suite can see — that
+ * every filter survives a round trip through the address. What the filters
+ * *do* to a row set is `tests/integration/resident-list.test.ts`'s, against
+ * real SQL; this is the half that decides whether they travel at all.
+ */
+
+/** Every one of §52's filters set at once, which is the case that catches a
+ * filter that stopped travelling. */
+const FILTERED: ResidentListQuery = {
+  sort: "dateOfBirth",
+  direction: "desc",
+  limit: 50,
+  offset: 40,
+  barangayId: "0192f0e1-4c2a-7f3b-8a11-0000000000b1",
+  ageGroup: "SENIOR",
+  sex: "FEMALE",
+  civilStatus: "WIDOWED",
+  registeredFrom: "2026-01-01",
+  registeredTo: "2026-03-31",
+  updatedFrom: "2026-02-01",
+  updatedTo: "2026-02-28",
+  status: "ACTIVE",
+};
+
+describe("§52's filters, as the address carries them (#79)", () => {
+  it("takes every filter §52 names, and the ticket's list is the contract's", () => {
+    const parsed = residentListQuery.parse({
+      barangayId: FILTERED.barangayId,
+      ageGroup: "SENIOR",
+      sex: "FEMALE",
+      civilStatus: "WIDOWED",
+      registeredFrom: "2026-01-01",
+      registeredTo: "2026-03-31",
+      updatedFrom: "2026-02-01",
+      updatedTo: "2026-02-28",
+      status: "ARCHIVED",
+    });
+
+    expect(parsed.ageGroup).toBe("SENIOR");
+    expect(parsed.sex).toBe("FEMALE");
+    expect(parsed.civilStatus).toBe("WIDOWED");
+    expect(parsed.registeredFrom).toBe("2026-01-01");
+    expect(parsed.registeredTo).toBe("2026-03-31");
+    expect(parsed.updatedFrom).toBe("2026-02-01");
+    expect(parsed.updatedTo).toBe("2026-02-28");
+    expect(parsed.status).toBe("ARCHIVED");
+
+    // §52's list, minus the two Phase 7 owns: minor and senior are readings of
+    // the age group rather than filters of their own, and duplicate status has
+    // no column yet.
+    expect([...RESIDENT_FILTER_FIELDS].sort()).toEqual([
+      "ageGroup",
+      "barangayId",
+      "civilStatus",
+      "registeredFrom",
+      "registeredTo",
+      "sex",
+      "status",
+      "updatedFrom",
+      "updatedTo",
+    ]);
+  });
+
+  it("offers §47's two states and not §44's merge", () => {
+    expect([...RESIDENT_LIST_STATUSES]).toEqual(["ACTIVE", "ARCHIVED"]);
+    // Phase 7 sets it and nothing in this phase can, so a filter for it would
+    // be a control that always answers with nothing.
+    expect(RESIDENT_LIST_STATUSES).not.toContain("MERGED");
+  });
+
+  it("treats an unusable filter as no filter rather than as no page", () => {
+    const parsed = residentListQuery.parse({
+      ageGroup: "PENSIONER",
+      sex: "M",
+      civilStatus: "COHABITING",
+      status: "MERGED",
+      registeredFrom: "2026-02-30",
+      registeredTo: "last tuesday",
+      updatedFrom: "2026/02/01",
+      updatedTo: "",
+    });
+
+    for (const field of RESIDENT_FILTER_FIELDS) {
+      expect(parsed[field], field).toBeUndefined();
+    }
+    // And the page is still a page: the window and the order survived every
+    // one of those (CODING_STANDARDS 2.1).
+    expect(parsed.sort).toBe(DEFAULT_RESIDENT_SORT);
+    expect(parsed.limit).toBe(DEFAULT_RESIDENT_PAGE_SIZE);
+  });
+
+  it("refuses a day that does not exist rather than rolling it forward", () => {
+    // `new Date("2026-02-30")` is 2 March. A filter that quietly moved the
+    // reader's date would answer a question they did not ask.
+    expect(residentListQuery.parse({ registeredFrom: "2026-02-30" }).registeredFrom)
+      .toBeUndefined();
+    expect(residentListQuery.parse({ registeredFrom: "2024-02-29" }).registeredFrom)
+      .toBe("2024-02-29");
+  });
+
+  it("keeps a range written backwards, because it means no rows", () => {
+    const parsed = residentListQuery.parse({
+      registeredFrom: "2026-03-31",
+      registeredTo: "2026-01-01",
+    });
+
+    // Not swapped and not refused: the empty page with both dates still in the
+    // controls is the reader's own evidence of what they typed.
+    expect(parsed.registeredFrom).toBe("2026-03-31");
+    expect(parsed.registeredTo).toBe("2026-01-01");
+  });
+
+  it("round-trips every filter through the address, with the sort and the window", () => {
+    const params = new URLSearchParams(residentListParams(FILTERED).slice(1));
+
+    expect(residentListQuery.parse(Object.fromEntries(params))).toEqual(FILTERED);
+  });
+
+  it("round-trips a term and the filters together, which is a narrowed search", () => {
+    const searched: ResidentListQuery = { ...FILTERED, q: "pena" };
+    const params = new URLSearchParams(residentListParams(searched).slice(1));
+
+    // A filter narrows a search rather than replacing it (#78, #79), so both
+    // are in one address and both come back.
+    expect(residentListQuery.parse(Object.fromEntries(params))).toEqual(searched);
+  });
+
+  it("leaves an unfiltered registry's address free of empty filters", () => {
+    expect(residentListParams(FIRST_PAGE)).toBe("?sort=name&direction=asc&limit=20");
+  });
+
+  it("resets the window when a filter changes, and keeps the filters when it moves", () => {
+    // Changing a filter: page three of one filter is not page three of
+    // another, so the offset goes.
+    const narrowed = new URLSearchParams(
+      residentListAddress(FILTERED, { ageGroup: "MINOR" }).slice(1),
+    );
+
+    expect(narrowed.get("ageGroup")).toBe("MINOR");
+    expect(narrowed.has("offset")).toBe(false);
+
+    // Moving the window: the offset is honoured and every filter travels with
+    // it, which is what makes page two of a filtered registry page two of the
+    // same rows.
+    const moved = residentListQuery.parse(
+      Object.fromEntries(
+        new URLSearchParams(residentListAddress(FILTERED, { offset: 80 }).slice(1)),
+      ),
+    );
+
+    expect(moved).toEqual({ ...FILTERED, offset: 80 });
+  });
+
+  it("clears every filter at once, and nothing else", () => {
+    const searched: ResidentListQuery = { ...FILTERED, q: "pena" };
+
+    expect(residentFiltersApplied(searched)).toBe(true);
+
+    const cleared = withoutResidentFilters(searched);
+
+    expect(residentFiltersApplied(cleared)).toBe(false);
+    for (const field of RESIDENT_FILTER_FIELDS) {
+      expect(cleared[field], field).toBeUndefined();
+    }
+    // The reader's term and their order are not filters and are not cleared
+    // with them.
+    expect(cleared.q).toBe("pena");
+    expect(cleared.sort).toBe("dateOfBirth");
+    expect(cleared.direction).toBe("desc");
+  });
+
+  it("reports no filters on a bare first page", () => {
+    expect(residentFiltersApplied(FIRST_PAGE)).toBe(false);
+    expect(residentFiltersApplied({ ...FIRST_PAGE, q: "pena" })).toBe(false);
+  });
+});
+
+/**
+ * §50's columns, and the one property that makes column visibility safe:
+ * **the column set and the address have nothing to do with each other**
+ * (§50.1; #79).
+ */
+describe("§50's columns and what may be hidden (§50.1, #79)", () => {
+  it("names §50's seven columns and labels every one of them", () => {
+    expect([...RESIDENT_COLUMNS]).toEqual([
+      "name",
+      "dateOfBirth",
+      "age",
+      "sex",
+      "barangay",
+      "classification",
+      "status",
+    ]);
+    for (const column of RESIDENT_COLUMNS) {
+      expect(RESIDENT_COLUMN_LABELS[column], column).toBeTruthy();
+    }
+  });
+
+  it("offers every column but the name, which identifies the row", () => {
+    expect(PINNED_RESIDENT_COLUMN).toBe("name");
+    expect(HIDEABLE_RESIDENT_COLUMNS).not.toContain("name");
+    expect(HIDEABLE_RESIDENT_COLUMNS).toHaveLength(RESIDENT_COLUMNS.length - 1);
+  });
+
+  it("makes every sort a column, and §40's classification a column and not a sort", () => {
+    for (const sort of RESIDENT_SORTS) {
+      expect(sortableResidentColumn(sort), sort).toBe(sort);
+    }
+
+    // Ordering by the group is ordering by the age it buckets (ADR-0020), so
+    // the heading is words rather than a link.
+    expect(sortableResidentColumn("classification")).toBeNull();
+  });
+
+  it("carries no column choice in the address", () => {
+    // A filtered, sorted, paged, searched address — everything the screen
+    // holds that a colleague is meant to receive — and no column in it. The
+    // recipient's own choice applies, which is #79's criterion.
+    const address = residentListParams({ ...FILTERED, q: "pena" });
+
+    expect(address).not.toContain("column");
+    expect(address).not.toContain("hidden");
+    expect(address).not.toContain("visib");
+  });
+
+  /**
+   * The other half of the same criterion, asserted on the **source** rather
+   * than on a value, in the shape `tests/unit/client-server-boundary.test.ts`
+   * pins its own boundary.
+   *
+   * A value cannot express it: `sex` and `status` are legitimately both a
+   * filter and a column — a reader narrows by sex and reads the sex column —
+   * so the separation is not about the words. It is about the mechanism, and
+   * the mechanism is an import: the column state has no way to reach the
+   * address, and the address has no way to reach the column state. Written
+   * here because it is the property a well-meaning refactor would break by
+   * "tidying" the column choice into the query object, and nothing else in the
+   * suite would notice.
+   */
+  it("shares no import between the column state and the address", () => {
+    // The specifiers only, so the files stay free to *explain* the separation
+    // in prose — which both of them do at length — without the explanation
+    // being what this reads.
+    const columnState = importsOf("use-visible-columns.ts");
+    const address = importsOf("query.ts");
+
+    // The column state reaches no address, no router and no query contract.
+    expect(columnState).toEqual(["react", "./columns"]);
+
+    // And the address reaches only the contract it is an address for: nothing
+    // about columns, and nothing about the browser's storage.
+    expect(address).toEqual(["@/modules/residents/list-contract"]);
   });
 });

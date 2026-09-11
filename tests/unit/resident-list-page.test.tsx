@@ -167,7 +167,15 @@ function capability(available: boolean): void {
 
 function answeredWith(
   residents: readonly ResidentListItemPayload[],
-  page: { total?: number; limit?: number; offset?: number } = {},
+  page: {
+    total?: number;
+    limit?: number;
+    offset?: number;
+    /** §52's barangay filter's options, as the route answers them: the
+     * municipality's barangays for a municipality-wide reader and nothing at
+     * all for a barangay one (#79). */
+    barangays?: { id: string; name: string }[];
+  } = {},
 ): void {
   api.read.mockResolvedValue({
     ok: true,
@@ -176,6 +184,7 @@ function answeredWith(
       total: page.total ?? residents.length,
       limit: page.limit ?? 20,
       offset: page.offset ?? 0,
+      barangays: page.barangays ?? [],
     },
   });
 }
@@ -552,6 +561,193 @@ describe("moving the window (§82)", () => {
     expect(rendered).toContain("Showing 41–42 of 137 residents");
     // The next page is the served window's next page.
     expect(rendered).toContain("offset=42");
+  });
+});
+
+/**
+ * §52's filter controls, and the two things about them only a render shows
+ * (PRD §52, §61; #79): who is offered the barangay selector, and that every
+ * filter in the address travels on to the API rather than being applied here.
+ *
+ * What the filters *do* to a row set is
+ * `tests/integration/resident-list.test.ts`'s, against real SQL. In
+ * particular that a barangay user's rows stay their barangay's is a property
+ * of the query and not of this render, so it is asserted there.
+ */
+describe("§52's filters (#79)", () => {
+  const POBLACION = "0192f0e1-4c2a-7f3b-8a11-0000000000b2";
+
+  /** A municipality-wide reader, whom §52's barangay filter is for. */
+  function asMunicipalReader(barangays = [{ id: POBLACION, name: "Poblacion" }]): void {
+    signedInWith([READ], { kind: "MUNICIPALITY" });
+    answeredWith([row(), SENIOR], { barangays });
+  }
+
+  it("offers every filter §52 names", async () => {
+    asMunicipalReader();
+
+    const rendered = await markup();
+
+    for (const label of [
+      "Barangay",
+      "Age group",
+      "Sex",
+      "Civil status",
+      "Record",
+      "Registered between",
+      "Updated between",
+    ]) {
+      expect(rendered, `${label} should be a filter`).toContain(label);
+    }
+  });
+
+  it("offers the barangay selector to a municipality-wide reader", async () => {
+    asMunicipalReader([
+      { id: BARANGAY_ID, name: "San Isidro" },
+      { id: POBLACION, name: "Poblacion" },
+    ]);
+
+    const rendered = await markup();
+
+    // The control, not its options: Radix renders the list in a portal when
+    // the trigger is opened, so what it *offers* is the browser suite's to
+    // check. That the options are this municipality's barangays and no
+    // other's is the route's answer, and
+    // `tests/integration/resident-list.test.ts` asserts it there.
+    expect(rendered).toContain('id="filter-barangay"');
+    expect(rendered).toContain("Barangay</label>");
+  });
+
+
+  it("offers a barangay actor no selector at all (§52, §61)", async () => {
+    // Every row they can reach is in their barangay already, so the control
+    // would hold one legal value and change nothing. Absent rather than
+    // disabled — and the route's answer carries no roster for them either.
+    const rendered = await markup();
+
+    expect(rendered).not.toContain("filter-barangay");
+    expect(rendered).not.toContain("Barangay</label>");
+    // The rest of §52 is still theirs: they narrow within their own barangay.
+    expect(rendered).toContain("Age group");
+  });
+
+  it("passes every filter on to the API rather than narrowing anything itself", async () => {
+    asMunicipalReader();
+
+    await markup({
+      barangayId: POBLACION,
+      ageGroup: "SENIOR",
+      sex: "FEMALE",
+      civilStatus: "WIDOWED",
+      registeredFrom: "2026-01-01",
+      registeredTo: "2026-03-31",
+      updatedFrom: "2026-02-01",
+      updatedTo: "2026-02-28",
+      status: "ACTIVE",
+      sort: "dateOfBirth",
+      direction: "desc",
+      offset: "40",
+    });
+
+    const [read] = reads;
+
+    expect(read?.path).toContain(`barangayId=${POBLACION}`);
+    expect(read?.path).toContain("ageGroup=SENIOR");
+    expect(read?.path).toContain("sex=FEMALE");
+    expect(read?.path).toContain("civilStatus=WIDOWED");
+    expect(read?.path).toContain("registeredFrom=2026-01-01");
+    expect(read?.path).toContain("registeredTo=2026-03-31");
+    expect(read?.path).toContain("updatedFrom=2026-02-01");
+    expect(read?.path).toContain("updatedTo=2026-02-28");
+    expect(read?.path).toContain("status=ACTIVE");
+    // And the sort and the window with them, which is what makes a filtered,
+    // sorted, paged address reload identically.
+    expect(read?.path).toContain("sort=dateOfBirth");
+    expect(read?.path).toContain("direction=desc");
+    expect(read?.path).toContain("offset=40");
+  });
+
+  it("carries the filters through §51's search form, so searching does not widen them", async () => {
+    asMunicipalReader();
+
+    const rendered = await markup({ barangayId: POBLACION, ageGroup: "SENIOR" });
+
+    // A `GET` form replaces the query string, so a filter that is not a hidden
+    // input is a filter a search silently drops (#78, #79).
+    expect(rendered).toContain(`name="barangayId" value="${POBLACION}"`);
+    expect(rendered).toContain('name="ageGroup" value="SENIOR"');
+  });
+
+  it("offers a way back to the unfiltered registry, and only when there is one", async () => {
+    asMunicipalReader();
+
+    expect(await markup({ ageGroup: "MINOR" })).toContain("Clear filters");
+    // Nothing to clear on a bare page, and a search term is not a filter.
+    expect(await markup()).not.toContain("Clear filters");
+    expect(await markup({ q: "pena" })).not.toContain("Clear filters");
+  });
+
+  it("tells filters that matched nobody apart from an empty registry", async () => {
+    signedInWith([READ], { kind: "MUNICIPALITY" });
+    answeredWith([], { total: 0 });
+
+    const filtered = await markup({ ageGroup: "SENIOR" });
+
+    expect(filtered).toContain("No residents match these filters");
+    // The way out is an address, like everything else on this screen — and it
+    // drops the filters without dropping the sort.
+    expect(filtered).toContain("Clear the filters");
+    expect(filtered).not.toContain("No residents have been registered yet");
+
+    expect(await markup()).toContain("No residents have been registered yet");
+  });
+
+  it("keeps the filters on the page when the read failed", async () => {
+    signedInWith([READ], { kind: "MUNICIPALITY" });
+    api.read.mockResolvedValue({
+      ok: false,
+      error: {
+        code: "INTERNAL_ERROR",
+        message: "boom",
+        correlationId: CORRELATION_ID,
+      },
+    });
+
+    const rendered = await markup({ ageGroup: "SENIOR" });
+
+    // A filter narrowed too far is one of the things that makes a page not
+    // worth looking at, so the control that undoes it survives the alert.
+    expect(rendered).toContain("Age group");
+    expect(rendered).toContain("Clear filters");
+  });
+});
+
+/**
+ * §50's column visibility, at the one seam a render can speak to: **it is not
+ * in the address** (§50.1, CODING_STANDARDS 6.5; #79).
+ *
+ * The menu's contents are Radix's and are not in the DOM until it is opened,
+ * so what it offers and what hiding a column does are the browser suite's
+ * (`tests/e2e/resident-registration.spec.ts`). What belongs here is the
+ * separation: the server renders every column, whatever the address says, and
+ * nothing about columns reaches the API.
+ */
+describe("§50's column visibility (#79)", () => {
+  it("offers the control above the table", async () => {
+    expect(await markup()).toContain("Columns");
+  });
+
+  it("renders every column server-side, and asks the API for nothing about them", async () => {
+    // A hand-edited address that tries to hide a column: it is not a parameter,
+    // so the server renders the full table and the read carries nothing.
+    const rendered = await markup({ columns: "name", hiddenColumns: "age,sex" });
+
+    for (const heading of ["Date of birth", "Age", "Sex", "Barangay", "Classification"]) {
+      expect(rendered, heading).toContain(heading);
+    }
+
+    expect(reads[0]?.path).not.toContain("column");
+    expect(reads[0]?.path).not.toContain("hidden");
   });
 });
 

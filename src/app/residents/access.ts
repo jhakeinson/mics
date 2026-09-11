@@ -55,6 +55,22 @@ export type ResidentRegistryAccess = {
    * (CODING_STANDARDS 1.6).
    */
   readonly maySearchMobileNumber: boolean;
+  /**
+   * Whether their scope is the whole municipality, and therefore whether §52's
+   * barangay filter is a control that means anything to them (§22.1, §52,
+   * §61; #79).
+   *
+   * Not a permission and not paired with one, which is why it sits apart from
+   * the four above: it is the *scope* half of authorization on its own
+   * (CODING_STANDARDS 1.3), and what it decides is whether a selector is
+   * rendered. A barangay actor reaches every row they can reach already, so
+   * the control would hold one legal value and change nothing.
+   *
+   * The enforcement is the repository's either way: it drops a barangay filter
+   * for a barangay actor, and could only ever have narrowed within their scope
+   * had it applied one (CODING_STANDARDS 1.6).
+   */
+  readonly municipalityWide: boolean;
 };
 
 /**
@@ -98,5 +114,6 @@ export async function residentRegistryAccess(): Promise<ResidentRegistryAccess |
     mayRegister: mayRegisterResidents(context),
     mayEdit: mayEditResidents(context),
     maySearchMobileNumber: maySeeMobileNumber(context),
+    municipalityWide: context.scope?.kind === "MUNICIPALITY",
   };
 }

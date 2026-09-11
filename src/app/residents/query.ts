@@ -1,4 +1,5 @@
 import {
+  RESIDENT_FILTER_FIELDS,
   RESIDENT_SORT_DIRECTIONS,
   type ResidentListQuery,
   type ResidentSort,
@@ -16,17 +17,25 @@ import {
  * of everything.
  *
  * Pure, and importing only the contract, so the server-rendered links here and
- * #79's `"use client"` filter controls will build the same address
+ * the `"use client"` filter controls build the same address
  * (CODING_STANDARDS 6.6, 8.1).
  *
  * **A sibling of `src/app/settings/users/query.ts` rather than a generic
  * shared with it**, and that is a decision rather than an oversight. The two
  * looked the same when both were §50.1 tables and no longer do: #78 put §51's
- * search term in this address, which silences the sort, and #79 puts §52's
+ * search term in this address, which silences the sort, and #79 put §52's nine
  * filters in it — neither of which §56's staff list has or wants. Unifying two
  * things the next ticket pulls further apart would buy one deduplication now
  * and pay for it in a shared abstraction with a flag for each screen. It is
  * worth revisiting if a third table appears and all three still agree.
+ *
+ * **§52's filters are here and column visibility is not, and the separation is
+ * an acceptance criterion** (#79). This file is the address: the filters, the
+ * sort and the window, which is what a shared link carries and what the server
+ * answers. Which columns a reader has hidden is theirs alone and lives in
+ * `./use-visible-columns.ts`, which imports nothing from here and is imported
+ * by nothing here — so a link cannot carry a column choice, and a column
+ * choice cannot change a row.
  */
 
 /**
@@ -37,9 +46,8 @@ import {
  * the name: the page passes the query it parsed *on* to the API unchanged, and
  * the screen's controls change one thing about it.
  *
- * Every field of the contract is written out, so a field added there — #79's
- * filters — is a missing line here rather than a parameter that silently stops
- * travelling.
+ * Every field of the contract travels: the window and the order are written
+ * out, and §52's filters are walked from the contract's own list below.
  */
 export function residentListParams(query: ResidentListQuery): string {
   const params = new URLSearchParams();
@@ -48,6 +56,25 @@ export function residentListParams(query: ResidentListQuery): string {
   // shared address — and omitted when there is none, so the unsearched
   // registry has one URL rather than one with an empty box in it (§51).
   if (query.q !== undefined) params.set("q", query.q);
+
+  /*
+    §52's filters, every one of them, written by walking the contract's own
+    list rather than by nine lines that each have to be remembered (#79).
+
+    Walked rather than enumerated because the enumeration is what goes wrong:
+    a filter added to the contract and forgotten here would parse, narrow the
+    query once, and then silently stop travelling the moment the reader turned
+    a page — a page two that quietly held more rows than page one. The list is
+    `satisfies readonly (keyof ResidentListQuery)[]`, so the two cannot drift.
+
+    Absent when unset, so an unfiltered registry has one address rather than
+    one carrying nine empty parameters.
+  */
+  for (const field of RESIDENT_FILTER_FIELDS) {
+    const value = query[field];
+
+    if (value !== undefined) params.set(field, value);
+  }
 
   // Kept in the address even while a term is present, although the answer is
   // then ordered by relevance and not by these: clearing the term has to
@@ -83,9 +110,14 @@ export function residentListParams(query: ResidentListQuery): string {
  * ordering is not page three of another, and keeping the offset is how a
  * re-sorted list comes back looking like it skipped the beginning. A search
  * term resets it for the stronger version of the same reason — page three of a
- * narrowed registry may not exist at all — and so will #79's filters. A caller
- * that means to move the window says `offset` explicitly, and then it is
- * honoured.
+ * narrowed registry may not exist at all — and so does every one of §52's
+ * filters, which is #79's "changing a filter resets the page window" and is
+ * *this line* rather than nine controls each remembering to do it.
+ *
+ * The other half of that criterion — "moving the window keeps the filters" —
+ * is `residentListParams` above, which writes every filter it was given: a
+ * caller that means to move the window says `offset` explicitly, and then it
+ * is honoured and everything else travels unchanged.
  */
 export function residentListAddress(
   query: ResidentListQuery,
