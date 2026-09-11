@@ -221,7 +221,9 @@ and read from there by the app, by Playwright and by `scripts/dev.sh`. (`PORT`
 in `.env` cannot work: Next boots the server before loading env files.)
 It is idempotent, and deliberately does **not** re-copy an `.env` the worktree
 already has — the copy in main still points at Neon and at port 3000.
-`pnpm db:test:prune` drops both databases once the worktree is gone.
+`pnpm db:test:prune` drops both databases once the worktree is gone, and
+`pnpm teardown:worktree` releases them *before* it goes — which is the shape a
+removal hook needs, since prune only finds orphans.
 
 **Run it in every worktree before working there.** Without it a worktree
 inherits main's `.env` and writes to the shared Neon `dev` branch on port 3000,

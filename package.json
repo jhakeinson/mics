@@ -34,6 +34,7 @@
     "clerk:roles:check": "tsx scripts/clerk-role-matrix.mts --instance dev",
     "clerk:roles:apply": "tsx scripts/clerk-role-matrix.mts --instance dev --apply",
     "setup:worktree": "bash scripts/setup-worktree.sh",
+    "teardown:worktree": "bash scripts/teardown-worktree.sh",
     "db:test:prune": "bash scripts/db-test-prune.sh"
   },
   "dependencies": {

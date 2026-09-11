@@ -68,6 +68,49 @@ pnpm db:test:prune          # report orphans — both databases, every dead work
 pnpm db:test:prune --yes    # drop them
 ```
 
+## Releasing a worktree
+
+`prune` finds databases whose worktree is **already gone**. A hook that runs
+*before* removal — Orca's archive script — needs the other shape, so it names
+the target instead of inferring it:
+
+```bash
+pnpm teardown:worktree                        # this worktree
+bash scripts/teardown-worktree.sh <path>      # a named one
+```
+
+It stops anything still running out of the worktree (a dev server holding the
+port, a Playwright run), then drops that branch's two databases. It is
+idempotent, it refuses to touch the main checkout, and **it always exits 0** —
+a leftover database costs one `pnpm db:test:prune --yes`, while a hook that
+fails can block the removal it was meant to tidy up after. Warnings go to
+stderr.
+
+## Orca's own hooks
+
+Orca runs the two scripts for you if the repo's hook settings say so. They live
+in Orca's app settings (Repo settings → Hooks), not in a file — `orca.yaml`
+carries `environmentRecipes` for disposable remote environments and nothing
+about local worktrees.
+
+Setup script:
+
+```bash
+S=./scripts/setup-worktree.sh; [ -f "$S" ] || S="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/scripts/setup-worktree.sh"; bash "$S"
+```
+
+Archive script:
+
+```bash
+S=./scripts/teardown-worktree.sh; [ -f "$S" ] || S="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/scripts/teardown-worktree.sh"; bash "$S" "${ORCA_WORKTREE_PATH:-$(pwd)}"
+```
+
+Each prefers the branch's own copy and falls back to the main checkout's, so a
+worktree branched before these scripts existed still gets the current
+behaviour. A setup hook that merely copies `.env` is the collision this whole
+runbook exists to prevent — it hands every worker main's Neon branch and port
+3000.
+
 ## Webhooks, and what is still shared
 
 Clerk's relay inbox is a **single-consumer** stream keyed by
