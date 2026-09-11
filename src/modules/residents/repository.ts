@@ -668,6 +668,15 @@ function residentDayRange(
  *   the archive and restore operations, and an actor who may read a resident
  *   may read that a resident was archived.
  *
+ * **`findResident` still excludes the soft-deleted, and the asymmetry is
+ * deliberate rather than an oversight.** This list can name an archived
+ * resident; `/residents/<id>` answers one with §85's `NOT_FOUND`, because the
+ * record's own page, its restoration and who may do it are Phase 7's. Reading
+ * *that a record was archived* off a list is not the same disclosure as
+ * reading the record, and until Phase 7 the set is empty anyway. §50's table
+ * renders such a row's name without a link for that reason (`ResidentTable`),
+ * so nothing on screen offers a page that is not there.
+ *
  * Total over the contract's closed set, and the values are compared against
  * the column's own enum, so a state added to §52's filter that `resident_status`
  * does not hold is a compile error here.

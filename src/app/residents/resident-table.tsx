@@ -118,10 +118,23 @@ const CELLS: Readonly<
         (§73). The route behind that page refuses the caller on its own checks,
         so a link is a link and not an entitlement (§63,
         CODING_STANDARDS 1.6).
+
+        **Except for a record §47 has archived, which has no page yet.**
+        `findResident` excludes the soft-deleted, so `/residents/<id>` answers
+        an archived resident with §85's `NOT_FOUND` — Phase 7 owns archival,
+        restoration and the surface that reads one. §52's status filter made
+        those rows reachable in *this* table (#79), so the alternative to this
+        branch is a table of names that every lead to a 404. The name is
+        rendered as what it is instead, and the link comes back with the page
+        it would go to.
       */}
-      <Link href={`/residents/${resident.id}`} className="hover:underline">
-        {residentFullName(resident)}
-      </Link>
+      {resident.status === "ACTIVE" ? (
+        <Link href={`/residents/${resident.id}`} className="hover:underline">
+          {residentFullName(resident)}
+        </Link>
+      ) : (
+        <span>{residentFullName(resident)}</span>
+      )}
       <span className="block font-mono text-xs text-muted-foreground">
         {resident.residentCode}
       </span>

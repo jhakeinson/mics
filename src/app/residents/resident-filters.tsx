@@ -110,142 +110,76 @@ export function ResidentFilters({
           Offered only to a municipality-wide reader, and it is the *scope* that
           decides rather than the roster being empty: the two agree, and
           checking the scope says which of the two facts is the reason (§61).
+
+          Its options are ids rather than a fixed value set, which is the only
+          way this filter differs from the four beside it — the barangays are
+          this municipality's rows and the rest are §39's and §40's enums.
         */}
         {municipalityWide ? (
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="filter-barangay">Barangay</Label>
-            <Select
-              value={query.barangayId ?? ANY}
-              onValueChange={(value) =>
-                narrow({ barangayId: value === ANY ? undefined : value })
-              }
-            >
-              <SelectTrigger id="filter-barangay" className="w-56">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={ANY}>Any barangay</SelectItem>
-                {barangays.map((barangay) => (
-                  <SelectItem key={barangay.id} value={barangay.id}>
-                    {barangay.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+          <FilterSelect
+            id="filter-barangay"
+            label="Barangay"
+            anyLabel="Any barangay"
+            width="w-56"
+            values={barangays.map((barangay) => barangay.id)}
+            labels={Object.fromEntries(
+              barangays.map((barangay) => [barangay.id, barangay.name]),
+            )}
+            value={query.barangayId}
+            onChange={(barangayId) => narrow({ barangayId })}
+          />
         ) : null}
 
-        <div className="flex flex-col gap-2">
-          <Label htmlFor="filter-age-group">Age group</Label>
-          <Select
-            value={query.ageGroup ?? ANY}
-            onValueChange={(value) =>
-              narrow({
-                ageGroup:
-                  value === ANY
-                    ? undefined
-                    : (value as ResidentListQuery["ageGroup"]),
-              })
-            }
-          >
-            <SelectTrigger id="filter-age-group" className="w-44">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ANY}>Any age group</SelectItem>
-              {AGE_GROUPS.map((ageGroup) => (
-                <SelectItem key={ageGroup} value={ageGroup}>
-                  {AGE_GROUP_LABELS[ageGroup]}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
+        <FilterSelect
+          id="filter-age-group"
+          label="Age group"
+          anyLabel="Any age group"
+          width="w-44"
+          values={AGE_GROUPS}
+          labels={AGE_GROUP_LABELS}
+          value={query.ageGroup}
+          onChange={(ageGroup) => narrow({ ageGroup })}
+        />
 
-        <div className="flex flex-col gap-2">
-          <Label htmlFor="filter-sex">Sex</Label>
-          <Select
-            value={query.sex ?? ANY}
-            onValueChange={(value) =>
-              narrow({
-                sex: value === ANY ? undefined : (value as ResidentListQuery["sex"]),
-              })
-            }
-          >
-            <SelectTrigger id="filter-sex" className="w-32">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ANY}>Any sex</SelectItem>
-              {RESIDENT_SEXES.map((sex) => (
-                <SelectItem key={sex} value={sex}>
-                  {SEX_LABELS[sex]}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
+        <FilterSelect
+          id="filter-sex"
+          label="Sex"
+          anyLabel="Any sex"
+          width="w-32"
+          values={RESIDENT_SEXES}
+          labels={SEX_LABELS}
+          value={query.sex}
+          onChange={(sex) => narrow({ sex })}
+        />
 
-        <div className="flex flex-col gap-2">
-          <Label htmlFor="filter-civil-status">Civil status</Label>
-          <Select
-            value={query.civilStatus ?? ANY}
-            onValueChange={(value) =>
-              narrow({
-                civilStatus:
-                  value === ANY
-                    ? undefined
-                    : (value as ResidentListQuery["civilStatus"]),
-              })
-            }
-          >
-            <SelectTrigger id="filter-civil-status" className="w-44">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ANY}>Any civil status</SelectItem>
-              {CIVIL_STATUSES.map((civilStatus) => (
-                <SelectItem key={civilStatus} value={civilStatus}>
-                  {CIVIL_STATUS_LABELS[civilStatus]}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
+        <FilterSelect
+          id="filter-civil-status"
+          label="Civil status"
+          anyLabel="Any civil status"
+          width="w-44"
+          values={CIVIL_STATUSES}
+          labels={CIVIL_STATUS_LABELS}
+          value={query.civilStatus}
+          onChange={(civilStatus) => narrow({ civilStatus })}
+        />
 
-        <div className="flex flex-col gap-2">
-          <Label htmlFor="filter-status">Record</Label>
-          <Select
-            value={query.status ?? ANY}
-            onValueChange={(value) =>
-              narrow({
-                status:
-                  value === ANY
-                    ? undefined
-                    : (value as ResidentListQuery["status"]),
-              })
-            }
-          >
-            <SelectTrigger id="filter-status" className="w-40">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {/*
-                "In circulation" rather than "Any": the unfiltered registry is
-                the residents §47 has not archived, which is neither "all
-                three states" nor the same thing as choosing Active. Saying
-                "Any" would claim the archived are in the answer when they are
-                not (see `residentLifecycle`).
-              */}
-              <SelectItem value={ANY}>In circulation</SelectItem>
-              {RESIDENT_LIST_STATUSES.map((status) => (
-                <SelectItem key={status} value={status}>
-                  {RESIDENT_STATUS_LABELS[status]}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
+        <FilterSelect
+          id="filter-status"
+          label="Record"
+          /*
+            "In circulation" rather than "Any": the unfiltered registry is the
+            residents §47 has not archived, which is neither "all three
+            states" nor the same thing as choosing Active. Saying "Any" would
+            claim the archived are in the answer when they are not (see
+            `residentLifecycle`).
+          */
+          anyLabel="In circulation"
+          width="w-40"
+          values={RESIDENT_LIST_STATUSES}
+          labels={RESIDENT_STATUS_LABELS}
+          value={query.status}
+          onChange={(status) => narrow({ status })}
+        />
       </div>
 
       <div className="flex flex-wrap items-end gap-4">
@@ -281,6 +215,74 @@ export function ResidentFilters({
         ) : null}
       </div>
     </section>
+  );
+}
+
+/**
+ * One of §52's value-set filters: a select whose unselected state is *no
+ * filter* (#79).
+ *
+ * Written once for all five, because they are one control over five value
+ * sets — §39's sex and civil status, §40's age groups, §47's two lifecycle
+ * states, and the municipality's own barangays. Five copies is what this
+ * started as, and each carried its own `as` cast back into the query's field
+ * type; the generic removes all of them.
+ *
+ * **The narrowing is a lookup rather than an assertion**, which is the reason
+ * to have written it this way: Radix hands back a `string`, and `values.find`
+ * turns that into a member of the tuple or `undefined` — so a value this build
+ * does not offer becomes *no filter*, which is the same forgiveness
+ * `residentListQuery` shows a hand-edited address (CODING_STANDARDS 2.1, 2.4).
+ * A cast would have asserted the browser's string was a `CivilStatus` and put
+ * whatever it actually was into a query string.
+ *
+ * `Value extends string` rather than a union of the five, so the barangay
+ * filter — whose options are row ids rather than a declared value set — is the
+ * same component and not an exception to it.
+ */
+function FilterSelect<Value extends string>({
+  id,
+  label,
+  anyLabel,
+  width,
+  values,
+  labels,
+  value,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  /** What the unfiltered state is called. Not "Any" everywhere: see the record
+   * filter's own note at the call site. */
+  anyLabel: string;
+  width: string;
+  values: readonly Value[];
+  labels: Readonly<Record<Value, string>>;
+  value: Value | undefined;
+  onChange: (value: Value | undefined) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-2">
+      <Label htmlFor={id}>{label}</Label>
+      <Select
+        value={value ?? ANY}
+        onValueChange={(selected) =>
+          onChange(values.find((candidate) => candidate === selected))
+        }
+      >
+        <SelectTrigger id={id} className={width}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={ANY}>{anyLabel}</SelectItem>
+          {values.map((candidate) => (
+            <SelectItem key={candidate} value={candidate}>
+              {labels[candidate]}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </div>
   );
 }
 

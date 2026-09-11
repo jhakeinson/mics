@@ -202,11 +202,17 @@ const RESIDENT_LIST_SEARCH = {
  * §47's lifecycle as §52's filter offers it: the two states a reader chooses
  * between (#79).
  *
- * Two and not the three the column holds. `MERGED` is §44's controlled merge,
- * which Phase 7 owns and nothing in this phase can produce — offering a filter
- * for a state no municipality has any rows in would be a control that always
- * answers with nothing. §52's own words are "Active/archived", and these are
- * them.
+ * Two and not the three the column holds, and the reason is §52 rather than
+ * what this phase happens to write: §52's own words are "Active/archived", and
+ * these are them. `MERGED` is §44's controlled merge — a *duplicate* outcome,
+ * which §52 lists separately as "Duplicate status" and #7 puts out of scope
+ * until Phase 7 — so it is not one of the two states this filter is about.
+ *
+ * Neither state is one this phase can write, and that is not a reason to leave
+ * either out: Phase 7 owns the archive and restore transitions, so the
+ * archived set is empty until then, and a filter that is applied in SQL over
+ * an empty set is the criterion met rather than a control that does nothing.
+ * The consequence for the *rows* it answers with is in `residentLifecycle`.
  *
  * The closed set matters for the same reason `RESIDENT_SORTS` is closed: the
  * value reaches a `WHERE`. `src/modules/residents/repository.ts` maps it
@@ -258,6 +264,24 @@ export type ResidentListStatus = (typeof RESIDENT_LIST_STATUSES)[number];
  * refused or quietly swapped. Swapping would answer a question nobody asked,
  * and the empty page with both dates still in the controls is the reader's own
  * evidence of what they typed.
+ *
+ * **The fallback is the only place a filter's forgiveness reads as a
+ * widening**, and it is worth naming: an unreadable `barangayId` becomes *no
+ * barangay filter*, so a mangled shared link answers with the whole
+ * municipality while its address still names a barangay. That is the same
+ * trade #77 made for an unreadable `sort` — a page rather than a 422 — and it
+ * is not a scope question: the tenant predicate and the actor's barangay are
+ * the repository's and hold whatever this parse does (§14, §22.1). A filter
+ * that refused instead would turn one stale character in a colleague's link
+ * into an error screen.
+ *
+ * §52 also lists **"Minor"** and **"Senior citizen"**, and they are not fields
+ * here: they are two of `ageGroup`'s three values (§40), so a filter for each
+ * would be the same predicate reached by a second name — the argument
+ * ADR-0020 makes about the sort key, applied to the filter. **"Duplicate
+ * status"** is the one §52 names that is absent outright; #7 puts duplicate
+ * detection in Phase 7, and this phase writes the normalized columns it will
+ * use without matching on them.
  */
 const RESIDENT_LIST_FILTERS = {
   /**

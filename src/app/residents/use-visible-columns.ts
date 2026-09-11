@@ -35,28 +35,24 @@ import {
  *
  * ## Why `localStorage`, and why through `useSyncExternalStore`
  *
- * Persisted, because a column choice that reset on every navigation is not a
- * choice: a clerk who works without the barangay column would re-hide it on
- * every page of the registry. And in `localStorage` rather than a cookie,
- * because a cookie would travel to the server on every request — which is the
- * one thing this state must never do.
+ * Persisted, because a choice that reset on every navigation is not a choice.
+ * And in `localStorage` rather than a cookie, because a cookie would travel to
+ * the server on every request — which is the one thing this state must never
+ * do.
  *
  * `useSyncExternalStore` because `localStorage` *is* an external store, and
  * because it is the one hook that answers the server render and the first
  * client render with the same value: `getServerSnapshot` is the full table, so
- * the markup React hydrates against is the markup the server sent, and the
- * reader's own choice is applied in the re-render immediately after. Reading
- * storage during render instead would be a hydration mismatch on the screen
- * this whole phase is about; loading it in an effect would be a `setState` in
- * an effect, which cascades a render and is what `react-hooks/set-state-in-effect`
- * refuses.
- *
- * The subscription is the `storage` event, so two tabs of the registry agree
- * rather than diverging until one of them is reloaded.
+ * React hydrates against the markup the server sent and the reader's choice is
+ * applied in the re-render after. Reading storage during render would be a
+ * hydration mismatch on the screen this whole phase is about; loading it in an
+ * effect would cascade a render, which `react-hooks/set-state-in-effect`
+ * refuses. The subscription is the `storage` event, so two tabs agree rather
+ * than diverging until one is reloaded.
  *
  * A storage failure is not an error worth reporting to anybody: a browser with
  * storage disabled or full gets the full table and a menu that works for the
- * length of the visit. The reads and writes are guarded for that.
+ * length of the visit.
  */
 
 /**

@@ -732,6 +732,28 @@ describe("§52's filters (#79)", () => {
  * separation: the server renders every column, whatever the address says, and
  * nothing about columns reaches the API.
  */
+describe("§47's archived records, which §52's status filter makes reachable (#79)", () => {
+  it("names an archived resident without linking to a page that is not there", async () => {
+    const archived = row({ status: "ARCHIVED" });
+
+    answeredWith([archived]);
+
+    const rendered = await markup({ status: "ARCHIVED" });
+
+    // `findResident` excludes the soft-deleted, so `/residents/<id>` answers
+    // an archived resident with NOT_FOUND until Phase 7 owns that surface. The
+    // name is still on the row — it is how a person reads the record back —
+    // and it is not a link to a 404.
+    expect(rendered).toContain("Juan Santos Dela Cruz Jr.");
+    expect(rendered).toContain("Archived");
+    expect(rendered).not.toContain(`href="/residents/${archived.id}"`);
+  });
+
+  it("still links an active resident, which is every row of the ordinary registry", async () => {
+    expect(await markup()).toContain(`href="/residents/${row().id}"`);
+  });
+});
+
 describe("§50's column visibility (#79)", () => {
   it("offers the control above the table", async () => {
     expect(await markup()).toContain("Columns");
