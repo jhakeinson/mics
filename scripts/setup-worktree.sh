@@ -191,13 +191,32 @@ echo "==> migrating and seeding $DEV_DB"
 pnpm db:migrate >/dev/null
 pnpm db:seed >/dev/null
 
+# ── 8. the organization behind the seeded tenants ───────────────────────────
+#
+# The seed writes its municipalities with a null `clerk_org_id` — it never
+# reaches out to Clerk — and `/api/webhooks/clerk` resolves a delivery's tenant
+# by that column. Without this step every membership event that reaches this
+# worktree is answered `404 UNCLAIMED_ORGANIZATION`: correct, and useless. It
+# was one developer's one-time chore before every worktree had a database of
+# its own.
+#
+# `|| true` under `set -e`, and that is the point rather than an oversight. It
+# exits non-zero for things that are not this script's business — a demo tenant
+# no organization is named after, a `clerk` CLI that is not authenticated, no
+# network — and none of them should cost a worker its port, its databases and
+# its dependencies. The output says what is unlinked; `pnpm db:link:org` re-runs
+# it alone.
+echo "==> linking Clerk organizations"
+pnpm db:link:org --apply || true
+
 cat <<SUMMARY
 
     worktree   $HERE
     dev db     $DEV_DB        (pnpm dev, pnpm db:seed, local pnpm test:e2e)
     test db    $TEST_DB       (pnpm test:integration)
     port       $PORT          (pnpm dev, pnpm test:e2e — no flag needed)
-    webhooks   not configured here; mint a token per docs/runbooks/local-webhooks.md
+    webhooks   no relay inbox here; run \`pnpm webhooks:fanout\` in $MAIN
+    orgs       linked above; re-run \`pnpm db:link:org\` to see the state
 
   Clerk's dev instance is still shared and cannot be forked — see
   docs/runbooks/parallel-worktrees.md for what that does and does not allow.

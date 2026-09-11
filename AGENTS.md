@@ -51,6 +51,7 @@ pnpm db:generate        # drizzle-kit generate
 pnpm db:migrate         # applies src/db/migrations over DATABASE_URL_UNPOOLED
 pnpm db:test:migrate    # the same, resolved through .env.test first
 pnpm db:seed            # idempotent; re-run it freely
+pnpm db:link:org        # give the seeded municipalities their Clerk organizations
 pnpm db:extensions      # pg_trgm + unaccent on a fresh Neon branch
 
 pnpm db:mirror:check --municipality <id>      # report the users mirror's drift from Clerk
@@ -222,6 +223,10 @@ and read from there by the app, by Playwright and by `scripts/dev.sh`. (`PORT`
 in `.env` cannot work: Next boots the server before loading env files.)
 It is idempotent, and deliberately does **not** re-copy an `.env` the worktree
 already has — the copy in main still points at Neon and at port 3000.
+It also links each seeded municipality to the Clerk organization of the same
+name (`pnpm db:link:org`), because the seed writes `clerk_org_id` null and the
+membership webhook resolves its tenant by that column — without it a worker
+answers every delivery `404 UNCLAIMED_ORGANIZATION`.
 `pnpm db:test:prune` drops both databases once the worktree is gone, and
 `pnpm teardown:worktree` releases them *before* it goes — which is the shape a
 removal hook needs, since prune only finds orphans.

@@ -165,11 +165,34 @@ Retries are safe: the handler claims each delivery by its Svix message id
 (`claimWebhookEvent`, §16.3) and the claim is per database, so a redelivery is
 a no-op wherever it already landed.
 
-**A worker worktree will usually answer 404 to a membership event**, and that
-is not a fault: its dev database is freshly seeded and no municipality there
-claims the Clerk organization (the seed writes no `clerk_org_id`). Link the
-organization in that worktree's database before expecting a membership event to
-do anything.
+### The organization behind the seeded tenants
+
+A membership event resolves its tenant by `municipalities.clerk_org_id`, and
+`pnpm db:seed` writes that column null — the seed never reaches out to Clerk. So
+a freshly seeded database answers every delivery `404 UNCLAIMED_ORGANIZATION`:
+correct, and useless. `setup-worktree.sh` fills it in:
+
+```bash
+pnpm db:link:org            # the plan, nothing written
+pnpm db:link:org --apply
+pnpm db:link:org --municipality <id> --org <org_id> --apply
+```
+
+The join is the **name** — the demo municipality "City of Example" takes the dev
+instance's organization called "City of Example". Not the slug: a
+MICS-provisioned organization's slug carries the municipality id of whichever
+database provisioned it, and the seed mints a fresh `uuidV7` per row, so no two
+databases agree on it. An exact match only, so a near-miss is reported rather
+than guessed at, and a name two organizations answer to is refused.
+
+Every worktree links the *same* organization to its own copy of the row, which
+is what makes fan-out work: the column is unique per database, so N worktrees
+claiming one organization is N separate claims, not a conflict.
+
+A demo tenant no organization is named after stays unlinked and says so — name
+the pair explicitly, or create the organization. Setup runs this with `|| true`
+for that reason: an unlinked tenant is not worth costing a worker its port, its
+databases and its dependencies.
 
 **The Clerk `dev` instance itself cannot be forked.** Users, organizations,
 memberships, roles and the invitation state are instance-wide, and
