@@ -4,7 +4,11 @@ import { apiSuccess } from "@/lib/api/response";
 import { apiRoute } from "@/lib/api/route";
 import { uuidRouteParam } from "@/lib/api/route-params";
 import { revalidateTenantCache } from "@/lib/api/tenant-cache";
-import { editResident, findResident, resolveClassificationBasis } from "@/modules/residents";
+import {
+  editResident,
+  findResidentOrSurvivor,
+  resolveClassificationBasis,
+} from "@/modules/residents";
 import { classifyOnBasis } from "@/modules/residents/classification";
 import { updateResidentInput } from "@/modules/residents/contract";
 
@@ -43,6 +47,23 @@ import { missingResident } from "../refusal";
  * narrowed by the actor's scope. Joining them would put the tenant's
  * configuration inside a query whose predicate exists to keep rows apart.
  *
+ * **A merged id resolves rather than refusing, and that is the contract**
+ * (#96, ADR-0006). §44's merge withdraws the absorbed record from every list,
+ * count, search and report but keeps the row whole and pointing at the
+ * survivor, so an old resident code on a form or a bookmark from last year
+ * still names a real person — and answering `NOT_FOUND` for it would be the
+ * registry losing history when it tidies itself. `findResidentOrSurvivor`
+ * follows the pointer, through a chain of merges if there has been more than
+ * one, and every hop is the same scoped read: the survivor of a cross-barangay
+ * merge may be a record this caller may not see, and that is the one `null`
+ * they get — the same `null` an id naming nothing gets, which is what §79 asks.
+ *
+ * The answer's own `id` is how a caller tells that it followed anything. There
+ * is no redirect and no flag: the record *is* the answer, and §85's status
+ * codes have no way to say "here is a different resident" that a `fetch` would
+ * not swallow. The resident's page compares the two ids and redirects the
+ * browser, which is where a redirect belongs.
+ *
  * The pooled `db`: a read has no transaction to open (CODING_STANDARDS 4.3).
  */
 export const GET = apiRoute(
@@ -50,7 +71,7 @@ export const GET = apiRoute(
     const scoped = await requireResidentReader(context);
 
     const id = await uuidRouteParam(routeContext.params, "id");
-    const resident = await findResident(scoped, db, id);
+    const resident = await findResidentOrSurvivor(scoped, db, id);
 
     if (resident === null) {
       throw missingResident(id);

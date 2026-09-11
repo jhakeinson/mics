@@ -106,6 +106,13 @@
       "when": 1789153959869,
       "tag": "0015_duplicate_queue_order_index",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1789156614386,
+      "tag": "0017_resident_merge",
+      "breakpoints": true
     }
   ]
 }

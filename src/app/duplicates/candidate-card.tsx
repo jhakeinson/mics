@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 import type { DuplicateCandidatePayload } from "@/app/api/duplicates/payload";
 import { residentFullName } from "@/app/residents/labels";
 import { Badge } from "@/components/ui/badge";
@@ -11,7 +13,6 @@ import {
 import type { DuplicateCandidateResident } from "@/modules/duplicates/contract";
 import { RESIDENT_CALENDAR_TIME_ZONE } from "@/modules/residents/calendar";
 
-import { DuplicateDecisionActions } from "./decision-actions";
 import { DUPLICATE_SIGNAL_LABELS } from "./labels";
 
 /**
@@ -38,15 +39,32 @@ import { DUPLICATE_SIGNAL_LABELS } from "./labels";
  * the pair is on the card (§73, `DuplicateCandidateResident`).
  *
  * A server component: it renders what the route answered and holds no state.
- * The only client code on the screen is the decision control, and it is absent
- * entirely for a caller who may not decide.
+ * The only client code on either screen is in the `actions` slot — §44's
+ * decision control, or §53's merge — and it is absent entirely for a caller
+ * who may not take that act.
  */
 export function DuplicateCandidateCard({
   candidate,
-  mayReview,
+  actions,
 }: {
   candidate: DuplicateCandidatePayload;
-  mayReview: boolean;
+  /**
+   * What this screen offers to do about the pair, or nothing.
+   *
+   * A slot rather than a pair of permission flags, because two screens show
+   * the same card and offer different acts on it (#96): §44's queue offers the
+   * two judgements, and the outstanding merges offer §53's consolidation. The
+   * card's own subject is the pair and the reasons it was raised, which is the
+   * same on both.
+   *
+   * **Whether anything is offered at all is still the caller's**, decided in
+   * `./access.ts` from the routes' own authorizers, so this cannot draw a
+   * control the route would refuse (CODING_STANDARDS 1.3). Absent rather than
+   * disabled, for `DuplicateDecisionActions`' reason: a greyed-out button says
+   * a capability is being withheld, and for §78's municipal employee reading
+   * this queue nothing is.
+   */
+  actions?: ReactNode;
 }) {
   return (
     <Card>
@@ -131,11 +149,7 @@ export function DuplicateCandidateCard({
         </div>
       </CardContent>
 
-      {mayReview ? (
-        <CardFooter>
-          <DuplicateDecisionActions candidate={candidate} />
-        </CardFooter>
-      ) : null}
+      {actions === undefined ? null : <CardFooter>{actions}</CardFooter>}
     </Card>
   );
 }

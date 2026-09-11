@@ -3,12 +3,15 @@ import { alias } from "drizzle-orm/pg-core";
 
 import type { SchemaDatabase } from "@/db/client";
 import {
+  DUPLICATE_CANDIDATE_CONFIRMED_DUPLICATE,
+  DUPLICATE_CANDIDATE_MERGED,
   DUPLICATE_CANDIDATE_NOT_DUPLICATE,
   DUPLICATE_CANDIDATE_PENDING,
   barangays,
   duplicateCandidates,
   residents,
   type DuplicateCandidate,
+  type DuplicateCandidateDecided,
   type DuplicateCandidateStatus,
 } from "@/db/schema";
 import { tenantOwned } from "@/db/tenant-scope";
@@ -30,7 +33,6 @@ import { settlesDuplicate } from "./decision";
 import { duplicatePair } from "./pair";
 import {
   MAX_DUPLICATE_QUEUE_PAGE_SIZE,
-  type DuplicateDecision,
   type DuplicateQueueQuery,
 } from "./review-contract";
 
@@ -586,10 +588,67 @@ export async function listDuplicateCandidates(
   db: SchemaDatabase,
   query: DuplicateQueueQuery,
 ): Promise<DuplicateCandidatePage> {
+  return listCandidatesWithStatus(context, db, query, DUPLICATE_CANDIDATE_PENDING);
+}
+
+/**
+ * The consolidations that are still to do: the pairs a reviewer has confirmed
+ * are one person and nobody has merged yet (§44, §53, §82; #96).
+ *
+ * **A second list rather than a status parameter on the first**, which is the
+ * shape #95 argued for when it declined to put one on `DuplicateQueuePayload`:
+ * "a parameter offering to list the settled ones would be a different screen
+ * wearing this one's authorization". It is a different screen and it wears its
+ * own — §21.3's `org:duplicate:merge`, which a barangay employee does not hold
+ * and the review queue does not require — so the two reads are two functions
+ * behind two authorizers rather than one read behind whichever of them a
+ * caller reached it through.
+ *
+ * Everything else is the queue's, deliberately: the same pair columns, the
+ * same joins, the same scope predicate over the pair's residents, the same
+ * window and the same highest-score-first order. A confirmed pair is the same
+ * work at a later stage, and a reader of both should not have to learn two
+ * screens.
+ *
+ * `pairInCirculation` matters more here than it does on the queue, and it is
+ * the reason a confirmed pair can quietly leave this list: confirming is not
+ * merging, so either record may be archived (§47) — or merged into a third by
+ * a different pair — in the days between. The list withdraws the pair rather
+ * than deciding it, so restoring the record brings the work back
+ * (`lockDuplicateCandidate` applies the same predicate, which is what makes
+ * the set an administrator can see and the set they can merge one set).
+ */
+export async function listDuplicateMerges(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+  query: DuplicateQueueQuery,
+): Promise<DuplicateCandidatePage> {
+  return listCandidatesWithStatus(
+    context,
+    db,
+    query,
+    DUPLICATE_CANDIDATE_CONFIRMED_DUPLICATE,
+  );
+}
+
+/**
+ * The two lists above, as the one query they are.
+ *
+ * Private, and the status is a parameter of *this* function and of neither
+ * public one: what a caller may list is the authorizer's question, answered by
+ * which exported function the route reached, and a status a caller could name
+ * would move that decision into a request body.
+ */
+async function listCandidatesWithStatus(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+  query: DuplicateQueueQuery,
+  status: DuplicateCandidateStatus,
+): Promise<DuplicateCandidatePage> {
   const where = tenantOwned(
     context,
     duplicateCandidates,
-    eq(duplicateCandidates.status, DUPLICATE_CANDIDATE_PENDING),
+    eq(duplicateCandidates.status, status),
     pairInCirculation(),
     pairWithinScope(context),
   );
@@ -681,7 +740,45 @@ export async function lockDuplicateCandidate(
   tx: SchemaDatabase,
   id: string,
 ): Promise<DuplicateCandidatePair | null> {
-  const [row] = await tx
+  const [row] = await candidateById(context, tx, id).for("update", {
+    of: duplicateCandidates,
+  });
+
+  return row === undefined ? null : duplicateCandidatePair(row);
+}
+
+/**
+ * The same candidate, read rather than locked — what a screen is drawn from
+ * before anybody presses anything (#96).
+ *
+ * The lock's query and not a second one, so the set a merge screen opens for
+ * and the set a merge can be taken against cannot drift apart: `null` here is
+ * the same four cases it is there — an id naming nothing, another
+ * municipality's candidate, a pair reaching outside this actor's barangay, and
+ * a pair one of whose records has left the register — and the caller reports
+ * all of them as §85's `NOT_FOUND` (§15, §79, CODING_STANDARDS 7.2).
+ *
+ * **No status condition**, for `lockDuplicateCandidate`'s reason: which
+ * candidates a caller may *reach* is the scope's answer, and whether this one
+ * is in a state a merge applies to belongs to the merge (`mergeDuplicateCandidate`
+ * refuses it and says which state it is in).
+ */
+export async function findDuplicateCandidateById(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+  id: string,
+): Promise<DuplicateCandidatePair | null> {
+  const [row] = await candidateById(context, db, id);
+
+  return row === undefined ? null : duplicateCandidatePair(row);
+}
+
+/**
+ * The one scoped lookup of a candidate by id, shared by the read and the
+ * locked read — `residentById`'s shape, for its reason.
+ */
+function candidateById(context: ScopedRequestContext, db: SchemaDatabase, id: string) {
+  return db
     .select(PAIR_COLUMNS)
     .from(duplicateCandidates)
     .innerJoin(residentA, RESIDENT_A_JOIN)
@@ -696,10 +793,7 @@ export async function lockDuplicateCandidate(
         pairInCirculation(),
         pairWithinScope(context),
       ),
-    )
-    .for("update", { of: duplicateCandidates });
-
-  return row === undefined ? null : duplicateCandidatePair(row);
+    );
 }
 
 /**
@@ -714,6 +808,26 @@ export async function lockDuplicateCandidate(
  */
 export function isPendingDuplicateCandidate(candidate: DuplicateCandidatePair): boolean {
   return candidate.status === DUPLICATE_CANDIDATE_PENDING;
+}
+
+/**
+ * Whether a candidate is one a merge may be performed against (§44, §53; #96).
+ *
+ * `CONFIRMED_DUPLICATE` and nothing else, which is the acceptance criterion
+ * "only a candidate already confirmed as a duplicate can be merged" — and the
+ * three states it excludes each exclude themselves for their own reason. A
+ * `PENDING` pair has not been judged, and merging it would collapse two people
+ * into one on the strength of a score; a `NOT_DUPLICATE` pair has been judged
+ * the other way, and merging it would overrule a reviewer without recording
+ * that anybody did; a `MERGED` one has already been consolidated, and a second
+ * merge would be the transaction running twice.
+ *
+ * Here rather than at the call site for `isPendingDuplicateCandidate`'s
+ * reason: the enum's spelling stays inside the one file that already imports
+ * the schema, so the comparison cannot survive the value being renamed.
+ */
+export function isConfirmedDuplicateCandidate(candidate: DuplicateCandidatePair): boolean {
+  return candidate.status === DUPLICATE_CANDIDATE_CONFIRMED_DUPLICATE;
 }
 
 /**
@@ -732,12 +846,23 @@ export function isPendingDuplicateCandidate(candidate: DuplicateCandidatePair): 
  *
  * Takes the transaction it is given and opens none: §84 puts the decision and
  * its audit row in one (CODING_STANDARDS 4.2, 4.3).
+ *
+ * The parameter is `DuplicateCandidateDecided` — §44's four states less the
+ * one a candidate is *raised* in — rather than `DuplicateDecision`, which is
+ * §44's two *judgements* (#96). The wider type is the honest one because there
+ * are two writers and they write different values: `reviewDuplicateCandidate`
+ * records what a reviewer judged, and `mergeDuplicateCandidate` records
+ * `MERGED`, which no reviewer may assert and which is reached only by
+ * performing the merge (`review-contract.ts` argues that exclusion). Narrowing
+ * this to the reviewer's pair would have made the merge write the column by
+ * some second road, which is exactly what this function exists to be the only
+ * one of. `PENDING` stays out: a settled row does not go back.
  */
 export async function markDuplicateCandidateDecided(
   context: ScopedRequestContext,
   tx: SchemaDatabase,
   candidateId: string,
-  decision: DuplicateDecision,
+  decision: DuplicateCandidateDecided,
 ): Promise<DuplicateCandidate> {
   const [row] = await tx
     .update(duplicateCandidates)
@@ -753,4 +878,98 @@ export async function markDuplicateCandidateDecided(
   // matches it; the assertion narrows the array type rather than assuming
   // anything about the database.
   return row!;
+}
+
+/**
+ * Settles every *other* pending candidate that names the record a merge has
+ * just absorbed (§44, §53; #96).
+ *
+ * **A pair naming a merged-away record is work nobody can do.** The queue
+ * withholds it — `pairInCirculation` drops a pair whose record has left the
+ * register — so left alone it does not sit in front of a reviewer; it sits
+ * *nowhere*, pending forever, and re-detection will never raise it again
+ * because `notAlreadyDecided` looks only at the status. Meanwhile the question
+ * it was raised about is still open, about the survivor. Marking it `MERGED`
+ * is the honest close: the record this pair was about has been consolidated,
+ * and the pair is resolved by that consolidation rather than by a judgement
+ * nobody made.
+ *
+ * **It is not re-pointed at the survivor**, which is the obvious alternative
+ * and the wrong one. A candidate carries a score, a threshold and the reasons
+ * §42 recorded for *these two records*; moving it onto the survivor would
+ * publish an explanation that was never measured against the row it now names,
+ * and it could collide with a real candidate over the same two residents that
+ * the unique pair constraint already holds. Detection raises the honest pair —
+ * survivor against the third record — the next time either is registered or
+ * corrected, with a score that was actually taken.
+ *
+ * **The predicate is `tenantOwned` and not `pairWithinScope`, and that is the
+ * consequential line.** The pairs being closed here include ones this actor
+ * cannot see: a cross-barangay pair naming the absorbed record is exactly the
+ * candidate a barangay administrator's queue withholds, and leaving it behind
+ * because the actor who merged could not read it is how the queue ends up
+ * holding a pair pointing at a record no list will show. What the actor's
+ * scope decided was whether they could merge these two records at all, and
+ * that was decided on the candidate they named (`lockDuplicateCandidate`).
+ *
+ * `ne(id, ...)` excludes the merge's own candidate, which the caller has
+ * already settled with `MERGED` and its own reviewer and time — without it this
+ * statement would overwrite `decided_at` with a second value for the same
+ * transition. It is the merge's transaction either way, so both rows commit
+ * together or neither does (§84).
+ *
+ * Returns the ids it closed, so §46's entry can name them: the actor is
+ * accountable for candidates leaving the register, including the ones their
+ * merge closed as a consequence rather than as its subject.
+ */
+export async function markCandidatesNamingResidentMerged(
+  context: ScopedRequestContext,
+  tx: SchemaDatabase,
+  residentId: string,
+  mergedCandidateId: string,
+): Promise<string[]> {
+  const closed = await tx
+    .update(duplicateCandidates)
+    .set({
+      status: DUPLICATE_CANDIDATE_MERGED,
+      decidedBy: context.actorId,
+      decidedAt: new Date(),
+    })
+    .where(
+      tenantOwned(
+        context,
+        duplicateCandidates,
+        eq(duplicateCandidates.status, DUPLICATE_CANDIDATE_PENDING),
+        ne(duplicateCandidates.id, mergedCandidateId),
+        or(
+          eq(duplicateCandidates.residentAId, residentId),
+          eq(duplicateCandidates.residentBId, residentId),
+        ),
+      ),
+    )
+    .returning({ id: duplicateCandidates.id });
+
+  return closed.map((row) => row.id);
+}
+
+/**
+ * Settles the candidate a merge was performed against (§44, §53; #96).
+ *
+ * A named function rather than `MERGED` written at the call site, for the
+ * reason `isPendingDuplicateCandidate` gives: the enum's spelling stays inside
+ * the one file that already imports the schema. `./merge.ts` names the act and
+ * this file names the value, so a status renamed in the schema is a compile
+ * error here rather than a string that still compiles and no longer matches.
+ */
+export async function markDuplicateCandidateMerged(
+  context: ScopedRequestContext,
+  tx: SchemaDatabase,
+  candidateId: string,
+): Promise<DuplicateCandidate> {
+  return markDuplicateCandidateDecided(
+    context,
+    tx,
+    candidateId,
+    DUPLICATE_CANDIDATE_MERGED,
+  );
 }

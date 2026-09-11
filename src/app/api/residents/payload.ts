@@ -59,6 +59,16 @@ export type ResidentArchivalPayload = {
  * not facts about the resident, and publishing them would publish the shape of
  * the duplicate rule.
  *
+ * **`merged_into_id` does not travel either, and its absence is the contract
+ * rather than an omission** (#96, ADR-0006). §44's merge withdraws the
+ * absorbed record and leaves the pointer that keeps its id resolving, and the
+ * route resolves it: `GET /api/residents/<merged id>` answers with the
+ * *survivor*, so no consumer ever holds a payload whose pointer is set. A
+ * field for it would be a field that is null in every response anybody can
+ * observe, inviting a consumer to branch on the one state it cannot reach —
+ * and a caller that wants to know whether an id was followed compares the
+ * answer's own `id` with the one it asked about, which cannot go stale.
+ *
  * The timestamps are serialized here rather than left to `Response.json` to
  * turn a `Date` into a string behind the type's back — the payload type is
  * what a caller parses, so it says string. `dateOfBirth` is already a string:
@@ -73,7 +83,7 @@ export type ResidentArchivalPayload = {
  */
 export type ResidentPayload = Omit<
   ResidentRecord,
-  "createdAt" | "updatedAt" | "mobileNumber" | "archived"
+  "createdAt" | "updatedAt" | "mobileNumber" | "archived" | "mergedIntoId"
 > & {
   createdAt: string;
   updatedAt: string;
@@ -133,7 +143,21 @@ export function residentPayload(
     classification: ResidentClassification;
   },
 ): ResidentPayload {
-  const { mobileNumber, createdAt, updatedAt, archived, ...rest } = record;
+  // `mergedIntoId` is destructured only to keep it out of `rest`: §44's
+  // pointer is lifecycle machinery the route has already resolved, and the
+  // type above says why it does not travel.
+  const {
+    mobileNumber,
+    createdAt,
+    updatedAt,
+    archived,
+    mergedIntoId,
+    ...rest
+  } = record;
+
+  // The discard, stated: the binding above exists to keep §44's pointer out of
+  // `rest`, and `void` is what says so to a reader and to the linter alike.
+  void mergedIntoId;
 
   return {
     ...rest,

@@ -722,11 +722,21 @@ describe("the two permissions (§21.3)", () => {
   it("offers the screen no decision control to somebody the route would refuse (§63)", async () => {
     await asMunicipalEmployee();
     beginRequest(SAN_ROQUE_HOST, "/duplicates");
-    expect(await duplicateReviewAccess()).toEqual({ mayRead: true, mayReview: false });
+    // `mayMerge` is false here too, and for its own key: §21.3 gives §78's
+    // consolidator neither the review nor §53's merge (#96).
+    expect(await duplicateReviewAccess()).toEqual({
+      mayRead: true,
+      mayReview: false,
+      mayMerge: false,
+    });
 
     await asMunicipalAdmin();
     beginRequest(SAN_ROQUE_HOST, "/duplicates");
-    expect(await duplicateReviewAccess()).toEqual({ mayRead: true, mayReview: true });
+    expect(await duplicateReviewAccess()).toEqual({
+      mayRead: true,
+      mayReview: true,
+      mayMerge: true,
+    });
   });
 });
 

@@ -72,6 +72,15 @@ export const RESIDENT_RESTORED = "resident.restored";
  * barangay administrator archives their own barangay's records, a municipal
  * administrator the tenant's.
  *
+ * **A merged record is refused as well** (§44, §53; ADR-0006; #96). It is not
+ * soft-deleted, so the check above does not see it, and archiving one is not
+ * merely pointless: `residents_merged_into_id_status` holds the pointer and
+ * the status together, so the write would violate a constraint and report
+ * §85's `INTERNAL_ERROR` for a request whose real answer is "this record has
+ * already left the register". §47 removes a record from circulation and §44
+ * has already removed this one; there is nothing left for an archive to do,
+ * and the record it was about is the survivor.
+ *
  * The diff names the transition and carries the reason. The reason is the
  * point of the entry rather than an incidental field: §46's reader is the
  * person asked months later why a resident left the register, and an audit row
@@ -94,6 +103,13 @@ export async function archiveResident(
       throw new AppError("CONFLICT", {
         detail: "That resident's record is already archived",
         logFields: { residentId: id },
+      });
+    }
+
+    if (current.mergedIntoId !== null) {
+      throw new AppError("CONFLICT", {
+        detail: "A merged resident's record cannot be archived",
+        logFields: { residentId: id, mergedIntoId: current.mergedIntoId },
       });
     }
 
@@ -122,6 +138,12 @@ export async function archiveResident(
  * Returns an archived record to the register (§47, §46).
  *
  * `null` for §79's three cases, as the archive above.
+ *
+ * A **merged** record needs no arm of its own here and gets the refusal above:
+ * it is not soft-deleted, so it is "not archived" and that is exactly what it
+ * is told (#96). Restoring one is not a thing to offer either — a merge is
+ * undone by registering the person again, not by putting back half of a
+ * consolidation whose survivor now holds the chosen values.
  *
  * A record that is **not archived** is refused rather than silently doing
  * nothing. Answering `200` would report a restoration that did not happen, and

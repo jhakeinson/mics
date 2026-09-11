@@ -21,7 +21,18 @@
  * are withheld for the same reason and one more: each is one half of §47's
  * pairing, and a caller reaching one directly could take a resident out of
  * circulation with nothing recording who did it or why — which is the single
- * thing a soft delete exists to make impossible (#97).
+ * thing a soft delete exists to make impossible (#97). `markResidentMerged` is
+ * withheld on the same reasoning (#96): withdrawing a record into another is
+ * one part of §53's transaction, and a caller that reached it alone could take
+ * a resident out of the registry without a survivor holding the chosen values,
+ * without the candidate leaving the queue and without §46's entry saying which
+ * record survived.
+ *
+ * `findResidentOrSurvivor` **is** exported beside `findResident`, because it is
+ * a read and the two answer different questions: one is "what does this id
+ * hold", which is what an edit computes its patch from, and the other is "who
+ * is this id about today", which is what a page and an API answer a stale
+ * bookmark with (ADR-0006).
  */
 /**
  * §40's *resolution* is here and §40's *arithmetic* is not, and the split is
@@ -75,6 +86,7 @@ export {
 export type { ResidentClassificationBasis } from "./classification";
 export {
   findResident,
+  findResidentOrSurvivor,
   listResidents,
   type CivilStatus,
   type ResidentArchival,

@@ -137,6 +137,22 @@ export type ResidentRecord = {
    * altogether.
    */
   archived: ResidentArchival | null;
+  /**
+   * §44's merge, as the record this one was absorbed into (#96, ADR-0006).
+   *
+   * `null` for every record the registry circulates and for every archived
+   * one. Set exactly when `status` is `MERGED` — the column's own check
+   * constraint holds the two together — and it is what turns a withdrawn
+   * record's id into an answer rather than a 404: `findResidentOrSurvivor`
+   * follows it, the resident's page redirects along it, and the API answers
+   * with the record at the end of it (§53).
+   *
+   * An id and not the survivor's record, deliberately. Reading the survivor is
+   * a second scoped query with a second answer — it may be outside this
+   * actor's reach — so it belongs to the caller that needs it rather than to
+   * every read of every resident.
+   */
+  mergedIntoId: string | null;
 };
 
 /**
@@ -200,6 +216,7 @@ const RECORD_COLUMNS = {
   deletedAt: residents.deletedAt,
   deletedBy: archivedBy.clerkUserId,
   deletionReason: residents.deletionReason,
+  mergedIntoId: residents.mergedIntoId,
 };
 
 /** `RECORD_COLUMNS` as the driver returns it: §47's three columns flat. */
@@ -275,6 +292,78 @@ export async function findResident(
   const [row] = await residentById(context, db, id);
 
   return row === undefined ? null : residentRecord(row);
+}
+
+/**
+ * How far a chain of merges is followed before the registry calls it broken.
+ *
+ * Generous rather than tight: a resident consolidated and then consolidated
+ * again is ordinary — three records of one person arriving over five years is
+ * exactly what §44 exists for — and each step is one indexed lookup by primary
+ * key. What the bound is actually for is the state the schema says cannot
+ * exist: a cycle. A `MERGED` record can never return to `ACTIVE` (§47's
+ * restore requires a soft-deleted row and a merged one is not), and a merge
+ * refuses a survivor that is not in circulation, so the chain always advances
+ * to a record merged later than the last. The constraint is the argument; this
+ * is what happens if the argument is ever wrong.
+ */
+const MAX_RESIDENT_MERGE_DEPTH = 16;
+
+/**
+ * The record a resident id resolves to today: itself, or the record it was
+ * merged into (§44, §53; ADR-0006; #96).
+ *
+ * **This is what "nothing is destroyed" means at the read boundary.** §44's
+ * merge withdraws the absorbed record from the registry's lists, counts,
+ * searches and reports (`residentInCirculation`) but keeps the row whole, so
+ * an old resident code on a form, an audit entry from last year or a
+ * colleague's bookmark still names a real row. Answering §85's `NOT_FOUND` for
+ * it would be the registry losing history when it tidies itself, which is
+ * precisely the outcome ADR-0006 chose against. Following the pointer instead
+ * is the contract: the resident's page redirects to the survivor and the API
+ * answers with the survivor.
+ *
+ * **The chain is followed, not the first hop.** A record merged into one that
+ * was later merged again has to resolve to the record in circulation today,
+ * because the whole promise is that an old id keeps pointing at the person it
+ * was always about — and one hop would point it at another withdrawn record.
+ *
+ * **Every hop is `findResident`, so every hop is scoped.** The survivor of a
+ * cross-barangay merge can be a record this actor may not read, and a chain
+ * that walked past the scope predicate would be §22.1 undone by a pointer. It
+ * answers `null` there — the same `null` an id naming nothing gets, and
+ * indistinguishable from it, which is what §79 and CODING_STANDARDS 7.2 ask:
+ * a refusal must not tell a caller that the record exists somewhere they
+ * cannot see. The cost is real and is the right one: a barangay employee
+ * following an old code into another barangay's surviving record is told the
+ * same thing they are told about every record that is not theirs.
+ *
+ * A caller that needs to know *whether* it followed anything compares the
+ * answer's id with the id it asked about, which is what the route and the page
+ * do — there is no second flag for it to disagree with.
+ */
+export async function findResidentOrSurvivor(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+  id: string,
+): Promise<ResidentRecord | null> {
+  let resident = await findResident(context, db, id);
+
+  for (let followed = 0; resident?.mergedIntoId != null; followed += 1) {
+    if (followed >= MAX_RESIDENT_MERGE_DEPTH) {
+      // Not an `AppError`: the caller did nothing wrong and there is no
+      // contract failure to report, so it is §85's `INTERNAL_ERROR` — and it
+      // is loud, because a chain this long is a cycle the schema is supposed
+      // to have made unreachable.
+      throw new Error(
+        `Resident ${id} resolves through more than ${MAX_RESIDENT_MERGE_DEPTH} merges`,
+      );
+    }
+
+    resident = await findResident(context, db, resident.mergedIntoId);
+  }
+
+  return resident;
 }
 
 /**
@@ -1385,6 +1474,75 @@ export async function markResidentRestored(
   const restored = await findResident(context, tx, current.id);
 
   return restored!;
+}
+
+/**
+ * Withdraws a record from the registry into the one it was consolidated with —
+ * §44's merge, as the one statement it has to be (§44, §53; ADR-0006;
+ * CODING_STANDARDS 4.5; #96).
+ *
+ * **Nothing is deleted and nothing is blanked.** The row keeps its own
+ * `resident_code`, its own barangay, its own field values and every audit
+ * entry ever written against it. What changes is two columns: the status the
+ * registry's reads exclude (`residentInCirculation`) and the pointer that
+ * makes the withdrawal resolvable rather than final (`findResidentOrSurvivor`).
+ * A merge that overwrote the absorbed record's values with the survivor's
+ * would destroy the very thing an auditor asks for six months later — what
+ * the other record actually said.
+ *
+ * **The two are set in one `set` clause**, which is what makes the column's
+ * check constraint satisfiable at all and "written together or not at all"
+ * structural rather than a rule to remember: there is no intermediate
+ * statement in which the status is `MERGED` and the pointer is null.
+ *
+ * It is deliberately **not** a soft delete. §47's three columns stay untouched
+ * and `deleted_at` stays null, because a merged record was not removed by
+ * anybody for a reason — it was consolidated, and §46's entry the merge writes
+ * is where that is explained. Writing `deleted_at` here would make the record
+ * answer §52's archived filter, which is the one place the registry would then
+ * show it (`residentLifecycle`).
+ *
+ * `updated_by` moves and `updated_at` moves on its own through the column's
+ * `$onUpdate`, as they do on an archive: the merge *is* a change to this row,
+ * and a "last changed by" still naming the clerk who corrected a street would
+ * be the row disagreeing with its own trail.
+ *
+ * The predicate is `actorScoped` plus the two conditions that say the record
+ * is still in circulation, for `markResidentArchived`'s reason: the update must
+ * reach exactly the row the lock reached, and a record that left circulation
+ * between the lock and this statement must match nothing rather than be merged
+ * twice. `mergeDuplicateCandidate` refuses both cases under the lock and says
+ * which; this is the statement's own answer.
+ */
+export async function markResidentMerged(
+  context: ScopedRequestContext,
+  tx: SchemaDatabase,
+  current: ResidentRecord,
+  survivorId: string,
+): Promise<ResidentRecord> {
+  const written = await tx
+    .update(residents)
+    .set({
+      status: "MERGED",
+      mergedIntoId: survivorId,
+      updatedBy: context.actorId,
+    })
+    .where(
+      actorScoped(
+        context,
+        residents,
+        eq(residents.id, current.id),
+        eq(residents.status, "ACTIVE"),
+        isNull(residents.deletedAt),
+      ),
+    )
+    .returning({ id: residents.id });
+
+  refuseUnwrittenLifecycle(written, current.id, "merge");
+
+  const merged = await findResident(context, tx, current.id);
+
+  return merged!;
 }
 
 /**

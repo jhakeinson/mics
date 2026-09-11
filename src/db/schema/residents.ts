@@ -1,6 +1,8 @@
 import { sql, type SQL } from "drizzle-orm";
 import {
+  check,
   date,
+  foreignKey,
   index,
   integer,
   pgEnum,
@@ -293,6 +295,36 @@ export const residents = pgTable(
     status: residentStatus("status").notNull().default("ACTIVE"),
 
     /**
+     * **The record this one was absorbed into** — §44's merge, as the pointer
+     * that keeps the merged-away row resolving (PRD §44, §53; ADR-0006; #96).
+     *
+     * Null for every record in circulation and for every archived one, and set
+     * exactly when `status` is `MERGED`: the check constraint below is what
+     * makes that a property of the table rather than a rule to remember. A
+     * merge writes the two together in one statement (`markResidentMerged`),
+     * so there is no moment at which a record is merged into nobody or points
+     * at a survivor while still claiming to be in circulation.
+     *
+     * **Nothing is deleted, which is the whole of ADR-0006.** The absorbed row
+     * keeps its own `resident_code`, its own barangay and every audit entry
+     * ever written against it; what it loses is its place in the registry's
+     * reads, which `residentInCirculation` above takes away from `MERGED`. An
+     * old code on a form or a bookmark from last year still names this row,
+     * and this column is what turns that row into an answer — the resident's
+     * page redirects to the survivor and the API answers with it, rather than
+     * with §85's `NOT_FOUND` (`findResidentOrSurvivor`).
+     *
+     * `set null` is deliberately *not* on it and neither is `cascade`: the
+     * reference is `NO ACTION`, so a survivor cannot be hard-deleted out from
+     * under the record that points at it while the municipality survives, and
+     * the municipality's own `cascade` still takes both rows together. A
+     * pointer silently blanked would be a merged record that resolves to
+     * nobody, which is the one state this column exists to prevent
+     * (CODING_STANDARDS 4.5).
+     */
+    mergedIntoId: uuid("merged_into_id"),
+
+    /**
      * §39's system data, and §46's attribution on the row itself as well as in
      * the trail.
      *
@@ -343,6 +375,68 @@ export const residents = pgTable(
     unique("residents_municipality_id_resident_code_key").on(
       table.municipalityId,
       table.residentCode,
+    ),
+
+    /**
+     * **The survivor a merged record points at, within the same tenant**
+     * (§44, §53, §61; ADR-0006; CODING_STANDARDS 1.2; #96).
+     *
+     * Composite, against `(municipality_id, id)` — the pair
+     * `residents_municipality_id_id_key` below exists to make referenceable —
+     * and not against `id` alone. That is what makes "a merge cannot be
+     * attempted across municipalities" a row the database refuses rather than
+     * a rule the merge module remembers: a pointer naming another
+     * municipality's resident is unsatisfiable here, whatever reached the
+     * column. `mergeDuplicateCandidate` refuses such a merge long before this,
+     * on the candidate's own tenant predicate; this is the statement that
+     * stays true the day something else writes the column.
+     *
+     * `NO ACTION` — no `cascade` and no `set null` — for the reason the column
+     * gives: the survivor is the answer a merged-away id resolves to, so a
+     * reference that could be blanked would be a record merged into nobody.
+     * The municipality's own `cascade` still removes both rows in one
+     * statement, which `NO ACTION` permits because it is checked when the
+     * statement ends rather than per row.
+     */
+    foreignKey({
+      name: "residents_merged_into_fk",
+      columns: [table.municipalityId, table.mergedIntoId],
+      foreignColumns: [table.municipalityId, table.id],
+    }),
+
+    /**
+     * **The pointer and the status are one fact** (§44, CODING_STANDARDS 4.5;
+     * #96).
+     *
+     * Written together by `markResidentMerged` in a single `set` clause, and
+     * held together here so no other writer can produce either half on its
+     * own: a record whose status is `MERGED` with nothing to resolve to — the
+     * state that turns an old resident code on a form into a dead end — and a
+     * record still in circulation carrying a survivor nobody can see are both
+     * rows this table refuses.
+     *
+     * `=` over two booleans rather than a pair of `or`ed clauses, because it
+     * is an equivalence and reads as one. Neither side is null, so the check
+     * is never `unknown` and never silently passes.
+     */
+    check(
+      "residents_merged_into_id_status",
+      sql`(${table.status} = 'MERGED') = (${table.mergedIntoId} is not null)`,
+    ),
+
+    /**
+     * A record is not merged into itself.
+     *
+     * The composite reference above is satisfied by a self-pointer — the row
+     * is its own municipality's resident — so without this the one merge the
+     * registry must never hold is the one the database would accept. It is
+     * `duplicate_candidates_canonical_pair`'s reasoning on this table: a
+     * resident is not a duplicate of themself, and a self-pointer would make
+     * `findResidentOrSurvivor` resolve a withdrawn record to itself forever.
+     */
+    check(
+      "residents_merged_into_id_not_self",
+      sql`${table.mergedIntoId} is null or ${table.mergedIntoId} <> ${table.id}`,
     ),
 
     /**

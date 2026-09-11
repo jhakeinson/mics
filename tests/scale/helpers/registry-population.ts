@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 
 import type { SchemaDatabase } from "@/db/client";
 import { residentCodeCounters, residents } from "@/db/schema";
+import { uuidV7 } from "@/lib/utils/uuid";
 import { formatResidentCode } from "@/modules/residents/resident-code";
 import {
   normalizePhone,
@@ -276,6 +277,24 @@ export async function populateRegistry(
   );
   const span = today - oldest;
 
+  /*
+    The survivor a merged row points at (#96).
+
+    `residents_merged_into_id_status` makes the pointer and the status one
+    fact, so a merged row written with a null pointer is a row the table
+    refuses — the population cannot label a row `MERGED` without saying what it
+    was merged into. This carries the most recent **active** row, which is a
+    resident of the same municipality and therefore satisfies the composite
+    reference, and which is in an earlier batch or earlier in the same
+    statement: PostgreSQL checks a foreign key at the end of the statement that
+    wrote the row, so a reference to a row of the same `INSERT` is satisfied.
+
+    It is `null` only before the first active row exists, which suppresses the
+    merged label for those few rows rather than skipping them — the population
+    is the one #80 and #81 measured and nothing here re-rolls it.
+  */
+  let lastActiveId: string | null = null;
+
   for (let written = 0; written < count; written += BATCH_SIZE) {
     const rows = [];
 
@@ -314,7 +333,7 @@ export async function populateRegistry(
         index that excludes something — and what would show #91's exclusion
         coming back out.
       */
-      const merged = !archived && mergedRandom() < 0.01;
+      const merged = !archived && mergedRandom() < 0.01 && lastActiveId !== null;
       /*
         Registration and update instants spread over three years, so §52's date
         ranges narrow to something. `updatedAt` is at or after `createdAt`,
@@ -328,7 +347,21 @@ export async function populateRegistry(
         createdAt.getTime() + Math.floor(random() * 200) * 86_400_000,
       );
 
+      /*
+        Generated here rather than left to the column's `$defaultFn`, because a
+        merged row has to be able to name one: the pointer is a row that
+        already exists, so the ids have to be known before the batch is sent.
+        The same `uuidV7` the column would have used, so nothing about the rows
+        or their ordering changes.
+      */
+      const id = uuidV7();
+
+      if (!archived && !merged) {
+        lastActiveId = id;
+      }
+
       rows.push({
+        id,
         municipalityId,
         barangayId: pick(random, barangayIds),
         residentCode: formatResidentCode(n + 1),
@@ -368,6 +401,14 @@ export async function populateRegistry(
         */
         deletedAt: archived ? updatedAt : null,
         deletionReason: archived ? "Moved out of the barangay" : null,
+        /*
+          §44's survivor, written with the status and never without it (#96).
+          Which record it is does not matter to a plan — no query here reads
+          this column — but that a merged row *has* one is the table's own rule,
+          and a fixture that could not satisfy it would be a fixture that had
+          stopped describing the registry.
+        */
+        mergedIntoId: merged ? lastActiveId : null,
       });
     }
 
