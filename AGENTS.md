@@ -91,10 +91,12 @@ the tenant predicate has something to exclude) and reads PostgreSQL's plans for
 §50's list, §51's search and §52's filters, so it runs deliberately against a
 warm local database rather than in the gate's service container. It has its own
 configuration (`vitest.scale.config.mts`) for that reason, and
-`docs/runbooks/scale-proof.md` is how to run it and what it found — including
-two findings that are **not** fixed: the unfiltered list's total is a
-sequential scan of the whole `residents` table, and a bulk load costs the
-`pg_trgm` indexes their place in the plan until the table is vacuumed.
+`docs/runbooks/scale-proof.md` is how to run it and what it found. Of its two
+findings the first is fixed — the unfiltered list's total was a sequential scan
+of the whole `residents` table and is now an index-only scan over the tenant's
+own entries (#81's partial index) — and the second is **not**: a bulk load
+costs the `pg_trgm` indexes their place in the plan until the table is
+vacuumed.
 
 `pnpm test:run` does not include the browser suite, and neither does the
 pull-request gate. Playwright needs its engine once per machine — `pnpm exec

@@ -1,0 +1,32 @@
+-- §50's list total, given an index it can be answered from alone (#81, #80's
+-- first finding).
+--
+-- A list page is two statements. The page of rows stops after twenty and
+-- reaches them through `residents_last_name_idx`; the total has to find every
+-- row the predicate matches, and for an unfiltered read that predicate is the
+-- tenant and `deleted_at is null`. No index this table already carries serves
+-- it — `(municipality_id, status)` finds the tenant's rows by its leading
+-- column, but `deleted_at` is not in it, so each row needs a heap visit to be
+-- tested and the planner is right to read the table instead.
+--
+-- #80 measured that as a sequential scan reading all 15,000 rows of a test
+-- population to count one municipality's 9,697, which is the reason this is an
+-- index and not a note: the cost is linear in the whole table rather than in
+-- the tenant's slice of it, so one large municipality slows the first list
+-- page of every other municipality on the deployment. With this index the
+-- count is an index-only scan over the tenant's own entries and `Heap
+-- Fetches: 0` — the partial predicate is the index's own, so there is nothing
+-- left to recheck.
+--
+-- The barangay is the second column because a barangay actor's total carries
+-- `barangay_id` as well (`actorScoped`), and measuring both shapes showed the
+-- pair serving the municipality-wide count exactly as well as
+-- `(municipality_id)` alone while turning the barangay-scoped count into an
+-- index-only scan too — in the same number of pages, because two columns of
+-- eight distinct pairs deduplicate. `src/db/schema/residents.ts` carries the
+-- figures and `docs/runbooks/scale-proof.md` the plans.
+--
+-- It does not replace `residents_municipality_id_barangay_id_idx`: that one is
+-- not partial, and it is what serves a read of §47's archived rows, where
+-- `deleted_at is null` is exactly the predicate that does not hold.
+CREATE INDEX "residents_municipality_id_barangay_id_not_deleted_idx" ON "residents" USING btree ("municipality_id","barangay_id") WHERE "residents"."deleted_at" is null;
