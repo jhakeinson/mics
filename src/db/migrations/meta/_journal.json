@@ -64,6 +64,13 @@
       "when": 1789077630261,
       "tag": "0008_system_settings_municipality_scope",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1789083494182,
+      "tag": "0009_resident_address_search",
+      "breakpoints": true
     }
   ]
 }

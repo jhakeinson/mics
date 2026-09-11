@@ -4,7 +4,7 @@ import { residentListItemPayload } from "@/app/api/residents/payload";
 import {
   nextDirection,
   residentListParams,
-  residentListSearch,
+  residentListAddress,
 } from "@/app/residents/query";
 import type { ResidentClassification } from "@/modules/residents/classification";
 import {
@@ -17,6 +17,7 @@ import {
   type ResidentListQuery,
 } from "@/modules/residents/list-contract";
 import type { ResidentListRow } from "@/modules/residents/repository";
+import { MAX_RESIDENT_SEARCH_LENGTH } from "@/modules/residents/search";
 
 /**
  * §50's list contract and the address it is carried in, at the seam where both
@@ -89,8 +90,15 @@ describe("an unusable parameter (§77, CODING_STANDARDS 2.1)", () => {
     "[object Object]",
   ];
 
+  /**
+   * The one field these are not all unusable *for*: every string above is a
+   * perfectly good thing to type into a search box, so the sweep below asserts
+   * the fallback of the other four and this asserts the term travelled.
+   */
+  const SEARCHABLE = UNUSABLE.filter((value) => value.trim().length > 0);
+
   it.each(UNUSABLE)("yields the first page rather than an error: %s", (value) => {
-    for (const field of ["limit", "offset", "sort", "direction"]) {
+    for (const field of ["limit", "offset", "sort", "direction", "q"]) {
       const parsed = residentListQuery.parse({ [field]: value });
 
       expect(
@@ -98,14 +106,31 @@ describe("an unusable parameter (§77, CODING_STANDARDS 2.1)", () => {
         `${field}=${value} must not throw`,
       ).not.toThrow();
       // The field that could not be read falls back; the rest are the
-      // defaults, because nothing else was asked for.
+      // defaults, because nothing else was asked for. `q` is the exception and
+      // not a bug: a search box takes text, so "nonsense" is a term rather
+      // than an unusable value (see `SEARCHABLE`).
       expect(parsed).toEqual({
         sort: DEFAULT_RESIDENT_SORT,
         direction: DEFAULT_RESIDENT_SORT_DIRECTION,
         limit: DEFAULT_RESIDENT_PAGE_SIZE,
         offset: 0,
+        ...(field === "q" && SEARCHABLE.includes(value) ? { q: value } : {}),
       });
     }
+  });
+
+  it("treats an unusable search term as no search rather than as no page", () => {
+    // A term longer than the ceiling, or one with nothing in it, is the
+    // unsearched registry — not a 422 and not a term matching nobody.
+    for (const q of ["", "   ", "a".repeat(MAX_RESIDENT_SEARCH_LENGTH + 1)]) {
+      expect(residentListQuery.parse({ q }).q, JSON.stringify(q)).toBeUndefined();
+    }
+
+    // And the ceiling itself is searchable; it is a ceiling, not an exclusive
+    // bound.
+    expect(
+      residentListQuery.parse({ q: "a".repeat(MAX_RESIDENT_SEARCH_LENGTH) }).q,
+    ).toHaveLength(MAX_RESIDENT_SEARCH_LENGTH);
   });
 
   it("falls back per field, so one bad parameter does not discard a good one", () => {
@@ -169,6 +194,9 @@ describe("what the contract will not carry (§14, §22.1)", () => {
       "offset",
       "sort",
     ]);
+    // And no `q`, because none was asked for: the absent term is the whole
+    // registry rather than an empty search.
+    expect(parsed.q).toBeUndefined();
     expect(JSON.stringify(parsed)).not.toContain("spoofed");
     expect(JSON.stringify(parsed)).not.toContain("San Isidro");
   });
@@ -209,6 +237,47 @@ describe("the address the screen links to (§50.1, CODING_STANDARDS 6.5)", () =>
     expect(residentListQuery.parse(Object.fromEntries(params))).toEqual(query);
   });
 
+  it("round-trips a term and a sort together, which is what a shared link is", () => {
+    // §78's shareability claim in one assertion: the address a searching
+    // reader is looking at parses back to the same request, so the recipient
+    // is answered with the same rows in the same order.
+    const query: ResidentListQuery = {
+      q: "Dela Cruz, Juan",
+      sort: "dateOfBirth",
+      direction: "desc",
+      limit: 20,
+      offset: 40,
+    };
+    const params = new URLSearchParams(residentListParams(query).slice(1));
+
+    expect(residentListQuery.parse(Object.fromEntries(params))).toEqual(query);
+  });
+
+  it("keeps the sort in the address while a term is present", () => {
+    // The sort links go quiet rather than disappearing, and the sort itself
+    // goes nowhere — which is what lets clearing the term restore the order
+    // the reader last chose rather than the registry's default (#78).
+    const address = residentListParams({ ...FIRST_PAGE, q: "pena", sort: "age" });
+
+    expect(address).toContain("q=pena");
+    expect(address).toContain("sort=age");
+    // Absent when there is no term, so the unsearched registry has one URL.
+    expect(residentListParams(FIRST_PAGE)).not.toContain("q=");
+  });
+
+  it("resets the window when the term changes, and clears it by dropping it", () => {
+    const onPageSix = { ...FIRST_PAGE, q: "cruz", offset: 100 };
+
+    // Page six of the registry is not page six of a search, and may not
+    // exist at all.
+    expect(residentListAddress(onPageSix, { q: "reyes" })).not.toContain("offset");
+    // Clearing keeps the reader's sort and gives back the whole registry.
+    const cleared = residentListAddress(onPageSix, { q: undefined });
+
+    expect(cleared).not.toContain("q=");
+    expect(cleared).toContain(`sort=${onPageSix.sort}`);
+  });
+
   it("leaves the first page's address bare, so one page has one URL", () => {
     expect(residentListParams(FIRST_PAGE)).not.toContain("offset");
     expect(residentListParams({ ...FIRST_PAGE, offset: 20 })).toContain("offset=20");
@@ -219,8 +288,8 @@ describe("the address the screen links to (§50.1, CODING_STANDARDS 6.5)", () =>
 
     // Page six of one ordering is not page six of another; keeping the offset
     // is how a re-sorted list comes back looking like it skipped the start.
-    expect(residentListSearch(onPageSix, { sort: "age" })).not.toContain("offset");
-    expect(residentListSearch(onPageSix, { offset: 120 })).toContain("offset=120");
+    expect(residentListAddress(onPageSix, { sort: "age" })).not.toContain("offset");
+    expect(residentListAddress(onPageSix, { offset: 120 })).toContain("offset=120");
   });
 
   it("starts a new column ascending and flips the current one", () => {

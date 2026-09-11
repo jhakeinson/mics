@@ -1,10 +1,11 @@
-import { asc, count, desc, eq, isNull, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, isNull, or, sql, type SQL } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
 
 import type { SchemaDatabase } from "@/db/client";
 import {
   DEFAULT_CITIZENSHIP,
   barangays,
+  residentAddressText,
   residentCodeCounters,
   residents,
   type CivilStatus,
@@ -12,6 +13,7 @@ import {
   type ResidentStatus,
 } from "@/db/schema";
 import { actorScoped, tenantOwned } from "@/db/tenant-scope";
+import { hasPermission } from "@/lib/authorization/permissions";
 import type {
   BarangayScopedRequestContext,
   ScopedRequestContext,
@@ -28,8 +30,14 @@ import {
   type ResidentListQuery,
   type ResidentSort,
 } from "./list-contract";
+import { RESIDENT_CONTACT_PERMISSION } from "./contact";
 import { normalizePhone, normalizeResidentName } from "./normalization";
 import { formatResidentCode } from "./resident-code";
+import {
+  parseResidentSearch,
+  RESIDENT_NAME_SIMILARITY_THRESHOLD,
+  type ResidentSearch,
+} from "./search";
 
 /**
  * The municipality's residents (PRD §38, §39, §59), read and written.
@@ -280,26 +288,200 @@ const RESIDENT_ORDERINGS: Readonly<Record<ResidentSort, ResidentOrdering>> = {
 };
 
 /**
- * **The one place the registry decides what order to answer in** (§50.1).
+ * The registry's resting order, as the terms that end every `ORDER BY` below:
+ * surname, then given name, then the id.
  *
- * One function rather than an `orderBy` written at the call site, because
- * #78's relevance ordering replaces exactly this: while a search term is
- * present the order is `pg_trgm` similarity to the term and the column sort
- * does not apply, which is a change to what this returns and to nothing else.
+ * The id last is not decoration. Every key above has ties — two residents
+ * share a surname, a sex, a status, a barangay — and a page boundary falling
+ * inside a tie would repeat one row on the next page and drop another
+ * entirely, because `LIMIT`/`OFFSET` over an unstable order is not a partition
+ * of the rows. The id is UUID v7, so the tiebreak is registration order
+ * (ADR-0003) rather than something arbitrary.
  *
- * The last term is always the id, and it is not decoration. Every key above
- * has ties — two residents share a surname, a sex, a status, a status and a
- * barangay — and a page boundary falling inside a tie would repeat one row on
- * the next page and drop another entirely, because `LIMIT`/`OFFSET` over an
- * unstable order is not a partition of the rows. The id is UUID v7, so the
- * tiebreak is registration order (ADR-0003) rather than something arbitrary.
+ * The name before it is what makes a *relevance* order readable as well as
+ * total: two residents equally similar to the term are two residents in
+ * alphabetical order, which is how the register reads on paper (§83), rather
+ * than in the order they happened to be registered.
  */
-function residentOrder(query: ResidentListQuery): SQL[] {
+const RESIDENT_TIEBREAK: readonly SQL[] = [
+  asc(residents.lastName),
+  asc(residents.firstName),
+  asc(residents.id),
+];
+
+/**
+ * **The one place the registry decides what order to answer in** (§50.1,
+ * §51; #78).
+ *
+ * Two orders, and which one applies is decided by whether there is a term:
+ *
+ * **A search orders by relevance**, and the column sort does not apply. For a
+ * text term relevance is `pg_trgm`'s similarity between the term and the
+ * stored `normalized_name`, computed in the query and descending, so the
+ * closest names come first and a row matched only by its address — similarity
+ * zero — sits below every row matched by name. For the three exact readings
+ * there is nothing to be more or less similar to: every matching row matched
+ * completely, so relevance is undifferentiated and the register's own
+ * alphabetical order is what is left. Either way the order is *total*, because
+ * `RESIDENT_TIEBREAK` ends it, which is what keeps a page boundary inside a
+ * group of equally similar rows from repeating one and dropping another.
+ *
+ * **Clearing the term restores the column sort**, without the sort having gone
+ * anywhere: `sort` and `direction` stay in the address while a search is
+ * running (the links go quiet rather than disappearing), so this function
+ * simply reads them again once `search` is gone. That is what makes a shared
+ * address carrying both a term and a sort reload to the rows the sender saw.
+ */
+function residentOrder(
+  query: ResidentListQuery,
+  search: ResidentSearch | undefined,
+): SQL[] {
+  if (search !== undefined) {
+    return [...relevance(search), ...RESIDENT_TIEBREAK];
+  }
+
   const { columns, inverted = false } = RESIDENT_ORDERINGS[query.sort];
   const ascending = (query.direction === "asc") !== inverted;
   const term = ascending ? asc : desc;
 
   return [...columns.map((column) => term(column)), asc(residents.id)];
+}
+
+/**
+ * How close each row is to the term, for the orders that have an answer —
+ * and nothing at all for the ones that do not.
+ *
+ * Computed in the query rather than scored in the page, which is the same
+ * requirement as paging and sorting in SQL (§50.1, CODING_STANDARDS 4.7): a
+ * relevance order worked out in application code would need every candidate
+ * row in memory to order it, and the candidate set for a common surname in a
+ * municipality of hundreds of thousands is not a page.
+ */
+function relevance(search: ResidentSearch): SQL[] {
+  return search.kind === "TEXT" ? [desc(nameSimilarity(search.normalizedName))] : [];
+}
+
+/** `similarity(normalized_name, term)`, written once so the `where` and the
+ * `order by` cannot disagree about what "close" means. */
+function nameSimilarity(normalizedName: string): SQL {
+  return sql`similarity(${residents.normalizedName}, ${normalizedName})`;
+}
+
+/**
+ * The rows a term matches — one predicate per reading, and never more than one
+ * (§51; #78).
+ *
+ * It is only ever *added* to `actorScoped`'s conditions, so whatever it
+ * returns can narrow the row set and cannot widen it: the tenant predicate and
+ * the actor's barangay came first and are not arguments here. A barangay user
+ * searching a name held by another barangay's resident finds nothing for that
+ * reason and not because of anything below (§52, §61).
+ */
+function residentMatching(search: ResidentSearch): SQL {
+  switch (search.kind) {
+    /**
+     * §43's code is exact, and unique within the municipality — so this
+     * answers with one row or none. Compared against the padded spelling the
+     * column holds, which `parseResidentSearch` produced from whatever the
+     * caller typed.
+     */
+    case "RESIDENT_CODE":
+      return eq(residents.residentCode, search.residentCode);
+    /**
+     * §39's `date_of_birth` is a `date`, which is already its own canonical
+     * form — which is why §59's sketched `normalized_dob` does not exist and
+     * this is an equality rather than a normalization (see the column).
+     */
+    case "DATE_OF_BIRTH":
+      return eq(residents.dateOfBirth, search.dateOfBirth);
+    /**
+     * The *normalized* number and not `mobile_number`, so `+63 917 123 4567`,
+     * `0917-123-4567` and `9171234567` are one person's one number however
+     * the clerk typed it (ADR-0007, §51's "reasonable formatting
+     * differences"). Reaching this case at all is a permission: see
+     * `mobileNumberSearchable`.
+     */
+    case "MOBILE_NUMBER":
+      return eq(residents.normalizedPhone, search.normalizedPhone);
+    /**
+     * A name, an address, or a fragment of either — the term carries nothing
+     * that says which, so both are asked and the *name* decides the order.
+     *
+     * Each branch is index-backed, and that is the difference between a search
+     * and a scan: `%` reaches `residents_normalized_name_trgm_idx` and the
+     * `ilike` reaches `residents_address_trgm_idx`, so the plan is a
+     * `BitmapOr` of two GIN scans rather than a sequential pass over the
+     * tenant (§82, §83; #80 measures it).
+     */
+    case "TEXT":
+      return or(
+        nameSimilar(search.normalizedName),
+        // The expression the address index is *on*, from `@/db/schema`, so the
+        // predicate and the index are the same text and the planner can use
+        // it. `ilike` rather than `lower(...) like`, because `gin_trgm_ops`
+        // accelerates both and trigrams are case-folded on the way in anyway.
+        //
+        // Absent for a term the address index cannot narrow by: an `or` whose
+        // second branch scans is the whole tenant scanned however good the
+        // first index is, so such a term searches names alone (see
+        // `INDEXABLE_ADDRESS_TERM`).
+        search.addressPattern === null
+          ? undefined
+          : sql`${residentAddressText(residents)} ilike ${search.addressPattern}`,
+      )!;
+    /**
+     * A term this caller may not search by (§51's "where permitted"). No rows,
+     * said out loud: the alternative — quietly running the term through the
+     * name path instead — would match nothing today and something the day a
+     * resident is registered with digits in a name field, which is a caller
+     * confirming a number they may not read (CODING_STANDARDS 7.2).
+     */
+    case "NO_MATCH":
+      return sql`false`;
+  }
+}
+
+/**
+ * A name close enough to the term to be the same name (ADR-0007, §51).
+ *
+ * Two conditions over one comparison, and both are load-bearing.
+ *
+ * `%` is `pg_trgm`'s own operator and the **only** form the GIN index can
+ * serve: `similarity(a, b) >= 0.3` alone is a filter the planner has to
+ * compute per row, which is a sequential scan of the municipality at §82's
+ * scale. Writing the predicate this way is what keeps
+ * `residents_normalized_name_trgm_idx` in the plan (§83; #80).
+ *
+ * The explicit comparison is the cutoff **this application** chose, rather
+ * than whatever `pg_trgm.similarity_threshold` happens to be set to on the
+ * database — so the constant in `./search.ts` is the number a reader finds
+ * and the number that applies. The two agree on an unconfigured PostgreSQL,
+ * where the GUC is the same 0.3, and
+ * `tests/integration/resident-search.test.ts` asserts that they still do
+ * rather than trusting it; see `RESIDENT_NAME_SIMILARITY_THRESHOLD` for what
+ * moving it means.
+ */
+function nameSimilar(normalizedName: string): SQL {
+  return and(
+    sql`${residents.normalizedName} % ${normalizedName}`,
+    sql`${nameSimilarity(normalizedName)} >= ${RESIDENT_NAME_SIMILARITY_THRESHOLD}`,
+  )!;
+}
+
+/**
+ * Whether a term that looks like a mobile number reaches the column, for this
+ * caller (§51, §21.3; #78).
+ *
+ * Asked here rather than taken from the boundary, exactly as §82's page-size
+ * ceiling is re-applied below: which columns a term may reach is a property of
+ * the query, so a later caller that reached `listResidents` by another road is
+ * governed too (CODING_STANDARDS 1.6, 4.7). The permission is the one
+ * `maySeeMobileNumber` reads for the payload — `./contact.ts` holds the single
+ * spelling of it — because seeing a number and confirming one by search are
+ * the same disclosure.
+ */
+function mobileNumberSearchable(context: ScopedRequestContext): boolean {
+  return hasPermission(context, RESIDENT_CONTACT_PERMISSION);
 }
 
 /**
@@ -328,8 +510,8 @@ export type ResidentPage = {
 };
 
 /**
- * The tenant's residents, within the actor's scope, ordered and paged (§50,
- * §61, §82).
+ * The tenant's residents, within the actor's scope, searched, ordered and
+ * paged (§50, §51, §61, §82).
  *
  * **`actorScoped`, and nothing in `query` can widen it.** The tenant is the
  * hostname-resolved municipality and the barangay is the actor's own scope,
@@ -346,9 +528,16 @@ export type ResidentPage = {
  * also mean handing a process rows the caller is not entitled to hold.
  *
  * The predicate composes by construction — `actorScoped` is variadic and the
- * conditions below are just more arguments — which is the seam #79's filters
- * are added at. Each becomes one more `SQL` in that call, and none of them
- * can remove the two that came first.
+ * conditions below are just more arguments — which is the seam §51's search
+ * was added at and the seam #79's filters are added at. Each becomes one more
+ * `SQL` in that call, and none of them can remove the two that came first, so
+ * a term and a filter compose and neither can widen the row set.
+ *
+ * **The search happens here or nowhere.** `residentMatching` is a `where`
+ * condition and `relevance` an `order by` term, so a term narrows and orders
+ * one page of rows in the database; nothing fetches a candidate set and picks
+ * through it, which at §82's scale would be slow and would also mean handing a
+ * process rows the caller is not entitled to hold (CODING_STANDARDS 4.7).
  *
  * Soft-deleted rows are excluded, exactly as `findResident` excludes them
  * (§47): Phase 7 owns archival and restoration, and #79 owns the
@@ -356,17 +545,45 @@ export type ResidentPage = {
  * constant. Until then an archived resident is not a resident this list
  * answers with.
  *
- * The count is its own query over the same predicate rather than a window
- * function beside the rows, and it runs concurrently with them. It does not
- * need the barangay join: the join exists to name the barangay and to order
- * by its name, and both are properties of a row rather than of the set.
+ * The count is its own query over the **same predicate** rather than a window
+ * function beside the rows, and it runs concurrently with them. The shared
+ * `where` is what makes the total the total the *search* matched, so paging
+ * over a search behaves and the screen cannot report a page range against a
+ * count of something else. It does not need the barangay join: the join exists
+ * to name the barangay and to order by its name, and both are properties of a
+ * row rather than of the set. It needs no `order by` either, which is why the
+ * relevance term is on the row query alone.
  */
 export async function listResidents(
   context: ScopedRequestContext,
   db: SchemaDatabase,
   query: ResidentListQuery,
 ): Promise<ResidentPage> {
-  const where = actorScoped(context, residents, isNull(residents.deletedAt));
+  /*
+    §51's term, read once and used twice — by the predicate and by the order.
+    Once, because the classification is a guess about what the caller meant
+    ("is this a phone number or a name?") and two readings of it could disagree
+    about which column the answer came from and which column it was ordered by.
+
+    `undefined` when there is no term, which is the whole registry: the address
+    carries no `q`, or carried one this endpoint cannot use (see the contract).
+  */
+  const search =
+    query.q === undefined
+      ? undefined
+      : parseResidentSearch(query.q, {
+          mayMatchMobileNumber: mobileNumberSearchable(context),
+        });
+  const where = actorScoped(
+    context,
+    residents,
+    isNull(residents.deletedAt),
+    // One more condition and nothing else, which is what makes "a term never
+    // widens the row set" structural rather than something to check: the
+    // tenant and the actor's barangay were applied before it and cannot be
+    // removed by it (§52, §61, CODING_STANDARDS 1.2).
+    search === undefined ? undefined : residentMatching(search),
+  );
   // Re-applied rather than trusted from the boundary, as `listMunicipalityUsers`
   // re-applies it: §82's ceiling is a property of the query, not of the
   // request, so a caller that reached this function by another road is bounded
@@ -383,7 +600,7 @@ export async function listResidents(
       // table can hold.
       .innerJoin(barangays, eq(barangays.id, residents.barangayId))
       .where(where)
-      .orderBy(...residentOrder(query))
+      .orderBy(...residentOrder(query, search))
       .limit(limit)
       .offset(query.offset),
     db.select({ total: count() }).from(residents).where(where),

@@ -340,6 +340,154 @@ describe("the address is the state (§50.1, CODING_STANDARDS 6.5)", () => {
   });
 });
 
+describe("§51's search box, and the address it puts a term in (#78)", () => {
+  it("offers one box for everything §51 lists", async () => {
+    const rendered = await markup();
+
+    // One input and not a field per key: the person at the counter types what
+    // the resident said and the server decides what it was.
+    expect(rendered).toContain('name="q"');
+    expect(rendered).toContain(
+      "Resident code, name, date of birth, address or mobile number",
+    );
+    // A `GET` form to this same route, so the term lands in the address like
+    // the sort and the window (CODING_STANDARDS 6.5).
+    expect(rendered).toContain('action="/residents"');
+    // The label is bound to the input, and the submit button is named — the
+    // two handles `tests/e2e/resident-registration.spec.ts` drives this box
+    // by. Pinned here because that suite skips without a Clerk fixture user,
+    // so a rename would otherwise break a journey nothing runs
+    // (CODING_STANDARDS 8.5).
+    expect(rendered).toContain('for="resident-search"');
+    expect(rendered).toContain("Search the registry");
+    expect(rendered).toContain('type="submit"');
+  });
+
+  it("does not offer a mobile number to a caller who may not search one", async () => {
+    // §78's municipal employee: reads every barangay, holds no
+    // `org:resident:update`, and is not invited to type a number the query
+    // would refuse (§51's "where permitted").
+    signedInWith([READ], { kind: "MUNICIPALITY" });
+
+    const rendered = await markup();
+
+    expect(rendered).toContain("Resident code, name, date of birth or address");
+    expect(rendered).not.toContain("or mobile number");
+  });
+
+  it("carries the sort and the window through the form, so searching does not reset them", async () => {
+    // A `GET` submission replaces the query string, so anything not in the
+    // form is lost. `offset` is deliberately not there — page three of the
+    // registry is not page three of a search.
+    const rendered = await markup({
+      sort: "age",
+      direction: "desc",
+      limit: "50",
+      offset: "100",
+    });
+
+    expect(rendered).toContain('name="sort" value="age"');
+    expect(rendered).toContain('name="direction" value="desc"');
+    expect(rendered).toContain('name="limit" value="50"');
+    expect(rendered).not.toContain('name="offset"');
+  });
+
+  it("passes the term on to the API and shows it back in the box", async () => {
+    await markup({ q: "Peña", sort: "age", direction: "desc", limit: "50" });
+
+    expect(reads).toHaveLength(1);
+    expect(reads[0]!.path).toBe(
+      "/api/residents?q=Pe%C3%B1a&sort=age&direction=desc&limit=50",
+    );
+    // Seeded from the address, so a reader who followed a shared link can see
+    // what was searched and edit it rather than guess.
+    expect(await markup({ q: "Peña" })).toContain('value="Peña"');
+  });
+
+  it("offers a way back to the whole registry, and only when there is one", async () => {
+    expect(await markup({ q: "cruz" })).toContain("Clear");
+    expect(await markup()).not.toContain("Clear");
+  });
+
+  it("silences the sort links rather than removing them", async () => {
+    const rendered = await markup({ q: "cruz", sort: "name" });
+
+    // Still headings, in the same place, no longer links: a search orders by
+    // relevance, so a sort link would offer something the query ignores and
+    // an arrow would claim an order the rows are not in. Removing them would
+    // move every column under the reader's eye.
+    for (const heading of [
+      "Name",
+      "Date of birth",
+      "Age",
+      "Sex",
+      "Barangay",
+      "Status",
+    ]) {
+      expect(rendered, heading).toContain(heading);
+    }
+
+    expect(rendered).not.toContain("sort=dateOfBirth");
+    expect(rendered).not.toContain("sort=age&amp;direction");
+    expect(rendered).not.toContain("↑");
+    expect(rendered).not.toContain("↓");
+    // And says why, rather than reading as broken.
+    expect(rendered).toContain("Ordered by how closely each resident matches");
+  });
+
+  it("restores the sort links the moment the term is gone", async () => {
+    const rendered = await markup({ sort: "name", direction: "asc" });
+
+    expect(rendered).toContain("sort=dateOfBirth&amp;direction=asc");
+    expect(rendered).toContain("↑");
+  });
+
+  it("tells a search that matched nobody apart from an empty registry", async () => {
+    answeredWith([], { total: 0 });
+
+    const searched = await markup({ q: "Nonexistent" });
+
+    // Two different nothings: one is a term to correct, the other is
+    // something to do something about.
+    expect(searched).toContain("No residents match");
+    expect(searched).toContain("Nonexistent");
+    expect(searched).toContain("Clear the search");
+    expect(searched).not.toContain("No residents have been registered yet");
+
+    expect(await markup()).toContain("No residents have been registered yet");
+  });
+
+  it("keeps the box on the page when the read failed", async () => {
+    // A search that errored has to be editable, not stranded behind an alert.
+    api.read.mockResolvedValue({
+      ok: false,
+      error: {
+        code: "INTERNAL_ERROR",
+        message: "Something went wrong on our end.",
+        correlationId: CORRELATION_ID,
+      },
+    });
+
+    const rendered = await markup({ q: "cruz" });
+
+    expect(rendered).toContain("Something went wrong on our end.");
+    expect(rendered).toContain('name="q"');
+  });
+
+  it("counts the search's own total, so paging over a search behaves", async () => {
+    // The total the route reports is the total the *search* matched — the
+    // count shares the search's predicate — so the range and the next link
+    // describe the narrowed set (§82).
+    answeredWith([row(), SENIOR], { total: 37, limit: 20, offset: 20 });
+
+    const rendered = await markup({ q: "cruz", limit: "20", offset: "20" });
+
+    expect(rendered).toContain("Showing 21–22 of 37 residents");
+    expect(rendered).toContain("q=cruz");
+    expect(rendered).toContain("offset=22");
+  });
+});
+
 describe("moving the window (§82)", () => {
   it("says how many rows matched, and how many of them are on this page", async () => {
     answeredWith([row(), SENIOR], { total: 137, limit: 20, offset: 20 });

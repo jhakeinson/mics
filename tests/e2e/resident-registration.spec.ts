@@ -12,11 +12,13 @@ import {
 } from "./fixtures/clerk-session";
 
 /**
- * Tickets #73 and #77 in a browser (PRD §38, §39, §45, §43, §50): a barangay
- * employee opens the registration form, saves, lands on that resident's own
- * page — with the code the system allocated on it, and #75's derived age group
- * beside the date of birth that produced it (§40) — and then finds the same
- * person in the registry (§50).
+ * Tickets #73, #77 and #78 in a browser (PRD §38, §39, §45, §43, §50, §51): a
+ * barangay employee opens the registration form, saves, lands on that
+ * resident's own page — with the code the system allocated on it, and #75's
+ * derived age group beside the date of birth that produced it (§40) — and then
+ * finds the same person by searching the registry for their surname (§51),
+ * shares that address, and clears the search back to the order it was
+ * carrying.
  *
  * The claim this run makes that no other suite can. The integration suite
  * proves the route writes the row, allocates the code, orders and pages the
@@ -25,12 +27,13 @@ import {
  * posted over HTTP, a `201` carrying an id nobody typed, a client-side
  * navigation to a page that did not exist a moment ago, a server render of the
  * record that was actually written — and that same record turning up in a list
- * the clerk did not write, reached by an address they can share.
+ * the clerk did not write, found by typing a name into a box and reached by an
+ * address they can share.
  *
- * The list half is deliberately in this journey rather than in a spec of its
- * own: "and then finds it in the list" is only a claim if the resident it
- * finds is the one this run registered, and a second spec would have to
- * register one to have something to look for.
+ * The list and search halves are deliberately in this journey rather than in
+ * specs of their own: "and then finds it by searching" is only a claim if the
+ * resident it finds is the one this run registered, and a second spec would
+ * have to register one to have something to look for.
  *
  * It leaves a resident behind in whatever database the run points at, which is
  * the Neon **dev** branch (`playwright.config.ts` reads `.env`). That is
@@ -197,41 +200,39 @@ test.describe("registering a resident", () => {
   }
 
   /**
-   * Walks the registry looking for one surname, following the pagination the
-   * way a person would.
+   * Finds one surname in the registry by typing it into §51's box — which is
+   * what #78 made possible, and what this helper used to be a paginated walk
+   * for.
    *
-   * A walk rather than a jump to a known page, because the dev branch
-   * accumulates residents and page one is not where the newest one lands: the
-   * registry's resting order is alphabetical (§50), not by registration. The
-   * cap is what keeps a failure a failure rather than a hang — #78's search is
-   * the ticket that makes this one request.
+   * The walk is gone rather than kept beside this, and that is the point of
+   * the ticket: the dev branch accumulates residents and the registry's
+   * resting order is alphabetical (§50) rather than by registration, so
+   * finding the row this run wrote meant following up to twenty-five pages of
+   * somebody else's. One request now, and the surname carries the run's
+   * timestamp so it matches exactly one resident.
+   *
+   * It leaves the browser on the searched address, which the caller goes on to
+   * share, reload and clear — the round trip §78 owns.
    */
   async function findInRegistry(page: Page, surname: string): Promise<boolean> {
-    await page.goto("/residents?sort=name&direction=asc&limit=100");
+    await page.goto(`${REGISTRY}?sort=name&direction=asc&limit=100`);
 
     await expect(
       page.getByRole("heading", { name: "Residents", level: 1 }),
     ).toBeVisible();
 
-    for (let visited = 0; visited < 25; visited += 1) {
-      if ((await page.getByText(surname).count()) > 0) {
-        return true;
-      }
+    await page.getByLabel("Search the registry").fill(surname);
+    await page.getByRole("button", { name: "Search", exact: true }).click();
 
-      const next = page.getByRole("link", { name: "Next" });
+    // The term lands in the address, which is the whole mechanism: a `GET`
+    // form, a server answer, a URL a colleague can be sent (§50.1,
+    // CODING_STANDARDS 6.5).
+    await page.waitForURL(/[?&]q=/);
 
-      if ((await next.count()) === 0) {
-        return false;
-      }
-
-      await next.click();
-      await page.waitForLoadState("networkidle");
-    }
-
-    return false;
+    return (await page.getByText(surname).count()) > 0;
   }
 
-  test("fills the form, saves, and finds the resident in the registry", async ({
+  test("fills the form, saves, and searches the registry for the resident", async ({
     browser,
   }) => {
     const platform = await signedInAtPlatform(browser);
@@ -309,9 +310,10 @@ test.describe("registering a resident", () => {
       expect(reloaded?.status()).toBe(200);
       await expect(page.getByText(/RES-\d{6}/)).toBeVisible();
 
-      // #77: the same person, in the list. Nothing here typed a name into a
-      // filter — the rows are the server's answer to an address, and the one
-      // this run wrote is among them.
+      // #77 and #78: the same person, found by typing their surname into
+      // §51's one box. The rows are the server's answer to an address —
+      // nothing in the browser holds a list to filter — and the one this run
+      // wrote is what came back.
       expect(
         await findInRegistry(page, SURNAME),
         `${SURNAME} was registered but is not in the registry`,
@@ -327,17 +329,39 @@ test.describe("registering a resident", () => {
       await expect(registryRow).toContainText("Adult");
       await expect(registryRow).toContainText(/RES-\d{6}/);
 
-      // The window and the order are in the address, so the view is
-      // shareable: a reload of whatever page the walk ended on comes back as
-      // the same page, with the same resident on it (§50.1).
-      const shared = page.url();
-      const revisited = await page.goto(shared);
+      // #78: the term and the sort are both in the address, and the sort is
+      // still there although it is not what ordered these rows — which is
+      // what lets clearing the search land back on it (§51).
+      const searched = new URL(page.url());
+
+      expect(searched.searchParams.get("q")).toBe(SURNAME);
+      expect(searched.searchParams.get("sort")).toBe("name");
+
+      // While a term is present the order is relevance, so the column
+      // headings go quiet: still headings, in the same place, no longer
+      // offering an order the query would ignore.
+      await expect(page.getByText("Date of birth", { exact: true })).toBeVisible();
+      await expect(
+        page.getByRole("link", { name: "Sort by date of birth" }),
+      ).toHaveCount(0);
+
+      // The search is shareable: the address the searcher is looking at,
+      // fetched again, is the same rows (§50.1).
+      const revisited = await page.goto(searched.toString());
 
       expect(revisited?.status()).toBe(200);
       await expect(page.getByRole("row").filter({ hasText: SURNAME })).toHaveCount(1);
 
-      // And the sort is a link rather than client state: clicking a column
-      // header changes the address, which is what a colleague would be sent.
+      // Clearing the term gives back the whole registry *in the sort the
+      // address was carrying* — not the registry's default, and not a page of
+      // nothing.
+      await page.getByRole("link", { name: "Clear", exact: true }).click();
+      await page.waitForURL((url) => !url.searchParams.has("q"));
+      expect(new URL(page.url()).searchParams.get("sort")).toBe("name");
+
+      // And the sort is a link again rather than client state: clicking a
+      // column header changes the address, which is what a colleague would be
+      // sent.
       await page.getByRole("link", { name: "Sort by date of birth" }).click();
       await page.waitForURL(/sort=dateOfBirth/);
       expect(new URL(page.url()).searchParams.get("direction")).toBe("asc");
