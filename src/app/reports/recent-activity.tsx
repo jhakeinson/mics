@@ -12,6 +12,9 @@ import {
 } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import type { AuditEntryPayload } from "@/app/api/audit-logs/payload";
+// The narrow contract file and never `@/modules/audit`, which re-exports the
+// repository and the database with it (CODING_STANDARDS 6.6).
+import { auditActionLabel, auditActionSummary, auditEntityLabel } from "@/modules/audit/contract";
 
 /**
  * The gated surface's one panel, and the client half of §32.
@@ -43,13 +46,24 @@ export type RecentActivityProps = {
   limit: number;
 };
 
-/** Enough of an event to read at a glance; the trail itself is the detail. */
+/**
+ * Enough of an event to read at a glance; the trail itself is the detail.
+ *
+ * The action and the entity type are labelled rather than printed (ticket
+ * 104): `municipality.updated` and `user_invitation` are the columns'
+ * vocabulary, and this panel is the one live surface a reader meets them on.
+ * The phrase goes on the title, where an unfamiliar label can be read in full
+ * without the line growing — `auditActionSummary` answers null for an action
+ * this build has no words for, and `title` takes `undefined` for "none".
+ */
 function EntryLine({ entry }: { entry: AuditEntryPayload }) {
   return (
     <li className="flex flex-col gap-1 py-3 text-sm">
-      <span className="font-medium">{entry.action}</span>
+      <span className="font-medium" title={auditActionSummary(entry.action) ?? undefined}>
+        {auditActionLabel(entry.action)}
+      </span>
       <span className="text-muted-foreground">
-        {entry.entityType} · {new Date(entry.createdAt).toLocaleString()}
+        {auditEntityLabel(entry.entityType)} · {new Date(entry.createdAt).toLocaleString()}
       </span>
     </li>
   );

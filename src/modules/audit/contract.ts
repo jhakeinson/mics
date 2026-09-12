@@ -29,7 +29,7 @@ import type { ResidentField } from "@/modules/residents/contract";
  * a type nobody added to the tuple, so
  * `tests/unit/audit-presentation-coverage.test.ts` reads the constants the
  * modules actually declare and fails when one of them has no label here. The
- * two together are §104's "adding one without a label fails a test rather than
+ * two together are #104's "adding one without a label fails a test rather than
  * reaching a reader".
  */
 
@@ -114,7 +114,7 @@ export type AuditAction = (typeof AUDIT_ACTIONS)[number];
  * How a stored value is turned into something a person reads.
  *
  * Declared by the field rather than sniffed from the value, and that is the
- * decision §104 asks for. The values come back out of `jsonb`, where a `date`
+ * decision #104 asks for. The values come back out of `jsonb`, where a `date`
  * column is the string `"1990-04-02"`, a boolean is `true` and an enumeration
  * is `"CONFIRMED_DUPLICATE"` — three things a renderer guessing from the
  * runtime type would show as themselves. Guessing would also be unstable:
@@ -124,12 +124,23 @@ export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 export type AuditFieldKind =
   /** Free text a person typed: a name, a street, a reason. */
   | { readonly kind: "TEXT" }
-  /** A number that means a quantity — an age threshold, a weight. */
+  /**
+   * A number that means a quantity — an age threshold, a weight.
+   *
+   * It renders as its own digits, like `TEXT`, and is declared separately
+   * because the map is also what a reader of this file learns the shape of a
+   * field from. Nothing downstream distinguishes the two today.
+   */
   | { readonly kind: "NUMBER" }
   /**
    * A code or a key rather than a sentence: a uuid, a PSGC code, a Clerk id.
-   * Separate from `TEXT` so a surface can set it in a monospace face and not
-   * try to wrap it mid-token.
+   *
+   * This one *does* survive into the rendered value, so a surface can set it
+   * in a monospace face and not try to wrap it mid-token. It is rendered
+   * verbatim and never resolved: `barangayId` is a uuid, and turning it into a
+   * barangay's name would be a query per entry per page — the cost #103
+   * refused for the actor, for the same reason. §56's staff table shows the
+   * same kind of identifier and says so.
    */
   | { readonly kind: "IDENTIFIER" }
   /** A calendar day, stored as `YYYY-MM-DD` and read as a date (§39, #75). */
@@ -229,7 +240,7 @@ export type AuditActionPresentation<A extends AuditAction = AuditAction> = {
    * The diff cannot answer this on its own. `buildAuditDiff(null, …)` records
    * `null` as the previous value of every key, so a creation and an edit that
    * cleared everything are the same three columns; the action is what tells
-   * them apart. §104 asks a creation to render with *no before side*, and this
+   * them apart. #104 asks a creation to render with *no before side*, and this
    * is what decides that (`RenderedAuditDiff.hasPrevious`).
    */
   readonly creation: boolean;
@@ -248,12 +259,19 @@ export type AuditActionPresentation<A extends AuditAction = AuditAction> = {
  * rather than print a marker, and a list or a nested object has its own
  * layout. A component that forgets a case is a compile error.
  */
+/**
+ * These tags are the *rendered* shapes and are deliberately fewer than
+ * `AuditFieldKind`'s: a date, a boolean, an enumeration and a number all
+ * arrive here as `TEXT`, already in the reader's words, because a surface has
+ * nothing left to decide about them. The two unions share four spellings and
+ * are not the same union — a component switches on this one.
+ */
 export type RenderedValue =
   /**
    * There is no value on this side.
    *
    * On the *after* side of an edit this is a clearing and must be given a
-   * word — "Cleared", "None" — never an empty cell, which is what §104's
+   * word — "Cleared", "None" — never an empty cell, which is what #104's
    * "renders as cleared, not as blank" asks for. On the *before* side it is
    * "there was none". A field that was not part of the change is not here at
    * all: it is absent from `fields`.
@@ -262,6 +280,8 @@ export type RenderedValue =
   /** There is a value and this reader is not shown it (§73). */
   | { readonly kind: "WITHHELD" }
   | { readonly kind: "TEXT"; readonly text: string }
+  /** A code, for a surface that sets one differently — see the field kind. */
+  | { readonly kind: "IDENTIFIER"; readonly text: string }
   | { readonly kind: "LIST"; readonly items: readonly string[] }
   | {
       readonly kind: "DETAILS";
@@ -613,7 +633,7 @@ export const AUDIT_ENTITIES: {
        */
       config: { label: "Parameters", kind: detailsField() },
       /**
-       * §104's "a changed field naming a dimension rather than a column".
+       * #104's "a changed field naming a dimension rather than a column".
        * `config` and `roles` share one jsonb column, and
        * `@/modules/feature-flags/administration` diffs over the three
        * dimensions a super administrator writes rather than over §28's two
@@ -951,10 +971,20 @@ export type AuditAudience = {
  *
  * The key list is `changed_fields` and nothing else — the row's own statement
  * of what moved — so the entry carries the changed keys and never a copy of
- * the record. A key the presentation map does not know is dropped rather than
- * rendered under its own name, because §104's whole requirement is that a
- * reader is never shown a column name; the coverage test is what keeps that
- * unreachable for the types this build writes.
+ * the record.
+ *
+ * **A key the presentation map does not know is dropped**, rather than
+ * rendered under its own name, because #104's whole requirement is that a
+ * reader is never shown a column name. That is a degradation with a cost worth
+ * stating: an unlabelled key is *silently absent* from the entry, and no test
+ * catches one. The entity types and the actions are guarded — by the mapped
+ * types above and by
+ * `tests/unit/audit-presentation-coverage.test.ts` — and the *fields* are not,
+ * because a writer's key set is an object literal inside its own module and
+ * there is nothing to enumerate it from. §39's are the exception and are
+ * checked by the compiler, through `RESIDENT_FIELD_VALUES` being total over
+ * `ResidentField`; the rest rest on this map being written from the writers.
+ * Adding a field to a diff means adding it here in the same change.
  */
 export function renderAuditChanges(
   entry: AuditChangeSource,
@@ -1031,19 +1061,35 @@ function renderValue(kind: AuditFieldKind, value: unknown): RenderedValue {
     case "DATE":
       return { kind: "TEXT", text: calendarDayText(value) };
 
+    case "IDENTIFIER":
+      return { kind: "IDENTIFIER", text: stringify(value) };
+
     case "LIST":
-      return Array.isArray(value)
-        ? {
+      if (!Array.isArray(value)) return { kind: "TEXT", text: stringify(value) };
+
+      // An empty list is "none" and not an empty row: §53's merge writes
+      // `agreedFields: []` and `resolvedCandidateIds: []` on purpose, so a
+      // reader can tell "none" from "this build did not record it".
+      return value.length === 0
+        ? { kind: "NONE" }
+        : {
             kind: "LIST",
             items: value.map((item) => kind.values?.[String(item)] ?? stringify(item)),
-          }
-        : { kind: "TEXT", text: stringify(value) };
+          };
 
     case "DETAILS": {
-      const entries = Object.entries(asRecord(value));
+      if (typeof value !== "object" || Array.isArray(value)) {
+        return { kind: "TEXT", text: stringify(value) };
+      }
 
+      const entries = Object.entries(value as Record<string, unknown>);
+
+      // Likewise "none" rather than the literal `{}`, which is reachable:
+      // §53's merge writes `chosenFrom: {}` when the two records agreed about
+      // every field, and rendering the braces would be the raw storage #104
+      // asks this layer to keep off the screen.
       return entries.length === 0
-        ? { kind: "TEXT", text: stringify(value) }
+        ? { kind: "NONE" }
         : {
             kind: "DETAILS",
             entries: entries.map(([key, nested]) => ({

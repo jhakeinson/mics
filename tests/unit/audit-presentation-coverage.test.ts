@@ -130,7 +130,7 @@ describe("every label is usable", () => {
       expect(entity.entityType, entityType).toBe(entityType);
       expect(entity.label.length, entityType).toBeGreaterThan(0);
       // An entity whose fields nobody described renders every change as
-      // nothing at all, which is the silent failure §104 is about.
+      // nothing at all, which is the silent failure #104 is about.
       expect(Object.keys(entity.fields).length, entityType).toBeGreaterThan(0);
     }
   });

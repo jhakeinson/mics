@@ -126,8 +126,10 @@ describe("which fields reach the reader", () => {
       changedFields: ["councilSize"],
     });
 
-    // Shown as `councilSize` it would be the column name §104 forbids, so it
-    // is not shown. The coverage test is what keeps this unreachable.
+    // Shown as `councilSize` it would be the column name #104 forbids, so it
+    // is not shown. Nothing catches an unlabelled *field* — see
+    // `renderAuditChanges`'s own note — so this is the degradation, not a
+    // guarantee that it cannot happen.
     expect(rendered.fields).toEqual([]);
   });
 
@@ -241,6 +243,85 @@ describe("values render as themselves, not as storage", () => {
 
     expect(rendered.fields[0]?.label).toBe("Youngest age classified a senior citizen");
     expect(rendered.fields[0]?.next).toEqual({ kind: "TEXT", text: "65" });
+  });
+
+  it("renders an identifier as one, so a surface can set it apart from prose", () => {
+    const rendered = render({
+      entityType: "user",
+      action: "user.assigned",
+      previousValues: { barangayId: null },
+      newValues: { barangayId: "0192f0e1-4c2a-7f3b-8a11-000000000009" },
+      changedFields: ["barangayId"],
+    });
+
+    expect(rendered.fields[0]?.label).toBe("Barangay");
+    expect(rendered.fields[0]?.next).toEqual({
+      kind: "IDENTIFIER",
+      text: "0192f0e1-4c2a-7f3b-8a11-000000000009",
+    });
+  });
+
+  it("renders an empty list as none rather than as an empty row", () => {
+    // §53's merge writes both of these on purpose, so a reader can tell "none"
+    // from "this build did not record it".
+    const rendered = render({
+      entityType: "resident",
+      action: "resident.merged",
+      previousValues: { agreedFields: null, resolvedCandidateIds: null },
+      newValues: { agreedFields: [], resolvedCandidateIds: [] },
+      changedFields: ["agreedFields", "resolvedCandidateIds"],
+    });
+
+    expect(rendered.fields.map((field) => field.next)).toEqual([
+      { kind: "NONE" },
+      { kind: "NONE" },
+    ]);
+  });
+
+  it("renders an empty object as none rather than as the literal braces", () => {
+    // `chosenFrom` is `{}` when the two records agreed about every field, and
+    // `{}` on a screen is the raw storage #104 keeps off it.
+    const rendered = render({
+      entityType: "resident",
+      action: "resident.merged",
+      previousValues: { chosenFrom: null },
+      newValues: { chosenFrom: {} },
+      changedFields: ["chosenFrom"],
+    });
+
+    expect(rendered.fields[0]?.next).toEqual({ kind: "NONE" });
+  });
+
+  it("labels a merge's field-by-field choices in §39's own words", () => {
+    const rendered = render({
+      entityType: "resident",
+      action: "resident.merged",
+      previousValues: { chosenFrom: null },
+      newValues: { chosenFrom: { purokSitio: "0192f0e1-4c2a-7f3b-8a11-00000000000f" } },
+      changedFields: ["chosenFrom"],
+    });
+
+    expect(rendered.fields[0]?.next).toEqual({
+      kind: "DETAILS",
+      entries: [
+        { label: "Purok / Sitio", text: "0192f0e1-4c2a-7f3b-8a11-00000000000f" },
+      ],
+    });
+  });
+
+  it("labels a merge's agreed fields in §39's own words", () => {
+    const rendered = render({
+      entityType: "resident",
+      action: "resident.merged",
+      previousValues: { agreedFields: null },
+      newValues: { agreedFields: ["lastName", "dateOfBirth"] },
+      changedFields: ["agreedFields"],
+    });
+
+    expect(rendered.fields[0]?.next).toEqual({
+      kind: "LIST",
+      items: ["Last name", "Date of birth"],
+    });
   });
 
   it("leaves an unparseable date as it was stored rather than guessing", () => {
