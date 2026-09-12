@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  AUDIT_HISTORY_FLAG,
+  ADVANCED_REPORTS_FLAG,
   DEFAULT_RECENT_ACTIVITY_LIMIT,
   MAX_RECENT_ACTIVITY_LIMIT,
   recentActivityLimit,
@@ -17,19 +17,20 @@ import { FEATURE_FLAGS } from "@/lib/feature-flags/registry";
  * that matter are the malformed ones: the row is JSONB, written by §36's API,
  * by an earlier release, or by hand.
  */
-describe("the capability the seam is proved on", () => {
+describe("the capability §53's reports are gated on", () => {
   it("is a key §88 declares", () => {
     // The `satisfies` in the source makes this a compile error too. Asserted
     // as well because the whole gate is a string comparison underneath: a key
     // the registry does not declare would evaluate to §35's failsafe `false`
     // and read as a capability nobody ever switched on.
-    expect(FEATURE_FLAGS[AUDIT_HISTORY_FLAG]?.key).toBe(AUDIT_HISTORY_FLAG);
+    expect(FEATURE_FLAGS[ADVANCED_REPORTS_FLAG]?.key).toBe(ADVANCED_REPORTS_FLAG);
   });
 
-  it("is one §36 may delegate, which is what the demonstration needs", () => {
+  it("is one §36 may delegate, which is what `/reports` being absent needs", () => {
     // A municipality-level flag, so it can be on for one tenant and off for
-    // the next (§29).
-    expect(FEATURE_FLAGS[AUDIT_HISTORY_FLAG].delegable).toBe(true);
+    // the next (§29) — which is what `tests/e2e/feature-flag-gating.spec.ts`
+    // browses.
+    expect(FEATURE_FLAGS[ADVANCED_REPORTS_FLAG].delegable).toBe(true);
   });
 });
 

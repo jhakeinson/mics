@@ -38,8 +38,16 @@ export type PlatformSubdomainAssignment = AssignPlatformSubdomainInput & {
 /** §37's event name for the write below. */
 export const MUNICIPALITY_DOMAIN_ASSIGNED = "municipality_domain.assigned";
 
-/** §46's entity type, named after the table in the PRD's vocabulary. */
-const ENTITY_TYPE = "municipality_domain";
+/**
+ * §46's entity type, named after the table in the PRD's vocabulary.
+ *
+ * Exported, and named like the other ten, because the trail's presentation map
+ * has to be checkable against the set of types the modules actually write
+ * (`tests/unit/audit-presentation-coverage.test.ts`, #104). A private constant
+ * was the one type that test could not see, and an entity type nobody labelled
+ * is one a reader is shown as a column name.
+ */
+export const MUNICIPALITY_DOMAIN_ENTITY_TYPE = "municipality_domain";
 
 /**
  * The audit context for a platform administrator's write to one tenant's rows.
@@ -137,7 +145,7 @@ export async function assignPlatformSubdomain(
     });
 
     await writeAuditLog(domainAuditContext(context, municipality.id), tx, {
-      entityType: ENTITY_TYPE,
+      entityType: MUNICIPALITY_DOMAIN_ENTITY_TYPE,
       entityId: domain.id,
       action: MUNICIPALITY_DOMAIN_ASSIGNED,
       // The normalized hostname, which is what was stored, rather than what

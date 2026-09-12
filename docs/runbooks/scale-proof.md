@@ -20,6 +20,11 @@ pnpm test:scale
 workflows do not pick it up, and `tests/unit/scale-suite-boundary.test.ts`
 fails if that ever stops being true.
 
+`pnpm test:scale` runs **two** files. The registry's proof is the whole of the
+next few sections; §46's audit trail has its own, added by #105 and described
+under [The audit trail's per-entity history](#the-audit-trails-per-entity-history-105).
+Run one on its own with a filter — `pnpm test:scale audit-history`.
+
 ## What it measures
 
 `tests/scale/resident-registry-scale.test.ts` populates one municipality with
@@ -368,6 +373,172 @@ table in the first state; autovacuum eventually moves it to the second.
 `tests/scale/helpers/registry-population.ts` therefore ends with `VACUUM
 ANALYZE`, and a deployment that bulk-loads residents should do the same before
 anybody searches.
+
+## The audit trail's per-entity history (#105)
+
+`tests/scale/audit-history-scale.test.ts` is the second proof, and it exists
+for a table with a property the registry's does not have: **`audit_logs` is
+append-only and unbounded**. Nothing ever leaves it, so a per-record lookup
+that scans the tenant's trail is a query that is fast for a year and then is
+not — and §46's history is read from a resident's own page, on every visit.
+
+It populates one municipality with **100,000 entries spread over 2,000
+records** — fifty apiece, which is an ordinary record's worth — and a second
+municipality with 50,000 it must never see, then drives
+`listEntityAuditLogs` (the production function, through the production
+repository) for one record's first page. As in the registry's proof that is two
+statements, the page of entries and the total over the same predicate, and both
+are explained and named separately.
+
+```bash
+pnpm test:scale audit-history
+```
+
+The population is written in one `INSERT … SELECT generate_series` rather than
+through `writeAuditLog`, and its ids come from `md5` over the row number rather
+than from `gen_random_uuid()`, so the same trail appears on every machine. It
+is **not** UUID v7 and does not ascend with `created_at`, which is deliberate
+and harmless: the index states both legs, and what is being measured is whether
+the planner takes the order from it.
+
+`ANALYZE audit_logs` runs before anything is read — finding 2 below, applied to
+a second table. `VACUUM` is not needed here: nothing has been deleted or
+updated, so there is no dead tuple to reclaim, and no assertion requires an
+index-*only* scan.
+
+### What the index is for, measured
+
+`audit_logs_municipality_entity_idx` on
+`(municipality_id, entity_type, entity_id, created_at, id)` replaces
+`audit_logs_entity_idx` on `(entity_type, entity_id)`. Both plans, same 150,000
+rows, same query, the only difference being which index existed:
+
+| | plan | ms |
+| --- | --- | --- |
+| `(entity_type, entity_id)` | `Sort` over an `Index Scan`, with `Filter: (municipality_id = $0)` on the heap | 0.118 |
+| `(municipality_id, entity_type, entity_id, created_at, id)` | `Index Scan`, no filter, no sort | 0.05 |
+
+The milliseconds are not the point at this size and are recorded for honesty
+rather than as an argument. The **shapes** are the point, and both differences
+grow with the record rather than with the page:
+
+- The old index left `municipality_id` as a heap `Filter` rather than part of
+  the index condition, because it was a *suffix* of every query that exists
+  rather than a prefix of any — the tenant predicate is on every read of this
+  table and may not be omitted (§61, CODING_STANDARDS 1.2).
+- It left a **`Sort` node** over the record's entries, because the ordering
+  columns were not in it. That is the record's whole trail materialised to
+  answer for twenty of it: a resident corrected weekly for ten years sorts five
+  hundred rows on every page view.
+
+The suite asserts all three — the index by name on both statements, the absence
+of `Seq Scan` over `audit_logs`, and the absence of `Sort`.
+
+### A barangay reader is the same predicate
+
+It was not, and the change is worth knowing here because it removed a leg from
+this plan. A per-entity history is `tenantOwned` plus the entity and carries
+**no** `barangay_id`: the reader's scope decides which *record* they may open,
+which `/api/residents/[id]/history` settles with `findResidentOrSurvivor`
+before it reads any trail, and a reader admitted to a record reads the whole of
+that record's history — including §53's cross-barangay merge, filed under the
+municipality and under neither unit. `listEntityAuditLogs`'s docstring is the
+argument, and it is CODING_STANDARDS 1.2's documented exception rather than a
+lapse in it.
+
+For this proof that means the barangay-scoped reader now sends the *same*
+statement as the municipality-wide one: every leg is in the index, nothing is
+left over as a heap filter, and the suite pins both halves — the plan, and that
+the two readers' totals for one record agree. (The trail at large is
+unaffected: `/api/audit-logs` is still `actorScoped`, so a barangay reader's
+count there still adds a `barangay_id` the index does not carry.)
+
+## The audit trail's filters (#107)
+
+`tests/scale/audit-filter-scale.test.ts` is the third proof. Its criterion is
+§46's "actor and action filters are served by indexes rather than by scanning
+the tenant's trail", and it uses the same population as #105's — 100,000
+entries in the tenant, 50,000 outside it — with one addition: the entries are
+**attributed**, to eight mirrored staff, and every tenth is left with a null
+`actor_id` and a recorded role. That last tenth is §46's real unattributable
+population (Phase 3's `branding.updated` rows, everything before the users
+mirror) and is what the actor filter's second branch matches.
+
+```bash
+pnpm test:scale audit-filter
+```
+
+Four indexes, and what each is for:
+
+| index | filter it serves |
+| --- | --- |
+| `audit_logs_municipality_actor_idx` | `actor_id = <uuid>` — a named person |
+| `audit_logs_unattributed_actor_idx` (partial, `WHERE actor_id IS NULL`) | `actor_role = …` among the entries nobody can be named for |
+| `audit_logs_municipality_action_idx` | `action = …` |
+| `audit_logs_municipality_barangay_idx` | `barangay_id = …`, **and** a barangay-scoped reader's whole trail |
+
+Measured, first page of twenty, worst of several runs:
+
+| query | page | total |
+| --- | --- | --- |
+| one actor's entries (10,000 matched) | 0.07 ms, `…_actor_idx` | 0.83 ms, `…_actor_idx` |
+| the unattributed entries (10,000) | 0.05 ms, `…_unattributed_actor_idx` | 0.96 ms, same |
+| one action (25,000) | 0.07 ms, `…_action_idx` | 2.51 ms, same |
+| one barangay (25,000) | 0.06 ms, `…_barangay_idx` | 2.07 ms, same |
+| a barangay reader's whole trail (25,000) | 0.06 ms, `…_barangay_idx` | 2.34 ms, same |
+
+### Three things this proof found, none of them predicted
+
+**A subquery is not an index condition.** The actor filter began as
+`actor_id IN (SELECT id FROM users WHERE clerk_user_id = $1 AND municipality_id
+= $2)` — one statement, tenant predicate carried, and apparently ideal.
+PostgreSQL plans that `IN` as a **join**, drives it from `audit_logs`, and the
+actor becomes a `Join Filter` over the newest-first index: one person's page
+cost a walk back through everybody's, and `…_actor_idx` appeared in no plan at
+all. Resolving the Clerk id in its own small statement first — a lookup on
+`users_clerk_user_id_idx` returning at most one row — turns the predicate into
+an equality on a constant, which the index answers directly.
+`resolveAuditActorFilter` is that statement and its comment is the short
+version of this paragraph.
+
+**A count needs `VACUUM`, not `ANALYZE`.** #105's proof runs `ANALYZE` and says
+`VACUUM` is unnecessary because nothing has been deleted. That is true of the
+statistics and false of the **visibility map**, which only `VACUUM` sets — and
+an index-only scan is only index-*only* when the map says a page is
+all-visible. Until then every index entry costs a heap fetch, the planner
+prices the index above reading the table, and every one of the *totals* above
+came back as a parallel sequential scan of all 150,000 rows. This is finding 2
+wearing different clothes: same cause, different index type, and it bites the
+counts here rather than the search. `tests/scale/audit-filter-scale.test.ts`
+therefore runs `VACUUM ANALYZE audit_logs`, and a deployment that bulk-loads or
+restores this table should let autovacuum catch up before anybody reads a
+filtered total.
+
+**A partial index can carry a column a full one cannot.** `actor_role` is
+deliberately absent from `…_actor_idx`: between `actor_id` and `created_at` it
+would order a chosen person's entries by role before time and put a `Sort` back
+into the common case. But the role branch's own predicate is `actor_id IS
+NULL`, and a partial index absorbs exactly that into its `WHERE` — so
+`…_unattributed_actor_idx` can lead with `municipality_id, actor_role` and
+still close with the reader's order. Before it existed, that branch's total was
+a parallel sequential scan even after `VACUUM`, because every entry the null
+range found needed a heap visit to test the role. It also costs almost nothing
+to maintain: every writer since Phase 5 records an actor, so the set it indexes
+has stopped growing.
+
+### What this proof deliberately does not claim
+
+**The actor roster is O(trail).** `listAuditActors` answers "who appears in this
+trail", which is what §46's actor selector is built from, and PostgreSQL has no
+loose index scan — so a handful of distinct actors still costs a pass over the
+tenant's entries. Two statements rather than one keep that pass inside an index
+(a single `DISTINCT (actor_id, actor_role)` has to read the heap and is
+answered with a sequential scan of *every* tenant's rows), and the suite pins
+both plans and the wall clock against §82's page budget. It is the one read on
+§46's viewer whose cost grows with the trail rather than with the page, and the
+escape hatch when it matters is a recursive-CTE skip scan or a materialized
+roster — neither of which is worth writing before a municipality has millions
+of entries.
 
 ## When a run fails
 

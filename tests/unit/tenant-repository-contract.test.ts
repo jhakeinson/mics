@@ -101,8 +101,15 @@ const SRC_ROOT = join(process.cwd(), "src");
 /** Each entry is a decision, and each says why it is not a tenant predicate. */
 const QUERY_BUILDERS: Record<string, string> = {
   "src/db/tenant-scope.ts": "the tenant predicate itself",
-  "src/modules/audit/repository.ts": "a repository, which applies it",
+  "src/modules/audit/repository.ts":
+    "a repository, which applies it — and the one file holding 1.2's named exception to the *barangay* half: a per-entity history is `tenantOwned` plus the entity, because its caller proved reachability first (ADR-0024, and `listEntityAuditLogs`'s docstring). The trail's two reads at large are `actorScoped`, and the tenant predicate is never a parameter to any of the three",
+  "src/modules/audit/subjects.ts":
+    "a repository, which applies it: what a page of §46's entries is *about* (#106). `audit_logs.entity_id` is a bare uuid with no foreign key, so naming the row it points at means one tenant-scoped query per entity type present on the page — `tenantOwned` for the tables a reader's scope does not divide, and `actorScoped` for `residents`, which it does (§22.1). The predicate is what makes an id naming another municipality's row, or one outside the reader's barangay, resolve to *no name* rather than to a stranger (§15, §79)",
+  "src/modules/audit/platform-subjects.ts":
+    "not a tenant predicate at all, and that is why it is a file of its own (#108). It names the subjects of the entries that belong to *no* municipality — the register's own rows, and a flag's platform-wide default — so its predicate is `isNull(municipality_id)` where `./subjects.ts`'s is `tenantOwned`, and it takes the `PlatformContext` only `platformRoute`'s §21.4 check can produce. Neither file can be handed the other's context, so neither can resolve a name through the other's predicate (§21.4, §29, §61)",
   "src/db/schema/municipality-domains.ts": "a column default, not a query",
+  "src/db/schema/audit-logs.ts":
+    "a partial index predicate, not a query: §46's actor filter has a branch for the entries nobody can be named for, and `audit_logs_unattributed_actor_idx` is partial on exactly that branch's `actor_id is null` — `sql` is how drizzle spells the condition (#107, and `pending-invitations.ts` below for the same shape). It names no tenant and filters no read: the `municipality_id` in that index is a *column of it*, which is the opposite of a predicate written outside `@/db/tenant-scope`",
   "src/db/schema/pending-invitations.ts":
     "a partial index predicate, not a query: the two unique indexes are conditional, and `sql` is how drizzle spells the condition (#66)",
   "src/db/schema/residents.ts":

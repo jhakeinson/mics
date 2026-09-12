@@ -244,7 +244,21 @@ it("indexes audit rows by municipality and by entity (§83)", async () => {
   const definitions = indexes.rows.map((row) => row.indexdef).join("\n");
 
   expect(definitions).toContain("audit_logs_municipality_id_created_at_idx");
-  expect(definitions).toContain("audit_logs_entity_idx");
+  /*
+    §46's per-entity history, **led by the tenant** since #105, and the whole
+    definition rather than the name: the column order is the claim, and an
+    index renamed into place with the columns rearranged would pass a name
+    check. `src/db/schema/audit-logs.ts` argues the shape and
+    `tests/scale/audit-history-scale.test.ts` measures it.
+
+    The predecessor's *absence* is asserted beside it, because dropping
+    `audit_logs_entity_idx` was a decision rather than a side effect.
+  */
+  expect(definitions).toContain(
+    "audit_logs_municipality_entity_idx ON public.audit_logs USING btree " +
+      "(municipality_id, entity_type, entity_id, created_at, id)",
+  );
+  expect(definitions).not.toMatch(/\baudit_logs_entity_idx\b/);
 });
 
 it("declares PRD §55's barangay columns in snake_case (4.1)", async () => {

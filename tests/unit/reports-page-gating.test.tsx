@@ -7,7 +7,7 @@ import type { ApiResult } from "@/lib/api/result";
 import type { MaybeScope } from "@/lib/auth/scope";
 import type { FeatureFlagEvaluation } from "@/modules/feature-flags";
 import type { SessionResolution } from "@/modules/auth";
-import { AUDIT_HISTORY_FLAG } from "@/modules/reports";
+import { ADVANCED_REPORTS_FLAG } from "@/modules/reports";
 
 /**
  * Ticket #54 (PRD §32, §33, §63, §81): the server-rendered half of the gating
@@ -101,11 +101,28 @@ const ENTRY: AuditEntryPayload = {
   entityType: "municipality",
   entityId: SAN_ROQUE_ID,
   action: "municipality.updated",
-  actorId: null,
+  // A Phase 3 entry's shape: a role, and no user row to resolve (#103).
+  actor: { kind: "ROLE_ONLY" },
   actorRole: "org:municipal_admin",
   barangayId: null,
   correlationId: "3f2504e0-4f89-41d3-9a0c-0305e82c3339",
   createdAt: "2026-01-01T00:00:00.000Z",
+  // #106's subject, resolved and decided on the server. A `municipality.*`
+  // entry has neither a name to resolve nor a tenant surface to link to.
+  subject: { kind: "Municipality", name: null, href: null },
+  // Already rendered, because the payload carries no raw diff: the three
+  // columns are labelled and filtered at serialisation (#104).
+  changes: {
+    hasPrevious: true,
+    fields: [
+      {
+        field: "name",
+        label: "Name",
+        previous: { kind: "TEXT", text: "San Roque" },
+        next: { kind: "TEXT", text: "City of San Roque" },
+      },
+    ],
+  },
 };
 
 function signedInWith(
@@ -132,7 +149,7 @@ function signedInWith(
 
 /** The capability, on for this tenant, with whatever §28 configured. */
 function capabilityOn(config: unknown = null): void {
-  flags.available.mockResolvedValue({ key: AUDIT_HISTORY_FLAG, enabled: true, config });
+  flags.available.mockResolvedValue({ key: ADVANCED_REPORTS_FLAG, enabled: true, config });
 }
 
 async function markup(): Promise<string> {
@@ -161,12 +178,12 @@ describe("a municipality the capability is enabled for", () => {
   it("gates on the capability the endpoint gates on", async () => {
     await markup();
 
-    expect(gateCalls).toEqual([AUDIT_HISTORY_FLAG]);
+    expect(gateCalls).toEqual([ADVANCED_REPORTS_FLAG]);
   });
 
   it("reads the endpoint with §28's configured size", async () => {
     flags.available.mockResolvedValue({
-      key: AUDIT_HISTORY_FLAG,
+      key: ADVANCED_REPORTS_FLAG,
       enabled: true,
       config: { recentActivityLimit: 9 },
     });
@@ -260,7 +277,7 @@ describe("the capability on, the actor unauthorized", () => {
 describe("what crosses into the client payload (§32)", () => {
   it("is the evaluated values and nothing else", async () => {
     flags.available.mockResolvedValue({
-      key: AUDIT_HISTORY_FLAG,
+      key: ADVANCED_REPORTS_FLAG,
       enabled: true,
       // A row carrying the rollout's role targeting and a parameter the
       // browser has no business seeing.
@@ -282,7 +299,7 @@ describe("what crosses into the client payload (§32)", () => {
 
     const serialized = JSON.stringify(props);
 
-    for (const forbidden of [AUDIT_HISTORY_FLAG, "roles", "config", "enabled"]) {
+    for (const forbidden of [ADVANCED_REPORTS_FLAG, "roles", "config", "enabled"]) {
       expect(serialized).not.toContain(forbidden);
     }
   });

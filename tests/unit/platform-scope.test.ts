@@ -74,6 +74,11 @@ describe("a platform permission", () => {
       "municipality.user.invite",
       "platform.feature_flag.read",
       "platform.feature_flag.update",
+      // §46's platform trail (#108). In the `platform.*` family because the
+      // surface is platform-wide — its row set is the entries that belong to no
+      // municipality — and deliberately not §21.3's `org:audit:read`, which is
+      // a member's grant over the trail of the tenant the hostname resolved.
+      "platform.audit.read",
     ]);
   });
 

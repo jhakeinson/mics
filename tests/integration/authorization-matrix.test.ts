@@ -5,7 +5,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import {
   auditLogs,
   barangays,
-  featureFlags,
   municipalities,
   systemSettings,
   users,
@@ -183,7 +182,6 @@ type MaybeScope = import("@/lib/auth/scope").MaybeScope;
 type ScopedRequestContext = import("@/lib/auth/tenant-request-context").ScopedRequestContext;
 type TenantRequestContext = import("@/lib/auth/tenant-request-context").TenantRequestContext;
 const { writeAuditLog } = await import("@/modules/audit");
-const { AUDIT_HISTORY_FLAG } = await import("@/modules/reports");
 const { uuidV7 } = await import("@/lib/utils/uuid");
 const { GET: AUDIT_LIST } = await import("@/app/api/audit-logs/route");
 const { GET: AUDIT_READ } = await import("@/app/api/audit-logs/[id]/route");
@@ -814,7 +812,12 @@ async function rebuildBarangays(): Promise<void> {
 
 /** Audit rows written through the real writer, so the denials run on real rows. */
 async function rebuildAuditTrail(): Promise<void> {
-  await db.delete(auditLogs);
+  // `truncate` rather than `delete`: the trail is append-only in the database
+  // as well as in the code, and a `delete` is refused by the trigger
+  // `0018_audit_logs_append_only.sql` puts on the table (#109,
+  // CODING_STANDARDS 4.6). Resetting a fixture is the one thing `TRUNCATE` is
+  // deliberately still allowed to do.
+  await db.execute(sql`truncate table ${auditLogs} cascade`);
 
   const write = (municipalityId: string, action: string, barangayId: string | null) =>
     writeAuditLog(
@@ -891,16 +894,6 @@ beforeAll(async () => {
       return row!.id;
     }),
   );
-
-  // The audit trail is gated on §54's capability, and the seed leaves every
-  // flag off (CODING_STANDARDS 5.2). This file is about *authorization*, so the
-  // capability is switched on platform-wide and every refusal below is one the
-  // flag did not lift — that the gate itself refuses is
-  // `tests/integration/feature-flag-gating.test.ts`.
-  await db
-    .update(featureFlags)
-    .set({ enabled: true })
-    .where(eq(featureFlags.key, AUDIT_HISTORY_FLAG));
 });
 
 beforeEach(async () => {

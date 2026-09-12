@@ -3,30 +3,29 @@ import { z } from "zod";
 import type { FeatureFlagKey } from "@/lib/feature-flags/registry";
 
 /**
- * The capability Phase 4 gates on, and the parameters it runs with (PRD §28,
- * §53, §88).
+ * The capability §53's reports are gated on, and the parameters it runs with
+ * (PRD §28, §53, §88; ADR-0013, ADR-0023).
  *
- * Phase 4 ships no module of its own, so the flag seam is proved on the one
- * capability that already exists end to end: the municipality's own history of
- * what changed. Of §88's five keys `advanced_reports` is the one whose subject
- * that is — §53's required reports include "recently registered residents" and
- * "recently modified residents", which is the audit trail read as reporting
- * depth — and it is the registry's `delegable: true`, so §36's administration
- * can switch it on for one municipality and leave it off for the next, which
- * is what the demonstration needs.
+ * Of §88's five keys `advanced_reports` is the one whose subject §53's reports
+ * are — "recently registered residents" and "recently modified residents" are
+ * reporting depth over the municipality's own history — and it is the
+ * registry's `delegable: true`, so §36's administration can switch it on for
+ * one municipality and leave it off for the next.
  *
- * Declared here rather than at either call site because two surfaces are gated
- * on it and must not disagree: `GET /api/audit-logs` and `/api/audit-logs/[id]`
- * refuse without it, and `/reports` omits itself without it. When Phase 10
- * builds the reports proper they gate on this same constant, and the audit
- * trail's own history view (Phase 8) will take whichever flag §88 gives it —
- * the gate moves, the seam does not.
+ * **It gates `/reports` and its recent-activity panel, and nothing else.** It
+ * gated `GET /api/audit-logs` too until #102 ungated the trail (ADR-0023), and
+ * the name it carried while it did — `AUDIT_HISTORY_FLAG` — went with the gate.
+ * What stayed is the page-level half of #54's demonstration, which is where it
+ * was always going to live once Phase 10 builds the reports proper: they gate
+ * on this same constant, and this note is the last time the gate moves.
  *
- * Free of the database and of the OpenFeature SDK: the config contract is what
- * the browser's evaluated `limit` is derived from, and this file is the one
- * both the route and the page read (CODING_STANDARDS 6.6, 2.4).
+ * Declared here rather than at its call sites because the surface and its
+ * browser spec must not disagree about which key they mean, and free of the
+ * database and of the OpenFeature SDK: the config contract is what the
+ * browser's evaluated `limit` is derived from, and this file is the one both
+ * the page and the Playwright harness read (CODING_STANDARDS 6.6, 2.4).
  */
-export const AUDIT_HISTORY_FLAG = "advanced_reports" satisfies FeatureFlagKey;
+export const ADVANCED_REPORTS_FLAG = "advanced_reports" satisfies FeatureFlagKey;
 
 /**
  * How many recent events the surface shows when the flag's `config` says

@@ -6,12 +6,66 @@
 export type { AuditRequestContext } from "./context";
 export { platformAuditContext } from "./platform-context";
 export { buildAuditDiff, type AuditDiff, type AuditRecord } from "./diff";
+/**
+ * The presentation layer, re-exported for server callers only. A `"use client"`
+ * component must import `@/modules/audit/contract` directly — this barrel
+ * re-exports the repository and the database with it (CODING_STANDARDS 6.6,
+ * `tests/unit/client-server-boundary.test.ts`).
+ */
+export {
+  renderAuditChanges,
+  auditActionLabel,
+  auditActionSummary,
+  auditActorRoleLabel,
+  auditEntityLabel,
+  AUDIT_ACTIONS,
+  AUDIT_ACTION_PRESENTATIONS,
+  AUDIT_ENTITIES,
+  AUDIT_ENTITY_TYPES,
+  type AuditAction,
+  type AuditActionPresentation,
+  type AuditAudience,
+  type AuditChangeSource,
+  type AuditEntityPresentation,
+  type AuditEntityType,
+  type AuditFieldKind,
+  type AuditFieldPresentation,
+  type RenderedAuditDiff,
+  type RenderedAuditField,
+  type RenderedValue,
+} from "./contract";
 export { writeAuditLog, type AuditEvent } from "./writer";
 export {
+  auditTrailConditions,
   findAuditLog,
+  listAuditActors,
   listAuditLogs,
-  DEFAULT_PAGE_SIZE,
-  MAX_PAGE_SIZE,
+  listEntityAuditLogs,
+  /**
+   * The platform trail's read (#108). Beside the tenant's three rather than in
+   * a surface of its own: they share `AuditEntry`, and a second barrel would be
+   * a second place to forget that the trail has no update and no delete.
+   */
+  listPlatformAuditActors,
+  listPlatformAuditLogs,
+  type AuditActor,
+  type AuditActorOption,
+  type AuditEntityHistory,
   type AuditEntry,
   type AuditLogPage,
+  type AuditPageWindow,
+  type AuditSubject,
 } from "./repository";
+export { resolveAuditSubjects } from "./subjects";
+export { resolvePlatformAuditSubjects } from "./platform-subjects";
+/**
+ * The window's schema, re-exported for server callers only, for the reason
+ * above: a `"use client"` pager must import `@/modules/audit/list-contract`
+ * directly.
+ */
+export {
+  auditTrailQuery,
+  DEFAULT_PAGE_SIZE,
+  MAX_PAGE_SIZE,
+  type AuditTrailQuery,
+} from "./list-contract";

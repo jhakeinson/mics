@@ -4,10 +4,11 @@ import { db } from "@/db/client";
 import { apiSuccess } from "@/lib/api/response";
 import { apiRoute } from "@/lib/api/route";
 import { AppError } from "@/lib/errors/app-error";
-import { findAuditLog } from "@/modules/audit";
+import { findAuditLog, resolveAuditSubjects } from "@/modules/audit";
 
 import { requireAuditReader } from "../authorize";
 import { auditEntryPayload } from "../payload";
+import { auditReader } from "../reader";
 
 /**
  * One audit event of the tenant's own (PRD §46).
@@ -27,7 +28,7 @@ const idSchema = z.uuid();
 
 export const GET = apiRoute(
   async (context, _request, routeContext: RouteContext<"/api/audit-logs/[id]">) => {
-    const scoped = await requireAuditReader(context);
+    const scoped = requireAuditReader(context);
 
     const id = idSchema.parse((await routeContext.params).id);
     const entry = await findAuditLog(scoped, db, id);
@@ -41,6 +42,13 @@ export const GET = apiRoute(
       });
     }
 
-    return apiSuccess(auditEntryPayload(entry));
+    // The same resolution the list uses, over a page of one, so the two
+    // surfaces cannot name — or link — the same row differently (#106).
+    const [subjects, reader] = await Promise.all([
+      resolveAuditSubjects(scoped, db, [entry]),
+      auditReader(scoped),
+    ]);
+
+    return apiSuccess(auditEntryPayload(entry, reader, subjects.get(entry.id) ?? null));
   },
 );

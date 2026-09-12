@@ -9,7 +9,7 @@ import { serverApiFetch } from "@/lib/api/server-fetch";
 import { isTenantRequestContext } from "@/lib/auth/tenant-request-context";
 import { resolveRequestContext } from "@/modules/auth";
 import { availableFeature } from "@/modules/feature-flags";
-import { AUDIT_HISTORY_FLAG, recentActivityLimit } from "@/modules/reports";
+import { ADVANCED_REPORTS_FLAG, recentActivityLimit } from "@/modules/reports";
 
 import { RecentActivity } from "./recent-activity";
 
@@ -84,7 +84,7 @@ async function reportsAccess(): Promise<ReportsAccess | null> {
   }
 
   const { context } = resolution;
-  const evaluation = await availableFeature(context, AUDIT_HISTORY_FLAG);
+  const evaluation = await availableFeature(context, ADVANCED_REPORTS_FLAG);
 
   if (evaluation === null) {
     return null;

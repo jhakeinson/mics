@@ -30,6 +30,15 @@ client-supplied header is untrusted input, never a tenant.
 barangay-scoped query additionally by `barangay_id` (§61). A query with no
 tenant predicate is a cross-tenant leak waiting for a stray id.
 
+The `municipality_id` half has no exception. The `barangay_id` half has exactly
+one, and it is named here so a reviewer can tell it from a lapse: a query whose
+caller has **already** resolved the subject under the actor's scope, and
+answered a not-found indistinguishable from a record that does not exist, may
+narrow by that subject alone. `listEntityAuditLogs` in
+`src/modules/audit/repository.ts` is the only such query today —
+ADR-0024 is the decision and the function's docstring is the local argument. A
+second one is a new entry here, in the same diff, or it is a defect.
+
 1.3 **MUST** pass both a permission check and a scope check before a mutation
 (§22.1). The permission answers *may this user do this at all*; the scope
 answers *to which rows*. One without the other is not authorization.
@@ -126,8 +135,19 @@ connection. `DATABASE_URL` is pooled for request-time queries;
 `deletion_reason`, status `ARCHIVED` (§47). A hard `DELETE` on tenant data
 needs an explicit reason in review.
 
-4.6 **MUST NOT** update or delete an audit row through application code (§46).
-Audit is append-only.
+4.6 **MUST NOT** update, delete or truncate an audit row through application
+code (§46). Audit is append-only. **A mislabelled or mistaken entry is
+corrected by appending a compensating entry, never by editing the one that
+recorded the mistake** — the trail is a record of what was done, including what
+was done wrongly, and an edit destroys the only evidence that it was. The
+database refuses the edit as well: `0018_audit_logs_append_only.sql` revokes
+`UPDATE` and `DELETE` on `audit_logs` and puts a statement-level trigger behind
+the revocation, because a superuser bypasses a revoked grant and the local and
+CI databases both run as one. `TRUNCATE` is covered by neither and by the
+source scan alone, which is why it is in the rule above. That migration's
+comment is the honest account of what each layer does and does not cover;
+`tests/unit/audit-append-only-contract.test.ts` and
+`tests/integration/audit-append-only.test.ts` are the proof (#109).
 
 4.7 **PREFER** paginating in the database. Fetching a tenant's rows and slicing
 in memory fails at the scale §82 specifies, and returns rows the user may not

@@ -113,6 +113,27 @@
       "when": 1789156614386,
       "tag": "0017_resident_merge",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1789217295759,
+      "tag": "0018_audit_logs_append_only",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1789225222608,
+      "tag": "0019_audit_logs_entity_history_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1789234834506,
+      "tag": "0020_audit_logs_filter_indexes",
+      "breakpoints": true
     }
   ]
 }

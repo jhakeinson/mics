@@ -1,3 +1,8 @@
+// §46's own pairing, from the trail's authorizer rather than a copy of the
+// permission: the section this decides is a history the audit route refuses
+// independently, and two spellings of the rule would offer a heading whose
+// every read comes back 403 (CODING_STANDARDS 1.3, 1.6).
+import { mayReadAuditHistory } from "@/app/api/audit-logs/authorize";
 import {
   mayArchiveResidents,
   mayEditResidents,
@@ -93,6 +98,23 @@ export type ResidentRegistryAccess = {
    * had it applied one (CODING_STANDARDS 1.6).
    */
   readonly municipalityWide: boolean;
+  /**
+   * Whether §46's change history is a section on a resident's page for them
+   * (§21.3's `org:audit:read`, §22.1; #105).
+   *
+   * **Both grants, because the section is both things.** `mayReadResidents` is
+   * the record, `mayReadAuditHistory` is the trail, and
+   * `requireResidentHistoryReader` requires exactly the same pair of the route
+   * behind it — so the page cannot offer a history the endpoint refuses, nor
+   * withhold one it would answer.
+   *
+   * It is what makes a **barangay employee** meet no history at all rather
+   * than an empty one: §21.3 gives them `org:resident:read` and not
+   * `org:audit:read`, so they read the record and are offered nothing about
+   * who changed it. Absent rather than disabled, and the endpoint refuses them
+   * independently either way (§63, CODING_STANDARDS 1.6).
+   */
+  readonly mayReadHistory: boolean;
 };
 
 /**
@@ -139,5 +161,6 @@ export async function residentRegistryAccess(): Promise<ResidentRegistryAccess |
     mayRestore: mayRestoreResidents(context),
     maySearchMobileNumber: maySeeMobileNumber(context),
     municipalityWide: context.scope?.kind === "MUNICIPALITY",
+    mayReadHistory: mayReadResidents(context) && mayReadAuditHistory(context),
   };
 }

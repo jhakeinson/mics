@@ -1,0 +1,50 @@
+-- §46's filters, as indexes (PRD §46, §52, §82, §83; #107).
+--
+-- Four, each led by `municipality_id` for the reason
+-- `0019_audit_logs_entity_history_index.sql` gives and closed by
+-- `created_at, id` for the same one: every read of this table carries the
+-- tenant predicate and may not be written without one (§61,
+-- CODING_STANDARDS 1.2), and the trail has exactly one order — newest first,
+-- tiebroken by a UUID v7 that sorts by mint time (ADR-0003). Ascending
+-- columns, because `ORDER BY created_at DESC, id DESC` points both legs the
+-- same way and PostgreSQL reads the index backwards for it with no sort.
+--
+-- `…_actor_idx` serves the actor filter's first branch: `actor_id = <uuid>`,
+-- for somebody the users mirror can name. `actor_role` is deliberately not a
+-- column of it; between `actor_id` and `created_at` it would order a chosen
+-- actor's entries by role before time and put the `Sort` back.
+--
+-- `…_unattributed_actor_idx` serves the second: §46's entries nobody can be
+-- named for, matched by the capacity they recorded. **Partial**, because the
+-- branch's predicate *is* `actor_id is null` — so the null test is the set the
+-- index is over rather than a column it carries, which is what makes
+-- `actor_role` affordable here and not above. It costs a write on almost
+-- nothing while the trail grows: every writer since Phase 5 records an actor,
+-- so it covers Phase 3's `branding.updated` rows and whatever §37's unattended
+-- jobs write later. Without it the role branch's *count* was a parallel
+-- sequential scan of every tenant's rows, which is the plan the scale proof
+-- read before this index existed.
+--
+-- `…_action_idx` serves "show me every archival". No composite with
+-- `entity_type`: §37's names are `<subject>.<verb>`, so an action all but
+-- determines its type already, and the type alone is served by
+-- `audit_logs_municipality_entity_idx`'s leading pair.
+--
+-- `…_barangay_idx` is the index §83 asked for on `barangay_id` and that the
+-- column's own comment deferred "until it stops being uniformly null". It has:
+-- seven writers populate it now that Phase 5's barangays exist. It earns its
+-- write cost twice over — once for a municipality-wide reader narrowing to one
+-- unit, and once for a **barangay-scoped** reader, whose every read carries
+-- `barangay_id = <theirs>` from `actorScoped` (§22.1, §61) and until now had no
+-- index covering it at all.
+--
+-- `src/db/schema/audit-logs.ts` is the argument for each shape, and
+-- `tests/scale/audit-filter-scale.test.ts` is the plan they claim — including
+-- the one finding this migration's author had to learn: an index-only scan is
+-- only index-*only* once the visibility map is set, so a freshly loaded table
+-- needs `VACUUM` and not merely `ANALYZE` before its counts stop being
+-- sequential scans (`docs/runbooks/scale-proof.md`).
+CREATE INDEX "audit_logs_municipality_actor_idx" ON "audit_logs" USING btree ("municipality_id","actor_id","created_at","id");--> statement-breakpoint
+CREATE INDEX "audit_logs_unattributed_actor_idx" ON "audit_logs" USING btree ("municipality_id","actor_role","created_at","id") WHERE "audit_logs"."actor_id" is null;--> statement-breakpoint
+CREATE INDEX "audit_logs_municipality_action_idx" ON "audit_logs" USING btree ("municipality_id","action","created_at","id");--> statement-breakpoint
+CREATE INDEX "audit_logs_municipality_barangay_idx" ON "audit_logs" USING btree ("municipality_id","barangay_id","created_at","id");

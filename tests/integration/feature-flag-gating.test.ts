@@ -11,19 +11,37 @@ import { ROLE_TARGETING_KEY } from "@/lib/feature-flags/targeting";
  * on the real route handler over the real provider over real rows.
  *
  * Two properties, and they are the two halves of §33 that the rest of the
- * platform will lean on:
+ * platform leans on:
  *
  * * A capability the tenant does not have is *unavailable* — the endpoint
  *   answers as though it were not there, for the municipality it is off for,
  *   while the other municipality is untouched.
  * * A capability the tenant *does* have grants nothing. The flag being on
- *   leaves every refusal above it exactly as it was: an actor without
- *   `org:audit:read` is denied, and an actor with no data scope is denied
+ *   leaves every refusal above it exactly as it was: an actor without the
+ *   permission is denied, and an actor with no data scope is denied
  *   (CODING_STANDARDS 1.5, 1.3, 1.4, 8.2).
  *
- * The endpoint is `/api/audit-logs`, which existed and was authorized before
- * this ticket — that is the point: the flag was added *beside* its
- * authorization, not in place of it. Clerk is the one thing faked, the shape
+ * **The endpoint is incidental and should read as incidental.** What is under
+ * test is §33's order — tenant, then permission, then scope, then capability —
+ * and not §44's queue, which `tests/integration/duplicate-review-queue.test.ts`
+ * owns. The endpoints here are `/api/duplicates` and
+ * `/api/duplicates/[id]/decision` because they are gated on
+ * `duplicate_detection` end to end and were authorized before that gate
+ * existed — which is the point: the flag was added *beside* their
+ * authorization, not in place of it.
+ *
+ * Until #102 this file was written against `/api/audit-logs`, which is now
+ * ungated (ADR-0023): the proof moved to a capability that is still gated
+ * rather than being weakened to fit. The page-level half of #54's
+ * demonstration did not move — `tests/e2e/feature-flag-gating.spec.ts` still
+ * browses `/reports`, still behind `advanced_reports`.
+ *
+ * `duplicate_detection` carries two properties this needs and keeps: it is the
+ * registry's `delegable: true`, so §36's administration can switch it on for
+ * one municipality and leave it off for the next, and it defaults `false`
+ * (CODING_STANDARDS 5.2), so "off" is the seeded state rather than a fixture.
+ *
+ * Clerk is the one thing faked, the shape
  * `tests/integration/feature-flag-route.test.ts` uses, because there is no
  * Clerk instance in the test environment.
  */
@@ -91,9 +109,9 @@ const { seed, DEMO_MUNICIPALITIES } = await import("@/db/seed");
 const { trustedRequestHeaders } = await import("@/proxy");
 const { currentScopeKey } = await import("@/lib/api/server-fetch");
 const { SCOPE_KEY_PARAM } = await import("@/lib/api/scope-key");
-const { AUDIT_HISTORY_FLAG } = await import("@/modules/reports");
-const { GET } = await import("@/app/api/audit-logs/route");
-const { GET: GET_ENTRY } = await import("@/app/api/audit-logs/[id]/route");
+const { DUPLICATE_DETECTION_FLAG } = await import("@/modules/duplicates");
+const { GET } = await import("@/app/api/duplicates/route");
+const { POST: DECIDE } = await import("@/app/api/duplicates/[id]/decision/route");
 const { mirrorMembership } = await import("../helpers/mirror");
 
 const CORRELATION_ID = "3f2504e0-4f89-41d3-9a0c-0305e82c3339";
@@ -104,20 +122,27 @@ const SAN_ROQUE_HOST = "sanroque.localhost:3000";
 const EXAMPLE_CITY_HOST = "examplecity.localhost:3000";
 
 const MUNICIPAL_ADMIN = "org:municipal_admin";
+const MUNICIPAL_EMPLOYEE = "org:municipal_employee";
 const BARANGAY_EMPLOYEE = "org:barangay_employee";
 
-const AUDIT_READ = "org:audit:read";
+const DUPLICATE_READ = "org:duplicate:read";
+const DUPLICATE_REVIEW = "org:duplicate:review";
 
 /** `.env.test` declares this deployment as `test` (§30). */
 const ENVIRONMENT = "test";
 
-const PATH = "/api/audit-logs";
+const PATH = "/api/duplicates";
+
+/** An id no candidate has. Nothing here reaches a lookup, by design. */
+const SOME_CANDIDATE = "0192f0e1-4c2a-7f3b-8a11-0000000000a1";
+
+const DECISION_PATH = `${PATH}/${SOME_CANDIDATE}/decision`;
 
 let sanRoqueId = "";
 let exampleCityId = "";
 
 type ApiBody = {
-  data?: { entries: { id: string }[]; limit: number; offset: number };
+  data?: { candidates: { id: string }[]; total: number; limit: number; offset: number };
   error?: { code: string; message: string; correlationId: string };
 };
 
@@ -144,7 +169,7 @@ function beginRequest(host: string): void {
 async function signInAt(
   host: string,
   orgId: string,
-  { role = MUNICIPAL_ADMIN, permissions = [AUDIT_READ] } = {},
+  { role = MUNICIPAL_ADMIN, permissions = [DUPLICATE_READ, DUPLICATE_REVIEW] } = {},
 ): Promise<void> {
   beginRequest(host);
   clerk.session = {
@@ -164,9 +189,9 @@ async function signInAt(
   });
 }
 
-/** The URL a read arrives at, carrying ADR-0004's scope key. */
-async function readUrl(): Promise<URL> {
-  const url = new URL(`http://${request.headers.get("host")}${PATH}`);
+/** The URL a request arrives at, carrying ADR-0004's scope key. */
+async function urlFor(path: string): Promise<URL> {
+  const url = new URL(`http://${request.headers.get("host")}${path}`);
   const key = await currentScopeKey();
 
   if (key !== null) {
@@ -176,7 +201,26 @@ async function readUrl(): Promise<URL> {
   return url;
 }
 
-const read = async () => GET(new Request(await readUrl()));
+/** Opening §44's queue. */
+const read = async () => GET(new Request(await urlFor(PATH)));
+
+/**
+ * Recording a decision against a candidate — the second path into the same
+ * capability, behind a second permission.
+ *
+ * The id and the body are always the same because nothing here reaches either:
+ * every refusal this file asserts on this route happens before they are
+ * parsed, which is the ordering under test (§33, CODING_STANDARDS 7.2).
+ */
+const decide = async () =>
+  DECIDE(
+    new Request(await urlFor(DECISION_PATH), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ decision: "CONFIRMED_DUPLICATE" }),
+    }),
+    { params: Promise.resolve({ id: SOME_CANDIDATE }) },
+  );
 
 const bodyOf = async (response: Response) => (await response.json()) as ApiBody;
 
@@ -187,7 +231,7 @@ const bodyOf = async (response: Response) => (await response.json()) as ApiBody;
  */
 function override(municipalityId: string, enabled: boolean, config: unknown = null) {
   return db.insert(featureFlags).values({
-    key: AUDIT_HISTORY_FLAG,
+    key: DUPLICATE_DETECTION_FLAG,
     municipalityId,
     environment: ENVIRONMENT,
     enabled,
@@ -252,7 +296,7 @@ describe("the flag decides whether the endpoint is there (§33)", () => {
     const response = await read();
 
     expect(response.status).toBe(200);
-    expect((await bodyOf(response)).data?.entries).toEqual([]);
+    expect((await bodyOf(response)).data?.candidates).toEqual([]);
   });
 
   it("is unavailable for the municipality it is off for, and unchanged for the other", async () => {
@@ -281,7 +325,7 @@ describe("the flag decides whether the endpoint is there (§33)", () => {
     await db
       .update(featureFlags)
       .set({ enabled: true })
-      .where(eq(featureFlags.key, AUDIT_HISTORY_FLAG));
+      .where(eq(featureFlags.key, DUPLICATE_DETECTION_FLAG));
     await override(sanRoqueId, false);
 
     await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG);
@@ -289,16 +333,17 @@ describe("the flag decides whether the endpoint is there (§33)", () => {
     expect((await read()).status).toBe(404);
   });
 
-  it("takes the whole trail with it, not only the list (§62)", async () => {
-    // Both audit routes go through one authorizer, so a capability that is
-    // absent is absent by id as well. An endpoint that stayed reachable by id
-    // would be the gap the seam exists to close.
+  it("takes the whole capability with it, not only the list (§62)", async () => {
+    // Every path into the queue goes through one of `authorize.ts`'s
+    // authorizers, so a capability that is absent is absent for the decision
+    // as well. A write that stayed reachable while its list was gone would be
+    // the gap the seam exists to close.
     await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG);
 
-    const response = await GET_ENTRY(new Request(await readUrl()), {
-      params: Promise.resolve({ id: "0192f0e1-4c2a-7f3b-8a11-0000000000a1" }),
-    });
+    const response = await decide();
 
+    // The capability is checked before the id and the body are parsed, so the
+    // refusal cannot depend on either (CODING_STANDARDS 7.2).
     expect(response.status).toBe(404);
     expect((await bodyOf(response)).error?.code).toBe("FEATURE_DISABLED");
   });
@@ -319,7 +364,7 @@ describe("the flag grants nothing (§33, CODING_STANDARDS 1.5)", () => {
     await override(sanRoqueId, true);
   });
 
-  it("still denies an actor who does not hold org:audit:read", async () => {
+  it("still denies an actor who does not hold org:duplicate:read", async () => {
     await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG, { permissions: [] });
 
     const response = await read();
@@ -332,13 +377,33 @@ describe("the flag grants nothing (§33, CODING_STANDARDS 1.5)", () => {
   });
 
   it("still denies an actor holding a neighbouring permission", async () => {
-    // Administering the flags is not reading the trail, and holding both
-    // feature-flag grants is not holding `org:audit:read` (§21.3).
+    // Administering the flags is not using the queue, and holding both
+    // feature-flag grants is not holding `org:duplicate:read` (§21.3).
     await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG, {
       permissions: ["org:feature_flag:read", "org:feature_flag:update"],
     });
 
     expect((await read()).status).toBe(403);
+  });
+
+  it("still denies the decision to a municipal employee the queue is open to", async () => {
+    // §21.3's sharpest statement that the flag grants nothing: a municipal
+    // employee holds `org:duplicate:read` and not `org:duplicate:review`
+    // (`src/lib/authorization/role-matrix.ts`), so with the capability fully
+    // on for this municipality the *same actor on the same pair* reads the
+    // queue and is refused the judgement. One capability, two permissions, and
+    // the flag decides neither.
+    await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG, {
+      role: MUNICIPAL_EMPLOYEE,
+      permissions: [DUPLICATE_READ],
+    });
+
+    expect((await read()).status).toBe(200);
+
+    const response = await decide();
+
+    expect(response.status).toBe(403);
+    expect((await bodyOf(response)).error?.code).toBe("FORBIDDEN");
   });
 
   it("still denies an actor whose role reaches no rows (CODING_STANDARDS 1.4)", async () => {
@@ -347,7 +412,7 @@ describe("the flag grants nothing (§33, CODING_STANDARDS 1.5)", () => {
     // does not widen it.
     await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG, {
       role: BARANGAY_EMPLOYEE,
-      permissions: [AUDIT_READ],
+      permissions: [DUPLICATE_READ, DUPLICATE_REVIEW],
     });
 
     expect((await read()).status).toBe(403);
@@ -380,14 +445,14 @@ describe("the flag grants nothing (§33, CODING_STANDARDS 1.5)", () => {
 describe("§27's targeting narrows the capability, never the permission", () => {
   it("makes the endpoint unavailable to a role the rollout leaves out", async () => {
     // On for the municipality, targeted at the administrator alone. The
-    // employee holds `org:audit:read` and is refused because the capability is
-    // not there for them — not because of anything about their permissions.
+    // employee holds `org:duplicate:read` and is refused because the capability
+    // is not there for them — not because of anything about their permissions.
     await override(sanRoqueId, true, { [ROLE_TARGETING_KEY]: [MUNICIPAL_ADMIN] });
 
     await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG, { role: MUNICIPAL_ADMIN });
     expect((await read()).status).toBe(200);
 
-    await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG, { role: "org:municipal_employee" });
+    await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG, { role: MUNICIPAL_EMPLOYEE });
     const refused = await read();
 
     expect(refused.status).toBe(404);

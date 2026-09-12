@@ -14,6 +14,7 @@ export {
 export {
   assignPlatformSubdomain,
   MUNICIPALITY_DOMAIN_ASSIGNED,
+  MUNICIPALITY_DOMAIN_ENTITY_TYPE,
   type PlatformSubdomainAssignment,
 } from "./assignment";
 export {
