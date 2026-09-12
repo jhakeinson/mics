@@ -40,6 +40,24 @@ export const PLATFORM_PERMISSIONS = [
   "municipality.user.invite",
   "platform.feature_flag.read",
   "platform.feature_flag.update",
+  /**
+   * Reading §46's entries that belong to no municipality (#108).
+   *
+   * In the `platform.*` family and not the `municipality.*` one, by the
+   * distinction the two families are drawn on above: `municipality.read` names
+   * *one* municipality and answers a question about it, while this is a
+   * platform-wide surface whose row set is defined by there being no
+   * municipality on the row at all. It is nobody's tenant's trail, so no
+   * `municipality.*` grant could be the right one to hold.
+   *
+   * Deliberately not §21.3's `org:audit:read`, and the pair is §21.4's own
+   * example: that permission is a member's grant over the trail of the tenant
+   * the *hostname* resolved, and a token carrying it can never authorize this
+   * read. `platformRoute` refuses a request that arrived with a tenant before
+   * the grant is even consulted, so the two surfaces cannot be reached with
+   * each other's credentials.
+   */
+  "platform.audit.read",
 ] as const;
 
 export type PlatformPermission = (typeof PLATFORM_PERMISSIONS)[number];

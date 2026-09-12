@@ -39,6 +39,12 @@ export {
   findAuditLog,
   listAuditLogs,
   listEntityAuditLogs,
+  /**
+   * The platform trail's read (#108). Beside the tenant's three rather than in
+   * a surface of its own: they share `AuditEntry`, and a second barrel would be
+   * a second place to forget that the trail has no update and no delete.
+   */
+  listPlatformAuditLogs,
   type AuditActor,
   type AuditEntityHistory,
   type AuditEntry,
@@ -47,6 +53,7 @@ export {
   type AuditSubject,
 } from "./repository";
 export { resolveAuditSubjects } from "./subjects";
+export { resolvePlatformAuditSubjects } from "./platform-subjects";
 /**
  * The window's schema, re-exported for server callers only, for the reason
  * above: a `"use client"` pager must import `@/modules/audit/list-contract`
