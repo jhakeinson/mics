@@ -245,14 +245,14 @@ it("indexes audit rows by municipality and by entity (§83)", async () => {
 
   expect(definitions).toContain("audit_logs_municipality_id_created_at_idx");
   /*
-    §46's per-entity history, **led by the tenant** since #105. The predecessor
-    `audit_logs_entity_idx` was `(entity_type, entity_id)` with no municipality
-    column, which made it a suffix of every query that exists rather than a
-    prefix of any — every read of this table carries the tenant predicate
-    (§61, CODING_STANDARDS 1.2). Its absence is asserted as well as this one's
-    presence: an index kept beside this one would be a write on every row of an
-    append-only table for a plan the standards say must never be produced, and
-    `tests/scale/audit-history-scale.test.ts` measures what the new shape buys.
+    §46's per-entity history, **led by the tenant** since #105, and the whole
+    definition rather than the name: the column order is the claim, and an
+    index renamed into place with the columns rearranged would pass a name
+    check. `src/db/schema/audit-logs.ts` argues the shape and
+    `tests/scale/audit-history-scale.test.ts` measures it.
+
+    The predecessor's *absence* is asserted beside it, because dropping
+    `audit_logs_entity_idx` was a decision rather than a side effect.
   */
   expect(definitions).toContain(
     "audit_logs_municipality_entity_idx ON public.audit_logs USING btree " +

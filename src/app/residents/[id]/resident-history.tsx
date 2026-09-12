@@ -275,12 +275,15 @@ function HistoryEntry({ entry }: { entry: AuditEntryPayload }) {
 function HistoryPagination({
   history,
   href,
+  query,
 }: {
   history: ResidentHistoryPayload;
-  /** The record's own page, which the offset is appended to. A parameter
-   * rather than a relative `?offset=…`, which would resolve against whatever
-   * page happened to render this and be right by accident. */
+  /** The record's own path, which the window is appended to. A parameter
+   * rather than a relative `?historyOffset=…`, which would resolve against
+   * whatever page happened to render this and be right by accident. */
   href: string;
+  /** The address's other parameters, carried through — see `historyParams`. */
+  query: HistoryAddress;
 }) {
   const first = history.offset + 1;
   const last = history.offset + history.entries.length;
@@ -308,7 +311,7 @@ function HistoryPagination({
                 anyway, but a link whose address does not mean what it says is a
                 link that lies about where it goes. */}
             <Link
-              href={`${href}${historyParams(Math.max(history.offset - history.limit, 0))}`}
+              href={`${href}${historyParams(query, Math.max(history.offset - history.limit, 0))}`}
             >
               Newer changes
             </Link>
@@ -316,7 +319,7 @@ function HistoryPagination({
         ) : null}
         {hasNext ? (
           <Button asChild variant="outline" size="sm">
-            <Link href={`${href}${historyParams(last)}`}>Older changes</Link>
+            <Link href={`${href}${historyParams(query, last)}`}>Older changes</Link>
           </Button>
         ) : null}
       </div>
@@ -329,23 +332,63 @@ function HistoryPagination({
  *
  * Named for the section rather than `offset`, because the resident's page is
  * not a list and a bare `offset` there would read as if it paged the record.
- *
- * Omitted at zero, as §56's roster omits it: the first page's address is the
- * bare record, so a link back to the top of the history and the link in a
- * navigation are the same URL.
  */
 export const HISTORY_OFFSET_PARAM = "historyOffset";
 
-function historyParams(offset: number): string {
-  return offset === 0 ? "" : `?${HISTORY_OFFSET_PARAM}=${offset}`;
+/** The record's address, as Next hands its `searchParams` over. */
+export type HistoryAddress = Record<string, string | string[] | undefined>;
+
+/**
+ * One of the section's links: the address it was reached at, with the window
+ * moved.
+ *
+ * **The rest of the address is carried through rather than dropped**, which is
+ * what makes this a link within the page instead of a link to a fresh one. The
+ * record's page happens to carry no other parameter today; the first one added
+ * to it would otherwise be silently discarded by paging the history, and that
+ * is a bug nobody would look for here.
+ *
+ * The offset is omitted at zero, as §56's roster omits it: the first page's
+ * address is the bare record, so a link back to the top of the history and the
+ * link in a navigation are the same URL.
+ */
+function historyParams(query: HistoryAddress, offset: number): string {
+  const params = new URLSearchParams();
+
+  for (const [name, value] of Object.entries(query)) {
+    if (name === HISTORY_OFFSET_PARAM || value === undefined) continue;
+
+    // A repeated parameter is repeated, not collapsed: this is carrying
+    // somebody else's address, and it is not this file's business which of
+    // them the other reader meant.
+    for (const one of Array.isArray(value) ? value : [value]) {
+      params.append(name, one);
+    }
+  }
+
+  if (offset > 0) {
+    params.set(HISTORY_OFFSET_PARAM, String(offset));
+  }
+
+  const search = params.toString();
+
+  return search === "" ? "" : `?${search}`;
 }
 
 export function ResidentHistory({
   history,
   href,
+  query,
 }: {
   history: ResidentHistoryPayload;
+  /** The record's own path — `/residents/<id>`, with no query string. */
   href: string;
+  /**
+   * The parameters that were on the address, so the section's own links keep
+   * them. Defaulted to nothing for the caller that has none, which is not a
+   * shortcut the page takes: `page.tsx` passes what it parsed.
+   */
+  query?: HistoryAddress;
 }) {
   return (
     <Card data-testid="resident-history">
@@ -375,7 +418,7 @@ export function ResidentHistory({
                 <HistoryEntry key={entry.id} entry={entry} />
               ))}
             </ul>
-            <HistoryPagination history={history} href={href} />
+            <HistoryPagination history={history} href={href} query={query ?? {}} />
           </>
         )}
       </CardContent>

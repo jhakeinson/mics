@@ -3,6 +3,10 @@ import { count, desc, eq, type SQL } from "drizzle-orm";
 import type { SchemaDatabase } from "@/db/client";
 import { auditLogs, users, type UserStatus } from "@/db/schema";
 import { actorScoped, tenantOwned } from "@/db/tenant-scope";
+// The narrow file rather than the barrel, which is this one: `./contract.ts`
+// is pure and holds the closed tuple of entity types, which is what makes a
+// subject below nameable rather than spellable.
+import type { AuditEntityType } from "./contract";
 import type {
   ScopedRequestContext,
   TenantRequestContext,
@@ -337,11 +341,19 @@ export async function listAuditLogs(
 /**
  * The entity one history is about (§46, §83; #105).
  *
- * Two strings and not a resident id, because the trail is one table over
+ * Two values and not a resident id, because the trail is one table over
  * eleven entity types and the pair is what identifies a row's subject. The
  * caller names both — `listEntityAuditLogs` has no default for `entityType`,
  * so a call that forgot it could not silently ask for every entity that
  * happens to share a uuid.
+ *
+ * `AuditEntityType` and not `string`, which is the difference between a
+ * mistake the compiler catches and one nobody ever sees: a caller that asked
+ * for `"residents"` would match no row, and an empty history is what this
+ * table honestly answers for a record with no events. The column itself is
+ * text and `AuditEntry.entityType` is `string` — that is a *projection* of
+ * what eleven modules have written — but a lookup is a caller's claim about
+ * which of them it means, and the tuple is the list of them (`./contract.ts`).
  *
  * `entityId` is not null here, unlike the column: an event with no entity
  * (§37's platform-level ones) belongs to no record's history, and a lookup
@@ -349,7 +361,7 @@ export async function listAuditLogs(
  * which is not a history of anything.
  */
 export type AuditSubject = {
-  readonly entityType: string;
+  readonly entityType: AuditEntityType;
   readonly entityId: string;
 };
 
@@ -400,10 +412,23 @@ export type AuditEntityHistory = {
  * The order is `created_at` then the id, and the tiebreak is load-bearing
  * rather than tidy: UUID v7 orders by mint time (ADR-0003) and a mutation
  * writes its audit row in the same transaction as the row it describes (§84),
- * so entries can share a timestamp to the microsecond — a page boundary
- * falling between two of them would repeat one and drop the other.
- * `audit_logs_municipality_entity_idx` states both legs, so this is a backward
- * index scan and not a sort of the record's whole trail.
+ * so entries can share a timestamp to the microsecond. **Two rows that sort
+ * equally have no defined order**, so a page boundary falling between them
+ * would repeat one and drop the other on every read — which the id removes by
+ * making the order total. `audit_logs_municipality_entity_idx` states both
+ * legs, so this is a backward index scan and not a sort of the record's whole
+ * trail.
+ *
+ * That is a claim about one set of rows and not about time, and the difference
+ * is worth stating: a window is an offset, so an entry *written between* two
+ * page views shifts every later page by one and a reader walking backwards can
+ * see one twice. Keyset paging would not shift — and is deliberately not what
+ * this does, for two reasons. It is not how anything else in the application
+ * pages (§82's window is a limit and an offset everywhere, from `listResidents`
+ * to `listAuditLogs` beside this), and the drift needs a mutation of *this
+ * record* during *this reader's* walk of a history that is usually a handful of
+ * entries. A surface that needs stability under concurrent writes should say
+ * so, and take it to every list at once.
  *
  * The count is its own statement over the **same** predicate, issued
  * concurrently with the window, as `listResidents`' is: sharing the `where` is

@@ -14,7 +14,8 @@ import { findResidentOrSurvivor, RESIDENT_ENTITY_TYPE } from "@/modules/resident
 // The audit trail's own serialiser, imported rather than reimplemented: it is
 // where §73's restriction is applied and where #104's labelling happens, and a
 // second copy would be a second answer about the same row.
-import { auditEntryPayload } from "../../../audit-logs/payload";
+import { auditEntryPayload } from "@/app/api/audit-logs/payload";
+
 import { requireResidentHistoryReader } from "../../authorize";
 import { missingResident } from "../../refusal";
 import type { ResidentHistoryPayload } from "./payload";
@@ -62,6 +63,17 @@ import type { ResidentHistoryPayload } from "./payload";
  * municipality-wide viewer.
  *
  * The pooled `db`: a read has no transaction to open (CODING_STANDARDS 4.3).
+ */
+/**
+ * §82's window, in the shape `/api/audit-logs` parses it.
+ *
+ * The same two lines, deliberately not extracted into a schema the two routes
+ * share. The bound is `MAX_PAGE_SIZE`, which *is* shared and is where a change
+ * to §82's ceiling lands; what is duplicated is the reading of a query string,
+ * and factoring it out would mean editing `/api/audit-logs`'s handler — which
+ * belongs to the municipality-wide viewer landing in the same wave (#106) and
+ * is being rewritten there. One schema for both is the right end state and is
+ * that ticket's to make, with both callers in front of it.
  */
 const pageSchema = z.object({
   limit: z.coerce.number().int().min(1).max(MAX_PAGE_SIZE).default(DEFAULT_PAGE_SIZE),

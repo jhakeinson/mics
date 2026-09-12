@@ -191,7 +191,13 @@ export default async function ResidentPage({
         here, because the record itself was already answered.
       */}
       {history === null ? null : history.ok ? (
-        <ResidentHistory history={history.data} href={`/residents/${result.data.id}`} />
+        <ResidentHistory
+          history={history.data}
+          href={`/residents/${result.data.id}`}
+          // The address the page was reached at, so the section's own links
+          // keep whatever else is on it (`./resident-history.tsx`).
+          query={query}
+        />
       ) : (
         <ApiErrorAlert error={history.error} />
       )}

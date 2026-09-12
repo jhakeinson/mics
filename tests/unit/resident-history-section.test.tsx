@@ -42,6 +42,7 @@ function entry(overrides: Partial<AuditEntryPayload> = {}): AuditEntryPayload {
 function section(
   entries: readonly AuditEntryPayload[],
   page: Partial<ResidentHistoryPayload> = {},
+  query: Record<string, string | string[] | undefined> = {},
 ): string {
   return renderToStaticMarkup(
     ResidentHistory({
@@ -52,6 +53,7 @@ function section(
         offset: page.offset ?? 0,
       },
       href: HREF,
+      query,
     }) as ReactElement,
   );
 }
@@ -225,6 +227,21 @@ describe("the window over a long history (§82, CODING_STANDARDS 4.7, 6.5)", () 
     const rendered = section([entry()], { total: 57, limit: 20, offset: 20 });
 
     expect(rendered).toContain(`href="${HREF}"`);
+  });
+
+  it("keeps the rest of the address on its own links", () => {
+    /*
+      The record's page carries no other parameter today, so this is about the
+      first one it grows: paging the history must not be a way to lose it.
+    */
+    const rendered = section([entry()], { total: 57, limit: 1, offset: 20 }, {
+      tab: "history",
+      historyOffset: "20",
+    });
+
+    expect(rendered).toContain("tab=history");
+    // And the window it was reached at is replaced rather than repeated.
+    expect(rendered).not.toContain("historyOffset=20&");
   });
 
   it("offers no navigation when the whole history is on the page", () => {

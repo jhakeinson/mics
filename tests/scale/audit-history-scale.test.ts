@@ -148,13 +148,16 @@ function median(values: readonly number[]): number {
 
 const FIRST_PAGE = { limit: 20, offset: 0 } as const;
 
+/** The subject of every lookup below — §46's resident, as the tuple names it. */
+const RESIDENT = "resident" as const;
+
 /** One query, driven through the repository, explained and timed — the order
  * `../resident-registry-scale.test.ts` explains. */
 async function measure(
   label: keyof typeof OBSERVED,
   as: ScopedRequestContext = context,
 ): Promise<void> {
-  const subject = { entityType: "resident", entityId: subjectId };
+  const subject = { entityType: RESIDENT, entityId: subjectId };
   const { result, statements } = await statementsDuring(db, () =>
     listEntityAuditLogs(as, db, subject, FIRST_PAGE),
   );
@@ -394,7 +397,7 @@ describe("the tenant predicate is part of the lookup (§15, §61)", () => {
       Nothing comes back, and it comes back through the index rather than after
       a scan that found rows and discarded them.
     */
-    const foreign = { entityType: "resident", entityId: auditSubjectId(0, OTHER_SEED) };
+    const foreign = { entityType: RESIDENT, entityId: auditSubjectId(0, OTHER_SEED) };
     const history = await listEntityAuditLogs(context, db, foreign, FIRST_PAGE);
 
     expect(history.entries).toEqual([]);
@@ -402,7 +405,7 @@ describe("the tenant predicate is part of the lookup (§15, §61)", () => {
   });
 
   it("narrows a barangay-scoped reader without losing the index", async () => {
-    const subject = { entityType: "resident", entityId: subjectId };
+    const subject = { entityType: RESIDENT, entityId: subjectId };
     const { statements } = await statementsDuring(db, () =>
       listEntityAuditLogs(barangayContext, db, subject, FIRST_PAGE),
     );

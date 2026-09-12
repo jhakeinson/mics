@@ -84,9 +84,23 @@ const CAPABILITY = RESIDENT_REGISTRY_FLAG;
 
 const FORM = "/residents/new";
 
+/**
+ * The two tenant accounts this journey needs, read the way
+ * `resident-registration.spec.ts` reads its own: a function over the
+ * environment, so "unset" is one shape (`null`) rather than an empty string
+ * that would sign nobody in and fail mid-journey.
+ */
+function barangayAdmin(env: NodeJS.ProcessEnv): string | null {
+  return env.E2E_BARANGAY_ADMIN_CLERK_USER_EMAIL || null;
+}
+
+function barangayEmployee(env: NodeJS.ProcessEnv): string | null {
+  return env.E2E_BARANGAY_CLERK_USER_EMAIL || null;
+}
+
 const config = clerkSessionConfig(process.env);
-const barangayAdmin = process.env.E2E_BARANGAY_ADMIN_CLERK_USER_EMAIL || null;
-const barangayEmployee = process.env.E2E_BARANGAY_CLERK_USER_EMAIL || null;
+const administratorActor = barangayAdmin(process.env);
+const employeeActor = barangayEmployee(process.env);
 
 /**
  * A surname nobody in a municipality has — random letters, per run.
@@ -110,7 +124,7 @@ const CORRECTED_FIRST_NAME = "Juanita";
 
 test.describe("a resident's change history", () => {
   test.skip(
-    config === null || barangayAdmin === null || barangayEmployee === null,
+    config === null || administratorActor === null || employeeActor === null,
     "needs a Clerk development instance: set E2E_CLERK_USER_EMAIL, " +
       "E2E_ENABLED_TENANT_HOSTNAME, E2E_DISABLED_TENANT_HOSTNAME, " +
       "E2E_BARANGAY_ADMIN_CLERK_USER_EMAIL and E2E_BARANGAY_CLERK_USER_EMAIL " +
@@ -124,8 +138,8 @@ test.describe("a resident's change history", () => {
 
   /** Narrowed for the tests below; `test.skip` above is what makes them safe. */
   const session = config!;
-  const administrator = barangayAdmin!;
-  const employee = barangayEmployee!;
+  const administrator = administratorActor!;
+  const employee = employeeActor!;
 
   /**
    * Picks a value out of one of the form's selects — Radix's, so the options
