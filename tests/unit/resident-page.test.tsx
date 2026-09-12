@@ -35,7 +35,12 @@ const flags = vi.hoisted(() => ({
 }));
 
 const api = vi.hoisted(() => ({
-  read: vi.fn<() => Promise<ApiResult<ResidentPayload>>>(),
+  /**
+   * The path is passed through, because the record's page makes two reads
+   * since ticket 105 — the record and its history — and a test about one of
+   * them has to answer the other (`historyOf` below).
+   */
+  read: vi.fn<(path: string) => Promise<ApiResult<unknown>>>(),
 }));
 
 const gateCalls = vi.hoisted(() => [] as unknown[]);
@@ -57,7 +62,7 @@ vi.mock("@/lib/api/server-fetch", () => ({
   serverApiFetch: (path: string, init: unknown) => {
     reads.push({ path, init });
 
-    return api.read();
+    return api.read(path);
   },
 }));
 
@@ -182,10 +187,19 @@ function capability(available: boolean): void {
 const registrationMarkup = async () =>
   renderToStaticMarkup((await RegisterResidentPage()) as ReactElement);
 
-const residentMarkup = async () =>
+/**
+ * The record's page, rendered.
+ *
+ * `searchParams` is passed because §46's history keeps its window there
+ * (CODING_STANDARDS 6.5; ticket 105) — empty unless a test is about the
+ * window. Next always supplies it; a fixture that omitted it would be testing
+ * a shape the framework does not produce.
+ */
+const residentMarkup = async (query: Record<string, string | string[]> = {}) =>
   renderToStaticMarkup(
     (await ResidentPage({
       params: Promise.resolve({ id: RESIDENT_ID }),
+      searchParams: Promise.resolve(query),
     } as never)) as ReactElement,
   );
 
@@ -723,5 +737,178 @@ describe("§47's archive surface on a record in circulation (#97)", () => {
     // The edit they *do* hold is still offered, so this is the archive being
     // withheld rather than the page failing.
     expect(rendered).toContain("Edit resident");
+  });
+});
+
+/**
+ * §46's change history on the record's own page (ticket 105).
+ *
+ * What the browser half of the ticket asks for, and only that: whether the
+ * section is offered, what it is read with, and which record it is read about.
+ * Its *contents* are `tests/unit/resident-history-section.test.tsx`, and the
+ * endpoint refuses every caller independently
+ * (`tests/integration/resident-history.test.ts`, CODING_STANDARDS 1.6).
+ */
+const AUDIT = "org:audit:read";
+
+const HISTORY_ENTRY = {
+  id: "0192f0e1-4c2a-7f3b-8a11-0000000000e1",
+  entityType: "resident",
+  entityId: RESIDENT_ID,
+  action: "resident.updated",
+  actor: { kind: "USER", clerkUserId: "user_2clerk", status: "ACTIVE" },
+  actorRole: "org:barangay_admin",
+  barangayId: BARANGAY_ID,
+  correlationId: CORRELATION_ID,
+  createdAt: "2026-02-02T03:04:05.000Z",
+  changes: {
+    hasPrevious: true,
+    fields: [
+      {
+        field: "dateOfBirth",
+        label: "Date of birth",
+        previous: { kind: "TEXT", text: "15 January 1990" },
+        next: { kind: "TEXT", text: "16 January 1990" },
+      },
+    ],
+  },
+};
+
+/**
+ * The two reads the page makes, answered by path.
+ *
+ * `total` is the whole history and not this page of it, which is what the
+ * pagination is rendered from — a fixture that conflated them would let a
+ * broken window pass.
+ */
+function historyOf(
+  entries: readonly unknown[],
+  page: { total?: number; limit?: number; offset?: number } = {},
+): void {
+  api.read.mockImplementation(async (path: string) =>
+    path.includes("/history")
+      ? {
+          ok: true,
+          data: {
+            entries,
+            total: page.total ?? entries.length,
+            limit: page.limit ?? 20,
+            offset: page.offset ?? 0,
+          },
+        }
+      : { ok: true, data: RESIDENT },
+  );
+}
+
+describe("§46's change history on the record's page (ticket 105)", () => {
+  it("is offered to a reader holding org:audit:read, and read as them", async () => {
+    signedInWith([READ, AUDIT]);
+    historyOf([HISTORY_ENTRY]);
+
+    const rendered = await residentMarkup();
+
+    expect(rendered).toContain("Change history");
+    expect(rendered).toContain("Date of birth");
+
+    const history = reads.find((read) => read.path.includes("/history"));
+
+    expect(history?.path).toBe(`/api/residents/${RESIDENT_ID}/history?offset=0`);
+    // No municipality anywhere in it: the tenant is the hostname's (§14,
+    // CODING_STANDARDS 1.1).
+    expect(history?.path).not.toContain(SAN_ROQUE_ID);
+    // An entry is written in the same transaction as the mutation, so a
+    // correction made a moment ago has to be in the list the corrector comes
+    // back to (ADR-0004).
+    expect(history?.init).toMatchObject({ cache: "no-store", tags: ["residents"] });
+  });
+
+  it("is absent for a barangay employee, who holds no audit grant (§21.3)", async () => {
+    signedInWith([READ, CREATE, UPDATE]);
+    historyOf([HISTORY_ENTRY]);
+
+    const rendered = await residentMarkup();
+
+    // Absent rather than empty: no heading, and nothing read to fill one.
+    expect(rendered).not.toContain("Change history");
+    expect(reads.some((read) => read.path.includes("/history"))).toBe(false);
+    // The record itself still renders, so this is the section being withheld
+    // rather than the page failing.
+    expect(rendered).toContain("RES-000123");
+  });
+
+  it("is absent for an audit reader with no scope (§22.1, CODING_STANDARDS 1.4)", async () => {
+    signedInWith([READ, AUDIT], null);
+    historyOf([HISTORY_ENTRY]);
+
+    // A barangay role with no barangay assigned reaches no rows, and the
+    // page's own refusal comes first.
+    expect(await residentMarkup()).toContain("This page is not available");
+  });
+
+  it("carries the window from the address (CODING_STANDARDS 6.5)", async () => {
+    signedInWith([READ, AUDIT]);
+    historyOf([HISTORY_ENTRY], { total: 60, offset: 40 });
+
+    await residentMarkup({ historyOffset: "40" });
+
+    expect(reads.find((read) => read.path.includes("/history"))?.path).toBe(
+      `/api/residents/${RESIDENT_ID}/history?offset=40`,
+    );
+  });
+
+  it.each([
+    ["not a number", "banana"],
+    ["negative", "-10"],
+    ["repeated", ["10", "20"]],
+  ])("falls back to the first page on a %s window", async (_why, raw) => {
+    signedInWith([READ, AUDIT]);
+    historyOf([HISTORY_ENTRY]);
+
+    await residentMarkup({ historyOffset: raw });
+
+    expect(reads.find((read) => read.path.includes("/history"))?.path).toBe(
+      `/api/residents/${RESIDENT_ID}/history?offset=0`,
+    );
+  });
+
+  it("is read about the survivor when the id was merged away (ADR-0006)", async () => {
+    const survivorId = "0192f0e1-4c2a-7f3b-8a11-0000000000c1";
+
+    signedInWith([READ, AUDIT]);
+    api.read.mockImplementation(async (path: string) =>
+      path.includes("/history")
+        ? { ok: true, data: { entries: [], total: 0, limit: 20, offset: 0 } }
+        : { ok: true, data: { ...RESIDENT, id: survivorId } },
+    );
+
+    // The page redirects rather than rendering, so the history is never read
+    // for a record the browser is leaving.
+    await expect(residentMarkup()).rejects.toThrow(
+      `${REDIRECTED}:/residents/${survivorId}`,
+    );
+    expect(reads.some((read) => read.path.includes("/history"))).toBe(false);
+  });
+
+  it("reports a failed history where the history would be, and keeps the record", async () => {
+    signedInWith([READ, AUDIT]);
+    api.read.mockImplementation(async (path: string) =>
+      path.includes("/history")
+        ? {
+            ok: false,
+            error: {
+              code: "INTERNAL_ERROR",
+              message: "Something went wrong.",
+              correlationId: CORRELATION_ID,
+            },
+          }
+        : { ok: true, data: RESIDENT },
+    );
+
+    const rendered = await residentMarkup();
+
+    expect(rendered).toContain("Something went wrong.");
+    // The details are what the reader came for; a supplementary section
+    // failing must not take them with it.
+    expect(rendered).toContain("RES-000123");
   });
 });

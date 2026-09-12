@@ -1,4 +1,4 @@
-import { desc, eq, type SQL } from "drizzle-orm";
+import { count, desc, eq, type SQL } from "drizzle-orm";
 
 import type { SchemaDatabase } from "@/db/client";
 import { auditLogs, users, type UserStatus } from "@/db/schema";
@@ -332,6 +332,121 @@ export async function listAuditLogs(
     .offset(page.offset);
 
   return rows.map(toEntry);
+}
+
+/**
+ * The entity one history is about (§46, §83; #105).
+ *
+ * Two strings and not a resident id, because the trail is one table over
+ * eleven entity types and the pair is what identifies a row's subject. The
+ * caller names both — `listEntityAuditLogs` has no default for `entityType`,
+ * so a call that forgot it could not silently ask for every entity that
+ * happens to share a uuid.
+ *
+ * `entityId` is not null here, unlike the column: an event with no entity
+ * (§37's platform-level ones) belongs to no record's history, and a lookup
+ * for one would be `entity_id is null` — every such event in the tenant,
+ * which is not a history of anything.
+ */
+export type AuditSubject = {
+  readonly entityType: string;
+  readonly entityId: string;
+};
+
+/**
+ * One record's history, and how much of it there is.
+ *
+ * `total` is what the predicate matched rather than what this page holds,
+ * counted in the database beside the window (CODING_STANDARDS 4.7) — the same
+ * shape `ResidentPage` takes, and for its reason: a page cannot know whether
+ * there is another one.
+ */
+export type AuditEntityHistory = {
+  readonly entries: readonly AuditEntry[];
+  readonly total: number;
+  readonly limit: number;
+  readonly offset: number;
+};
+
+/**
+ * Everything this tenant recorded about one record, newest first (§46, §83;
+ * #105).
+ *
+ * **`actorScoped`, exactly as the trail's other two reads are.** The entity is
+ * two more conditions on the predicate and never a replacement for it, so a
+ * barangay-scoped reader is given their own barangay's entries about the
+ * record and a municipality-wide one the tenant's (§22.1, §61,
+ * CODING_STANDARDS 1.2). An `entityId` naming a record of another
+ * municipality is therefore not refused here — it simply matches nothing,
+ * which is what an id naming no record anywhere matches. The two are the same
+ * answer (§15, §79, CODING_STANDARDS 7.2), and the route above turns the
+ * caller's entitlement to the *subject* into the 404 that hides even that
+ * much.
+ *
+ * **One consequence worth stating, because it is a rendering of the rule and
+ * not a hole in it.** §53's merge files its entry under the barangay the
+ * consolidation happened in, and under *no* barangay when the two records were
+ * in different ones — a consolidation reaching across two units belongs to the
+ * municipality and to neither of them (`src/modules/duplicates/merge.ts`). A
+ * barangay-scoped reader does not see municipality-level entries, here or
+ * anywhere else: that is `actorScoped`'s own reading of a null `barangay_id`,
+ * shared with `scopeAllowsBarangay`. So a cross-barangay merge appears in the
+ * survivor's history for the municipal staff who performed it and not for the
+ * barangay that received the record. Widening the predicate for this one case
+ * would be a tenant predicate written outside `@/db/tenant-scope`, which is
+ * what §61 exists to prevent; the entry is reachable to the barangay through
+ * the municipality-wide viewer's reader, which is who it was filed for.
+ *
+ * The order is `created_at` then the id, and the tiebreak is load-bearing
+ * rather than tidy: UUID v7 orders by mint time (ADR-0003) and a mutation
+ * writes its audit row in the same transaction as the row it describes (§84),
+ * so entries can share a timestamp to the microsecond — a page boundary
+ * falling between two of them would repeat one and drop the other.
+ * `audit_logs_municipality_entity_idx` states both legs, so this is a backward
+ * index scan and not a sort of the record's whole trail.
+ *
+ * The count is its own statement over the **same** predicate, issued
+ * concurrently with the window, as `listResidents`' is: sharing the `where` is
+ * what makes the total the total of *this* history rather than of something
+ * near it.
+ */
+export async function listEntityAuditLogs(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+  subject: AuditSubject,
+  page: AuditLogPage,
+): Promise<AuditEntityHistory> {
+  const where = actorScoped(
+    context,
+    auditLogs,
+    // Two more conditions and nothing else, so the tenant and the actor's
+    // barangay were applied before them and cannot be removed by them.
+    eq(auditLogs.entityType, subject.entityType),
+    eq(auditLogs.entityId, subject.entityId),
+  );
+  // Re-applied rather than trusted from the boundary, for the reason
+  // `listAuditLogs` gives: §82's ceiling is a property of the query and not of
+  // the request.
+  const limit = Math.min(page.limit, MAX_PAGE_SIZE);
+
+  const [rows, [counted]] = await Promise.all([
+    selectEntries(context, db)
+      .where(where)
+      .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id))
+      .limit(limit)
+      .offset(page.offset),
+    // Without the actor join: it exists to name who acted, which is a property
+    // of a row rather than of the set, and joining `users` to count would put
+    // a second table in the plan for a figure that cannot depend on it.
+    db.select({ total: count() }).from(auditLogs).where(where),
+  ]);
+
+  return {
+    entries: rows.map(toEntry),
+    total: Number(counted?.total ?? 0),
+    limit,
+    offset: page.offset,
+  };
 }
 
 /**

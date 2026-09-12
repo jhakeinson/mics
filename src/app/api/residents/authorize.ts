@@ -1,3 +1,7 @@
+// The audit trail's own authorizer, imported rather than copied: §46's
+// permission is declared once, beside the two routes that already refuse on it
+// (CODING_STANDARDS 1.3, and that file's own argument about drift).
+import { requireAuditReader } from "@/app/api/audit-logs/authorize";
 import type { RequestContext } from "@/lib/auth/request-context";
 import { scopeAllowsBarangay } from "@/lib/auth/scope";
 import {
@@ -211,6 +215,42 @@ export async function requireResidentRestorer(
   await requireFeature(tenant, RESIDENT_REGISTRY_FLAG);
 
   return scoped;
+}
+
+/**
+ * Reading one resident's change history: §21.3's `org:audit:read` **and** the
+ * read's own three checks (§46, §79; #105).
+ *
+ * **Both permissions, and the second is not belt and braces.** `org:audit:read`
+ * is the ticket's requirement and is what makes a barangay *employee* — who
+ * holds `org:resident:read` and not it — meet a refusal here rather than an
+ * empty section (`src/lib/authorization/role-matrix.ts`). `requireResidentReader`
+ * is what makes the history no wider a road to resident data than the record's
+ * own page: §46's diff of a resident *is* resident data (§73), so a history
+ * served in a municipality whose `resident_registry` is off — or to somebody
+ * who may not read the record — would be §33's gate and §21.3's read answered
+ * differently by two routes about the same row. Every role §21.3 grants
+ * `org:audit:read` today also holds `org:resident:read`, so this refuses
+ * nobody the ticket meant to admit; it is written down rather than assumed
+ * because the matrix is reconciled configuration (ADR-0014).
+ *
+ * The order is §33's and §62's, with both permissions before the capability:
+ * an actor holding neither is refused whether `resident_registry` is on or
+ * off, which is what proves the flag granted nothing (CODING_STANDARDS 1.5,
+ * ADR-0013). `requireAuditReader` first, because it is the narrower of the two
+ * and the one this route exists for.
+ *
+ * The scope is checked twice and applied once. Both authorizers demand one and
+ * return the same context; the repository turns it into the predicate over
+ * entries, and the resident lookup the handler does first turns it into the
+ * predicate over the subject (§22.1, §61, CODING_STANDARDS 1.2, 1.3).
+ */
+export async function requireResidentHistoryReader(
+  context: RequestContext,
+): Promise<ScopedRequestContext> {
+  requireAuditReader(context);
+
+  return await requireResidentReader(context);
 }
 
 /**

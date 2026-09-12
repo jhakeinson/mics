@@ -244,7 +244,21 @@ it("indexes audit rows by municipality and by entity (§83)", async () => {
   const definitions = indexes.rows.map((row) => row.indexdef).join("\n");
 
   expect(definitions).toContain("audit_logs_municipality_id_created_at_idx");
-  expect(definitions).toContain("audit_logs_entity_idx");
+  /*
+    §46's per-entity history, **led by the tenant** since #105. The predecessor
+    `audit_logs_entity_idx` was `(entity_type, entity_id)` with no municipality
+    column, which made it a suffix of every query that exists rather than a
+    prefix of any — every read of this table carries the tenant predicate
+    (§61, CODING_STANDARDS 1.2). Its absence is asserted as well as this one's
+    presence: an index kept beside this one would be a write on every row of an
+    append-only table for a plan the standards say must never be produced, and
+    `tests/scale/audit-history-scale.test.ts` measures what the new shape buys.
+  */
+  expect(definitions).toContain(
+    "audit_logs_municipality_entity_idx ON public.audit_logs USING btree " +
+      "(municipality_id, entity_type, entity_id, created_at, id)",
+  );
+  expect(definitions).not.toMatch(/\baudit_logs_entity_idx\b/);
 });
 
 it("declares PRD §55's barangay columns in snake_case (4.1)", async () => {
