@@ -76,6 +76,19 @@ import {
  * front of you — finding or creating each user with the `clerk` CLI rather
  * than reusing an id that may have gone stale, and why the webhook relay runs
  * beside every run.
+ *
+ * ## One failure that is not this suite's
+ *
+ * `page.goto: net::ERR_NETWORK_CHANGED` on the `/sign-in?__clerk_ticket=…` hop
+ * is Chromium's network stack reacting to the host's interfaces moving under
+ * it, and it is what every sign-in in this file goes through. It was seen
+ * while this spec was being written, on a laptop, and it is not an application
+ * fault, a stale fixture or a race between the tests below — run it again.
+ * Everything this file can do about it is done: the capability is written once
+ * for the file rather than once per test, so there is one platform sign-in
+ * instead of two, and the pair is serial. `retries` is deliberately left at
+ * `playwright.config.ts`'s zero for a local run, because a retry here would
+ * also hide a real intermittent failure.
  */
 
 /** The capability, imported rather than spelled again — see
@@ -103,19 +116,29 @@ const administratorActor = barangayAdmin(process.env);
 const employeeActor = barangayEmployee(process.env);
 
 /**
- * A surname nobody in a municipality has — random letters, per run.
+ * A surname nobody in a municipality has — random letters, one per record this
+ * file registers.
  *
  * Random rather than timestamped, for `resident-registration.spec.ts`'s reason:
  * two surnames built from one word and two nearby timestamps are a trigram
  * match over §42's threshold, so once duplicate detection is on for this
  * municipality the registration is warned about the *previous* run's resident
  * and never reaches the record page.
+ *
+ * **A function rather than a constant, and that is not tidiness.** The two
+ * tests below run in parallel and each registers a record, so a shared stem
+ * with a letter appended — which this was — makes the second registration a
+ * near-exact trigram match of the first one being written beside it. §42's
+ * dialog would be right, and the run would fail intermittently on the surname
+ * rather than on anything the ticket is about.
  */
-const SURNAME = randomBytes(12)
-  .toString("base64url")
-  .replace(/[^A-Za-z]/g, "")
-  .padEnd(10, "x")
-  .slice(0, 10);
+function surname(): string {
+  return randomBytes(12)
+    .toString("base64url")
+    .replace(/[^A-Za-z]/g, "")
+    .padEnd(10, "x")
+    .slice(0, 10);
+}
 
 const ORIGINAL_DATE_OF_BIRTH = "1990-01-15";
 const CORRECTED_DATE_OF_BIRTH = "1990-01-16";
@@ -131,10 +154,24 @@ test.describe("a resident's change history", () => {
       "(see the header of this file). The nightly workflow holds no credential.",
   );
 
-  /** Three sign-ins, an administration write, a registration and two
+  /**
+   * Serial, and the timeout is why the two are not simply quick.
+   *
+   * `fullyParallel` is on (`playwright.config.ts`), and run side by side these
+   * two contend for the same things: the same municipality's
+   * `resident_registry` row, which both write before they start, and the same
+   * Clerk fixture accounts, which both sign in as. The pair failed
+   * intermittently that way — one journey's sign-in landing in the middle of
+   * the other's — and `duplicate-dialog.spec.ts` serializes its own two tests
+   * for the same shape of reason. Removing the contention is the fix; the
+   * alternative is a second municipality and a fourth fixture account to prove
+   * nothing this ticket is about.
+   *
+   * Three sign-ins, an administration write, a registration and two
    * corrections is more than Playwright's default 30 seconds allows for: each
-   * impersonation ticket is a round trip to Clerk and back through ClerkJS. */
-  test.describe.configure({ timeout: 240_000 });
+   * impersonation ticket is a round trip to Clerk and back through ClerkJS.
+   */
+  test.describe.configure({ mode: "serial", timeout: 240_000 });
 
   /** Narrowed for the tests below; `test.skip` above is what makes them safe. */
   const session = config!;
@@ -169,10 +206,21 @@ test.describe("a resident's change history", () => {
     await page.waitForURL(/\/residents\/[0-9a-f-]{36}$/, { timeout: 30_000 });
   }
 
-  /** Switches the capability on deliberately: the flag defaults off for every
-   * municipality, so "on" has to be a state this run established
-   * (CODING_STANDARDS 5.2, §36). */
-  async function enableRegistry(browser: Parameters<typeof signedInAtPlatform>[0]) {
+  /**
+   * The capability, switched on deliberately once for the file.
+   *
+   * Deliberately, because the flag defaults off for every municipality, so
+   * "on" has to be a state this run established rather than one it inherited
+   * (CODING_STANDARDS 5.2, §36).
+   *
+   * Once, in a `beforeAll`, rather than at the top of each test. It is a whole
+   * extra sign-in — a platform impersonation ticket is a round trip to Clerk
+   * and back through ClerkJS — and both tests want the same municipality in
+   * the same state, so the second write only ever confirmed the first. It also
+   * survives a filtered run: `-g` can select one test, and a hook is still the
+   * file's.
+   */
+  test.beforeAll(async ({ browser }) => {
     const platform = await signedInAtPlatform(browser, session.actor);
 
     try {
@@ -185,11 +233,9 @@ test.describe("a resident's change history", () => {
     } finally {
       await platform.close();
     }
-  }
+  });
 
   test("shows two corrections, naming the field each one moved", async ({ browser }) => {
-    await enableRegistry(browser);
-
     const tenant = await signedInAt(browser, session.enabledHostname, administrator);
 
     try {
@@ -201,7 +247,7 @@ test.describe("a resident's change history", () => {
       ).toBeVisible();
 
       await page.locator("#resident-firstName").fill(ORIGINAL_FIRST_NAME);
-      await page.locator("#resident-lastName").fill(SURNAME);
+      await page.locator("#resident-lastName").fill(surname());
       await page.locator("#resident-dateOfBirth").fill(ORIGINAL_DATE_OF_BIRTH);
       await choose(page, "sex", "Female");
       await choose(page, "civilStatus", "Single");
@@ -274,8 +320,6 @@ test.describe("a resident's change history", () => {
   });
 
   test("offers no history at all to a barangay employee (§21.3)", async ({ browser }) => {
-    await enableRegistry(browser);
-
     const owner = await signedInAt(browser, session.enabledHostname, administrator);
     let record = "";
 
@@ -284,7 +328,7 @@ test.describe("a resident's change history", () => {
 
       await page.goto(FORM);
       await page.locator("#resident-firstName").fill(ORIGINAL_FIRST_NAME);
-      await page.locator("#resident-lastName").fill(`${SURNAME}b`);
+      await page.locator("#resident-lastName").fill(surname());
       await page.locator("#resident-dateOfBirth").fill(ORIGINAL_DATE_OF_BIRTH);
       await choose(page, "sex", "Female");
       await choose(page, "civilStatus", "Single");
