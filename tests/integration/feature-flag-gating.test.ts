@@ -30,14 +30,11 @@ import { ROLE_TARGETING_KEY } from "@/lib/feature-flags/targeting";
  * existed — which is the point: the flag was added *beside* their
  * authorization, not in place of it.
  *
- * Until #102 this file was written against `/api/audit-logs`, which Phase 4
- * gated on `advanced_reports` because the trail was the only capability that
- * existed end to end. §46's trail is accountability rather than an optional
- * depth of reporting and is now ungated (ADR-0023), so the proof moved to a
- * capability that is still gated rather than being weakened to fit. The
- * page-level half of #54's demonstration did not move: `/reports` is still
- * behind `advanced_reports` and `tests/e2e/feature-flag-gating.spec.ts` still
- * browses it.
+ * Until #102 this file was written against `/api/audit-logs`, which is now
+ * ungated (ADR-0023): the proof moved to a capability that is still gated
+ * rather than being weakened to fit. The page-level half of #54's
+ * demonstration did not move — `tests/e2e/feature-flag-gating.spec.ts` still
+ * browses `/reports`, still behind `advanced_reports`.
  *
  * `duplicate_detection` carries two properties this needs and keeps: it is the
  * registry's `delegable: true`, so §36's administration can switch it on for
@@ -139,6 +136,8 @@ const PATH = "/api/duplicates";
 /** An id no candidate has. Nothing here reaches a lookup, by design. */
 const SOME_CANDIDATE = "0192f0e1-4c2a-7f3b-8a11-0000000000a1";
 
+const DECISION_PATH = `${PATH}/${SOME_CANDIDATE}/decision`;
+
 let sanRoqueId = "";
 let exampleCityId = "";
 
@@ -190,9 +189,9 @@ async function signInAt(
   });
 }
 
-/** The URL a read arrives at, carrying ADR-0004's scope key. */
-async function readUrl(): Promise<URL> {
-  const url = new URL(`http://${request.headers.get("host")}${PATH}`);
+/** The URL a request arrives at, carrying ADR-0004's scope key. */
+async function urlFor(path: string): Promise<URL> {
+  const url = new URL(`http://${request.headers.get("host")}${path}`);
   const key = await currentScopeKey();
 
   if (key !== null) {
@@ -202,7 +201,26 @@ async function readUrl(): Promise<URL> {
   return url;
 }
 
-const read = async () => GET(new Request(await readUrl()));
+/** Opening §44's queue. */
+const read = async () => GET(new Request(await urlFor(PATH)));
+
+/**
+ * Recording a decision against a candidate — the second path into the same
+ * capability, behind a second permission.
+ *
+ * The id and the body are always the same because nothing here reaches either:
+ * every refusal this file asserts on this route happens before they are
+ * parsed, which is the ordering under test (§33, CODING_STANDARDS 7.2).
+ */
+const decide = async () =>
+  DECIDE(
+    new Request(await urlFor(DECISION_PATH), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ decision: "CONFIRMED_DUPLICATE" }),
+    }),
+    { params: Promise.resolve({ id: SOME_CANDIDATE }) },
+  );
 
 const bodyOf = async (response: Response) => (await response.json()) as ApiBody;
 
@@ -322,14 +340,7 @@ describe("the flag decides whether the endpoint is there (§33)", () => {
     // the gap the seam exists to close.
     await signInAt(SAN_ROQUE_HOST, SAN_ROQUE_ORG);
 
-    const response = await DECIDE(
-      new Request(await readUrl(), {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ decision: "CONFIRMED_DUPLICATE" }),
-      }),
-      { params: Promise.resolve({ id: SOME_CANDIDATE }) },
-    );
+    const response = await decide();
 
     // The capability is checked before the id and the body are parsed, so the
     // refusal cannot depend on either (CODING_STANDARDS 7.2).
@@ -389,14 +400,7 @@ describe("the flag grants nothing (§33, CODING_STANDARDS 1.5)", () => {
 
     expect((await read()).status).toBe(200);
 
-    const response = await DECIDE(
-      new Request(await readUrl(), {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ decision: "CONFIRMED_DUPLICATE" }),
-      }),
-      { params: Promise.resolve({ id: SOME_CANDIDATE }) },
-    );
+    const response = await decide();
 
     expect(response.status).toBe(403);
     expect((await bodyOf(response)).error?.code).toBe("FORBIDDEN");

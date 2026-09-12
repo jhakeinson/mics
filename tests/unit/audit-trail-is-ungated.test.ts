@@ -12,20 +12,24 @@ import { AppError } from "@/lib/errors/app-error";
  * one thing in it that read a row, and with that gone the whole of what it
  * requires is data (CODING_STANDARDS 8.1). The claim is not "the flag happens
  * to be on in the suites that read audit entries"; it is that there is no flag
- * to be on. Phase 4 gated this on `advanced_reports` and the consequence —
- * a municipality unable to read its own change history until somebody bought
+ * to be on. Phase 4 gated this on `advanced_reports` and the consequence — a
+ * municipality unable to read its own change history until somebody bought
  * reporting — is what #102 undid, so the regression worth catching is a later
  * ticket adding a gate back for the convenience of hiding a half-built history
  * view.
  *
- * `requireFeature` and `availableFeature` are spied on rather than
- * reasoned about: an assertion that the module was not *imported* would pass
- * the day somebody imported it and did not call it, and an assertion about the
- * absence of a `FEATURE_DISABLED` refusal would pass the day a flag defaulted
- * on.
+ * **What actually catches that, and what does not.** Two things do, and
+ * neither is an assertion about the absence of a `FEATURE_DISABLED` refusal —
+ * that one would pass the day a flag defaulted on. The first is the
+ * synchronous return, asserted below: `requireFeature` and `availableFeature`
+ * are both async, so a gate awaited here forces the signature back and the
+ * assertion fails. The second is the stubs, which throw rather than evaluate,
+ * for the gate that is called and whose rejection is awaited. What neither
+ * catches is a gate called and *not* awaited, which would be a floating
+ * promise `eslint` refuses on its own.
  */
 
-vi.mock("@/modules/feature-flags", () => ({
+const gate = vi.hoisted(() => () => ({
   requireFeature: vi.fn(async () => {
     throw new Error("the audit trail must not consult a feature flag (ADR-0023)");
   }),
@@ -33,6 +37,11 @@ vi.mock("@/modules/feature-flags", () => ({
     throw new Error("the audit trail must not consult a feature flag (ADR-0023)");
   }),
 }));
+
+// Both the barrel and the file behind it, because a gate added back through
+// either import is the same gate.
+vi.mock("@/modules/feature-flags", gate);
+vi.mock("@/modules/feature-flags/gate", gate);
 
 const AUDIT_READ = "org:audit:read";
 
@@ -71,6 +80,9 @@ describe("reading §46's trail requires a tenant, a permission and a scope", () 
   it("grants the holder with a scope, consulting no capability", () => {
     const scoped = requireAuditReader(contextOf());
 
+    // Synchronously, which is the assertion that a gate cannot be awaited back
+    // in without this failing — see the note at the top.
+    expect(scoped).not.toBeInstanceOf(Promise);
     expect(scoped.municipalityId).toBe("0192f0e1-4c2a-7f3b-8a11-000000000001");
     expect(scoped.scope).toEqual({ kind: "MUNICIPALITY" });
   });

@@ -16,19 +16,12 @@ import { hasPermission, requirePermission } from "@/lib/authorization/permission
  * ones*. The scope is not applied here; it travels on the returned context and
  * the repository turns it into a predicate (§61, CODING_STANDARDS 1.2).
  *
- * **No capability check, deliberately** (ADR-0023). Phase 4 gated this on
- * `advanced_reports` because the trail was the only capability that existed end
- * to end and #54 needed something real to prove the gating seam on. §46 says
- * every important mutation *must* generate an audit event; it does not say
- * "unless the tenant has bought reporting", and a flag whose safe default is
- * `false` (CODING_STANDARDS 5.2) meant a municipality could not read its own
- * change history until somebody switched a reporting key on. Accountability is
- * not an optional depth of reporting, so the trail answers to `org:audit:read`
- * and the actor's scope and to nothing else. The seam #54 proved is unharmed:
- * `advanced_reports` still gates `/reports` and its panel, and the
- * route-handler half of the proof is
- * `tests/integration/feature-flag-gating.test.ts` against the duplicate
- * queue's `duplicate_detection`.
+ * **No capability check, and that is the decision rather than an omission.**
+ * Phase 4 gated this on `advanced_reports`; #102 took the gate off, because
+ * §46's trail is accountability and not an optional depth of reporting.
+ * ADR-0023 argues it and is not restated here. What the reader of this file
+ * needs is that there is no flag to look for, and that
+ * `tests/unit/audit-trail-is-ungated.test.ts` fails if one comes back.
  *
  * Synchronous, as every other ungated authorizer here is
  * (`../branding/authorize.ts`, `../users/authorize.ts`): the gate was the only
@@ -54,12 +47,16 @@ export function requireAuditReader(context: RequestContext): ScopedRequestContex
  * read the endpoint refuses (§22.1, CODING_STANDARDS 1.3, 1.4). So the pair
  * lives here beside the refusal it mirrors, and the two cannot drift.
  *
- * Now the whole of `requireAuditReader` as a boolean, which it was not while
- * the trail was gated, and it still is not a substitute for it: `/reports` asks
- * this *and* `availableFeature(ADVANCED_REPORTS_FLAG)`, because whether that
- * page exists for this municipality is the gate's question and a different one
- * (§33, ADR-0013). Hiding on the strength of either is a UX decision — the
- * route handler is the enforcement (CODING_STANDARDS 1.6).
+ * Still not a substitute for `requireAuditReader`, and the reason changed with
+ * #102 rather than going away. It used to be that this answered only *may they
+ * read the trail* while the authorizer also asked whether the capability was
+ * there; now the authorizer has no capability to ask about, and the second
+ * question belongs to the caller: `/reports` asks this *and*
+ * `availableFeature(ADVANCED_REPORTS_FLAG)`, because whether that page exists
+ * for this municipality is the gate's question and a different one from whether
+ * this actor may read what it would render (§33, ADR-0013). Hiding on the
+ * strength of either is a UX decision — the route handler is the enforcement
+ * (CODING_STANDARDS 1.6).
  */
 export function mayReadAuditHistory(context: RequestContext): boolean {
   return hasPermission(context, "org:audit:read") && context.scope !== null;

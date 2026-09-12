@@ -12,18 +12,12 @@ import type { FeatureFlagKey } from "@/lib/feature-flags/registry";
  * registry's `delegable: true`, so §36's administration can switch it on for
  * one municipality and leave it off for the next.
  *
- * **It gates `/reports` and its recent-activity panel, and nothing else.**
- * Phase 4 shipped no module of its own, so #54 proved the flag seam on the one
- * capability that existed end to end and this key gated `GET /api/audit-logs`
- * as well. #102 took that gate off (ADR-0023): §46's trail is accountability
- * rather than an optional depth of reporting, and a key whose safe default is
- * `false` meant a municipality could not read its own change history until
- * somebody bought reporting. The route-handler half of #54's proof moved to a
- * capability that is still gated end to end — the duplicate queue's
- * `duplicate_detection` — and the page-level "absent rather than broken"
- * demonstration stayed here, which is where it was always going to live once
- * Phase 10 builds the reports proper. They gate on this same constant. The
- * gate does not move again.
+ * **It gates `/reports` and its recent-activity panel, and nothing else.** It
+ * gated `GET /api/audit-logs` too until #102 ungated the trail (ADR-0023), and
+ * the name it carried while it did — `AUDIT_HISTORY_FLAG` — went with the gate.
+ * What stayed is the page-level half of #54's demonstration, which is where it
+ * was always going to live once Phase 10 builds the reports proper: they gate
+ * on this same constant, and this note is the last time the gate moves.
  *
  * Declared here rather than at its call sites because the surface and its
  * browser spec must not disagree about which key they mean, and free of the

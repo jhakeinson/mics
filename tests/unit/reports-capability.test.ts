@@ -29,8 +29,7 @@ describe("the capability §53's reports are gated on", () => {
   it("is one §36 may delegate, which is what `/reports` being absent needs", () => {
     // A municipality-level flag, so it can be on for one tenant and off for
     // the next (§29) — which is what `tests/e2e/feature-flag-gating.spec.ts`
-    // browses, and the half of #54's demonstration that stayed here when
-    // #102 ungated the audit trail (ADR-0023).
+    // browses.
     expect(FEATURE_FLAGS[ADVANCED_REPORTS_FLAG].delegable).toBe(true);
   });
 });
