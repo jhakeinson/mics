@@ -8,6 +8,7 @@ import {
   DEFAULT_PAGE_SIZE,
   MAX_PAGE_SIZE,
   listEntityAuditLogs,
+  resolveAuditSubjects,
 } from "@/modules/audit";
 import { findResidentOrSurvivor, RESIDENT_ENTITY_TYPE } from "@/modules/residents";
 
@@ -15,6 +16,7 @@ import { findResidentOrSurvivor, RESIDENT_ENTITY_TYPE } from "@/modules/resident
 // where §73's restriction is applied and where #104's labelling happens, and a
 // second copy would be a second answer about the same row.
 import { auditEntryPayload } from "@/app/api/audit-logs/payload";
+import { auditReader } from "@/app/api/audit-logs/reader";
 
 import { requireResidentHistoryReader } from "../../authorize";
 import { missingResident } from "../../refusal";
@@ -101,11 +103,23 @@ export const GET = apiRoute(
       { entityType: RESIDENT_ENTITY_TYPE, entityId: resident.id },
       page,
     );
+    const [subjects, reader] = await Promise.all([
+      // The trail's own resolver rather than the resident this handler is
+      // already holding. Every entry on this page names the same record, so
+      // the lookup is one query and not one per row — but naming it here from
+      // `resident` would be a second answer to "what is this subject called",
+      // and the day §39 gains a suffix the viewer and this page would disagree
+      // about the same person (#106).
+      resolveAuditSubjects(scoped, db, history.entries),
+      auditReader(scoped),
+    ]);
 
     return apiSuccess<ResidentHistoryPayload>({
-      // The reader's own context, so §73's restriction is decided per request
-      // and not once per process (#104).
-      entries: history.entries.map((entry) => auditEntryPayload(entry, scoped)),
+      // This reader, resolved once, so §73's restriction and #106's links are
+      // decided per request and not once per process (#104, #106).
+      entries: history.entries.map((entry) =>
+        auditEntryPayload(entry, reader, subjects.get(entry.id) ?? null),
+      ),
       total: history.total,
       limit: history.limit,
       offset: history.offset,

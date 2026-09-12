@@ -43,6 +43,7 @@ export {
   type AuditEntityHistory,
   type AuditEntry,
   type AuditLogPage,
+  type AuditPageWindow,
   type AuditSubject,
 } from "./repository";
 export { resolveAuditSubjects } from "./subjects";

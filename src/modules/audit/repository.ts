@@ -425,6 +425,22 @@ export type AuditSubject = {
  * shape `ResidentPage` takes, and for its reason: a page cannot know whether
  * there is another one.
  */
+/**
+ * The window a caller asks for, as against `AuditLogPage` and
+ * `AuditEntityHistory`, which are what it is answered with.
+ *
+ * Its own type because #106 gave `AuditLogPage` the page's *contents* — the
+ * viewer needs a total — and the request half still has to be nameable. The
+ * trail's list read takes `AuditTrailQuery`, which is this plus #107's
+ * filters; a per-entity history has one record to narrow to and no filters, so
+ * it takes the window alone rather than a query whose other fields it would
+ * ignore.
+ */
+export type AuditPageWindow = {
+  limit: number;
+  offset: number;
+};
+
 export type AuditEntityHistory = {
   readonly entries: readonly AuditEntry[];
   readonly total: number;
@@ -491,7 +507,7 @@ export async function listEntityAuditLogs(
   context: ScopedRequestContext,
   db: SchemaDatabase,
   subject: AuditSubject,
-  page: AuditLogPage,
+  page: AuditPageWindow,
 ): Promise<AuditEntityHistory> {
   const where = actorScoped(
     context,
