@@ -7,10 +7,15 @@ import { AuditEntryList } from "@/components/audit/audit-entry-list";
 import { ApiErrorAlert } from "@/components/failure/api-error-alert";
 import { FailureState } from "@/components/failure/failure-state";
 import { serverApiFetch } from "@/lib/api/server-fetch";
-import { auditTrailQuery } from "@/modules/audit/list-contract";
+import {
+  auditFiltersApplied,
+  auditTrailQuery,
+  withoutAuditFilters,
+} from "@/modules/audit/list-contract";
 
 import { auditViewerAccess } from "./access";
-import { auditTrailParams } from "./query";
+import { auditTrailAddress, auditTrailParams } from "./query";
+import { AuditTrailFilters } from "./trail-filters";
 import { AuditTrailPagination } from "./trail-pagination";
 
 export const metadata: Metadata = {
@@ -41,12 +46,15 @@ const TRAIL_LABEL = "Audit entries";
  * entries are simply not in it, which is the same answer as an id that names
  * no row (§15, §61, §79, CODING_STANDARDS 1.2, 7.2).
  *
- * The window is parsed from the URL and passed on to the API unchanged, which
- * is what keeps it in one place: the address is the state (§50.1,
- * CODING_STANDARDS 6.5) and the query does the paging (4.7). The parse cannot
- * fail — every field of the contract carries its own fallback — so a
- * hand-edited or stale link yields the first page rather than an error boundary
- * (2.1), and the route parses the same schema again for itself.
+ * The window **and §46's filters** are parsed from the URL and passed on to
+ * the API unchanged, which is what keeps them in one place: the address is the
+ * state (§50.1, CODING_STANDARDS 6.5) and the query does the paging and the
+ * narrowing (4.7). The parse cannot fail — every field of the contract carries
+ * its own fallback — so a hand-edited or stale link yields the first page
+ * rather than an error boundary (2.1), and the route parses the same schema
+ * again for itself. A reload or a shared link therefore reproduces the same
+ * entries in the same order alongside the same window, because the address is
+ * the whole of the request (ticket 107).
  *
  * There is no navigation shell yet (#45), so this page is reached by its
  * address like every other one here.
@@ -109,20 +117,58 @@ export default async function AuditTrailPage({ searchParams }: PageProps<"/audit
         </p>
       </header>
 
+      {/*
+        Outside the `trail.ok` branch, deliberately: a read that failed still
+        has to leave the reader the controls that change the address, because a
+        trail narrowed too far is one of the things that can make a page not
+        worth looking at. The options are the route's answer and are empty when
+        the read failed — an honest state, since the page could not learn who is
+        in the trail — while the *barangay* control is offered on the strength
+        of this reader's scope, which the page knows on its own (§22.1, §61).
+      */}
+      <AuditTrailFilters
+        query={query}
+        actors={trail.ok ? trail.data.actors : []}
+        barangays={trail.ok ? trail.data.barangays : []}
+        municipalityWide={access.municipalityWide}
+      />
+
       {trail.ok ? (
         <>
           {trail.data.entries.length === 0 ? (
             <p className="text-muted-foreground">
               {trail.data.total === 0 ? (
                 /*
-                  An empty trail is a real state and not an error: a
-                  municipality on its first day has one, and so does a barangay
-                  administrator whose barangay has recorded nothing yet.
+                  Three different nothings, and telling them apart is the whole
+                  value of the message (ticket 107). An empty trail is a real state
+                  and not an error: a municipality on its first day has one, and
+                  so does a barangay administrator whose barangay has recorded
+                  nothing yet. A filter combination that matched nothing is a
+                  different thing entirely — something to widen, and the one an
+                  investigator following a colleague's link has no other way to
+                  diagnose — and the filters stay on screen above, still showing
+                  what was asked, with the address still carrying it.
                 */
-                "Nothing has been recorded yet. Entries appear here as your staff register, correct and administer records."
+                auditFiltersApplied(query) ? (
+                  <>
+                    No entries match these filters.{" "}
+                    <Link
+                      href={`/audit${auditTrailAddress(withoutAuditFilters(query), {})}`}
+                      className="underline"
+                    >
+                      Clear the filters
+                    </Link>{" "}
+                    to see the whole trail.
+                  </>
+                ) : (
+                  "Nothing has been recorded yet. Entries appear here as your staff register, correct and administer records."
+                )
               ) : (
-                // A window past the end, which an old link produces. The way
-                // out is an address, like everything else on this page.
+                // A window past the end, which an old link produces, and which
+                // a filter can also produce from a link that used to have
+                // entries on its page three. The way out is an address, like
+                // everything else on this page — and it keeps the filters, so
+                // the reader goes to the first page *of what they asked for*.
                 <>
                   There is nothing on this page of the trail.{" "}
                   <Link

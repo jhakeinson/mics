@@ -1,8 +1,35 @@
-import { count, desc, eq, type SQL } from "drizzle-orm";
+import {
+  and,
+  count,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  type SQL,
+} from "drizzle-orm";
 
 import type { SchemaDatabase } from "@/db/client";
 import { auditLogs, users, type UserStatus } from "@/db/schema";
 import { actorScoped, tenantOwned } from "@/db/tenant-scope";
+/*
+  The registry's calendar, imported rather than spelled again (#79, #107).
+
+  §46's date filter is a range of *days* over a column of instants, which is
+  the problem `@/modules/residents/calendar` was written for and the one place
+  this application spends a timezone. A second `Asia/Manila` here would be a
+  second answer to "which day is this entry on", and the two would disagree for
+  the eight hours a day that separate Manila from UTC — a filter for "the 12th"
+  quietly answering with part of the 11th, on a surface whose whole value is
+  being able to say when something happened.
+
+  The file imports nothing and is pure arithmetic over `YYYY-MM-DD`, so this is
+  a narrow cross-module import of the kind `./contract.ts` already makes of
+  `@/modules/residents/contract` — not a dependency on the registry.
+*/
+import { calendarDayStart, nextCalendarDayStart } from "@/modules/residents/calendar";
 // The narrow file rather than the barrel, which is this one: `./contract.ts`
 // is pure and holds the closed tuple of entity types, which is what makes a
 // subject below nameable rather than spellable.
@@ -12,7 +39,12 @@ import type {
   TenantRequestContext,
 } from "@/lib/auth/tenant-request-context";
 
-import { MAX_PAGE_SIZE, type AuditTrailQuery } from "./list-contract";
+import {
+  MAX_PAGE_SIZE,
+  parseAuditActorFilter,
+  type AuditActorFilter,
+  type AuditTrailQuery,
+} from "./list-contract";
 
 /**
  * Reading the tenant's audit trail (PRD §46).
@@ -297,6 +329,389 @@ function toEntry(row: EntryRow): AuditEntry {
   };
 }
 
+/* -------------------------------------------------------------------------
+ * §46's filters (#107)
+ * ---------------------------------------------------------------------- */
+
+/**
+ * Every filter on a trail query, as conditions (§46; #107).
+ *
+ * **Conditions and not a `where`**, which is the whole shape of this file's
+ * answer to "can a filter widen the row set?". What comes back here is a list
+ * to hand to `actorScoped` as its variadic tail: the tenant predicate and the
+ * actor's barangay are applied by that function, before and around these, and
+ * there is no value any of them can take that removes either (§61,
+ * CODING_STANDARDS 1.2). A filter can only ever cut into what the scope
+ * already allows.
+ *
+ * **Exported for #108's platform trail**, which pages and filters as this one
+ * does over a set of entries that belongs to no municipality. Everything here
+ * is a condition on `audit_logs`' own columns and nothing reads a tenant, so
+ * the platform reader composes these with *its* predicate rather than with a
+ * copy of these six rules. The one exception is the actor filter's user
+ * branch, which has to resolve a Clerk id against the users mirror and so
+ * takes a subquery from its caller — see `auditActorFilter`.
+ *
+ * The `undefined`s are deliberate and are not holes: `and()` drops them, so an
+ * absent filter contributes nothing rather than a clause that is always true.
+ */
+export function auditTrailConditions(
+  query: AuditTrailQuery,
+  /**
+   * The `actor_id`s a `user:` filter resolved to, inside the caller's own
+   * tenant predicate — empty when it named nobody, and unused when the filter
+   * is a bare role or absent. `resolveAuditActorFilter` is what produces it
+   * for a tenant-scoped caller.
+   *
+   * **Resolved values and not a subquery**, which is the difference between an
+   * index the planner can use and one it cannot. Written as
+   * `actor_id in (select id from users where …)`, PostgreSQL plans the `in` as
+   * a join and drives it from `audit_logs` — so the actor is a `Join Filter`
+   * over the newest-first index rather than an index condition on
+   * `audit_logs_municipality_actor_idx`, and one person's page costs a walk
+   * back through everybody's. `tests/scale/audit-filter-scale.test.ts` read
+   * that plan before this argument was a list. With the uuid in hand the
+   * predicate is an equality the index answers directly.
+   */
+  actorIds: readonly string[],
+): (SQL | undefined)[] {
+  return [
+    auditActorFilter(query.actor, actorIds),
+    query.action === undefined ? undefined : eq(auditLogs.action, query.action),
+    query.entityType === undefined
+      ? undefined
+      : eq(auditLogs.entityType, query.entityType),
+    auditBarangayFilter(query.barangayId),
+    auditRecordedRange(query.recordedFrom, query.recordedTo),
+  ];
+}
+
+/**
+ * The actor filter's two branches (§46; #107).
+ *
+ * `AuditActorFilter` argues why there are two and why they partition the
+ * trail; this is the SQL each becomes, and the branch is the point:
+ *
+ * - **A user** is `actor_id in (the mirror rows this tenant has for that Clerk
+ *   id)`. A subquery rather than a join condition, so `audit_logs` stays alone
+ *   on the outside of the plan and `audit_logs_municipality_actor_idx` serves
+ *   the equality; the resolution carries its own tenant predicate, which is
+ *   what makes a Clerk id belonging to another municipality's member resolve
+ *   to nobody rather than to a stranger (§15, §79, CODING_STANDARDS 7.2).
+ * - **A role** is `actor_id is null and actor_role = …` — the entries nobody
+ *   can be named for, matched by the capacity they recorded rather than
+ *   dropped. `is null` is an ordinary indexable btree condition on the same
+ *   leg of the same index, so this branch is served by it too.
+ *
+ * A value that is well-formed but names nobody is answered with no rows and
+ * never with the unfiltered trail. That is what the `USER` branch's `null`
+ * subquery means, and it is the honest answer: the reader asked for one
+ * person's entries, and there are none.
+ *
+ * An *unparseable* value is a different thing and is already gone by here —
+ * `auditTrailQuery` refuses the shape and the field falls back to absent, so
+ * `undefined` below is "no actor filter" and never "an actor filter nobody
+ * could read".
+ */
+function auditActorFilter(
+  actor: string | undefined,
+  actorIds: readonly string[],
+): SQL | undefined {
+  if (actor === undefined) return undefined;
+
+  // Re-parsed rather than carried as a structure on the query, because the
+  // query is what the address is written back from and a structure would have
+  // to be re-serialized there. `parseAuditActorFilter` is the one reading of
+  // the string and every caller uses it, so they cannot disagree.
+  const parsed: AuditActorFilter | null = parseAuditActorFilter(actor);
+
+  if (parsed === null) return undefined;
+
+  if (parsed.kind === "ROLE") {
+    return and(isNull(auditLogs.actorId), eq(auditLogs.actorRole, parsed.role));
+  }
+
+  // A condition that matches nothing, and never no condition: a Clerk id this
+  // tenant cannot resolve has to answer with no entries, and an absent
+  // predicate would answer with every entry the scope allows — a filter
+  // widening its own result, which is the one failure mode this whole file is
+  // shaped to make unreachable.
+  return actorIds.length === 0 ? NO_ENTRIES : inArray(auditLogs.actorId, [...actorIds]);
+}
+
+/**
+ * A condition that matches nothing, written as a predicate the planner can
+ * prove false rather than as a comparison against a sentinel id.
+ *
+ * `entity_type` is `notNull`, so `is null` is false for every row of the table
+ * — which is a statement about the schema and not about the data, and is
+ * therefore still true of a trail somebody has loaded with anything.
+ */
+const NO_ENTRIES: SQL = isNull(auditLogs.entityType);
+
+/**
+ * §46's barangay filter — and **the one place this table's reading differs
+ * from the registry's** (#79, #107).
+ *
+ * `residentBarangayFilter` drops §52's barangay filter outright for an actor
+ * whose scope already names one, so a barangay employee following a
+ * colleague's link sees their own barangay's residents rather than a blank
+ * page they would read as a fault. This one does not: it is `and`-ed on for
+ * every reader, so a barangay-scoped actor who names another barangay is
+ * answered with **no entries**.
+ *
+ * The difference is the surface rather than an inconsistency. A registry is a
+ * roster somebody is working from and an empty one reads as a broken page; a
+ * trail is evidence, and an investigator who asked for another unit's entries
+ * has to be told they got none rather than quietly handed their own — an
+ * emptied page whose address still says `barangayId=<the other one>` is the
+ * reader's own proof of what they asked and what the answer was, which is
+ * exactly what #107 means by "an empty page that still shows what was asked".
+ *
+ * **Nothing about tenancy rests on this either way**, and saying so is the
+ * point: `actorScoped` has already added `barangay_id = <the actor's>`, so
+ * intersecting it with another barangay's id could only ever produce no rows.
+ * This decides what an out-of-scope filter *reads* as, not what it can reach —
+ * and the screen matches it by offering the selector only to a
+ * municipality-wide reader, while the route refuses independently of the
+ * screen either way (CODING_STANDARDS 1.6).
+ */
+function auditBarangayFilter(barangayId: string | undefined): SQL | undefined {
+  return barangayId === undefined ? undefined : eq(auditLogs.barangayId, barangayId);
+}
+
+/**
+ * §46's date range: an inclusive range of calendar days over a column of
+ * instants (#107).
+ *
+ * **"Inclusive of its bounds, in a way a reader can predict"** is the
+ * criterion, and it is three decisions rather than one.
+ *
+ * *Which calendar.* The day is read in `Asia/Manila`, which is the zone the
+ * entries' own timestamps are printed in on screen — so a reader who picks the
+ * 12th gets the entries whose displayed time says the 12th, which is the only
+ * definition of predictable that survives contact with a reader who is
+ * checking. The zone is `@/modules/residents/calendar`'s and is spent there
+ * once for the whole application; see the import's note.
+ *
+ * *Which comparison.* The lower bound is `>= the opening day's midnight` and
+ * the upper is `< the day after the closing day's midnight`. The asymmetry is
+ * what makes both ends inclusive over an instant: an entry recorded at 14:30
+ * on the closing day is inside the range the reader asked for, and
+ * `created_at <= '2026-09-12'` would exclude it along with everything else
+ * recorded after that midnight — the bug this shape exists to avoid.
+ *
+ * *Where the arithmetic happens.* Both bounds are `Date` parameters the driver
+ * binds, so `created_at` stays bare on the left of the comparison and the
+ * `created_at` leg of every index on this table can serve it. A range written
+ * as `date(created_at) = '2026-09-12'` would be a function applied to the
+ * column, which is the one shape of predicate that cannot be index-backed at
+ * §82's scale.
+ *
+ * Either end alone is a range, and a range written backwards matches nothing
+ * and is left to say so.
+ */
+function auditRecordedRange(from: string | undefined, to: string | undefined): SQL | undefined {
+  return and(
+    from === undefined ? undefined : gte(auditLogs.createdAt, calendarDayStart(from)),
+    to === undefined ? undefined : lt(auditLogs.createdAt, nextCalendarDayStart(to)),
+  );
+}
+
+/**
+ * The `actor_id`s a `user:` filter means **inside this tenant** — the
+ * resolution `auditTrailConditions` takes as an argument (#107).
+ *
+ * A statement of its own rather than a subquery inside the trail query, for
+ * the reason `auditTrailConditions` gives: the planner cannot turn a subquery
+ * into an index condition, so the whole point of
+ * `audit_logs_municipality_actor_idx` is lost by composing the two. It is one
+ * extra round trip, and only when the filter is a named person — a lookup on
+ * `users_clerk_user_id_idx` returning at most one row.
+ *
+ * `tenantOwned`, for `actorJoin`'s reason: `audit_logs.actor_id` has no
+ * foreign key, so an unscoped resolution could name another municipality's
+ * member and hand this reader their entries. The predicate is
+ * `@/db/tenant-scope`'s and not one written here (§61, CODING_STANDARDS 1.2).
+ *
+ * `tenantOwned` and not `actorScoped`, which is the same deliberate half
+ * `actorJoin` takes: the *entries* are narrowed by the reader's scope, and the
+ * actor is a different question — a municipal administrator has no barangay,
+ * so resolving through a barangay reader's own predicate would make every
+ * entry that administrator wrote unfilterable for the staff reading their own
+ * records.
+ *
+ * An array rather than a single id because the mirror's uniqueness is
+ * `(clerk_org_id, clerk_user_id)` rather than `clerk_user_id` alone: within one
+ * tenant it yields at most one row, and a list is what says so without
+ * asserting it.
+ */
+export async function resolveAuditActorFilter(
+  context: TenantRequestContext,
+  db: SchemaDatabase,
+  actor: string | undefined,
+): Promise<string[]> {
+  const parsed = actor === undefined ? null : parseAuditActorFilter(actor);
+
+  // Nothing to resolve: no filter, an unreadable one, or the role branch,
+  // which names nobody by design.
+  if (parsed === null || parsed.kind !== "USER") return [];
+
+  const rows = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(tenantOwned(context, users, eq(users.clerkUserId, parsed.clerkUserId)));
+
+  return rows.map((row) => row.id);
+}
+
+/**
+ * One option of §46's actor filter: somebody the trail names, or a capacity it
+ * records with no name behind it (#107).
+ *
+ * `AuditActorFilter`'s two kinds, as the roster answers them. A `USER` carries
+ * the role the trail most recently recorded them in — `null` when it recorded
+ * none — so the screen can say *who* and *as what* without a second lookup;
+ * that is a label rather than part of the filter, which matches on the person
+ * alone and therefore finds the entries they wrote in every capacity they have
+ * held.
+ */
+export type AuditActorOption =
+  | { readonly kind: "USER"; readonly clerkUserId: string; readonly role: string | null }
+  | { readonly kind: "ROLE"; readonly role: string };
+
+/**
+ * Who appears in this reader's trail — the value set §46's actor filter is
+ * chosen from (#107).
+ *
+ * **Built from the trail and not from the staff roster**, which is an
+ * authorization decision rather than a convenience. §21.3 gives
+ * `org:municipal_employee` `org:audit:read` and *not* `org:user:read`, so
+ * answering this from the users mirror would hand an actor who may not read
+ * §56's staff list the municipality's whole roster through a filter control
+ * (CODING_STANDARDS 1.6, 7.2). Every option below is an actor this reader is
+ * already shown on an entry of their own scoped trail, so the list discloses
+ * nothing the page does not.
+ *
+ * **It is scoped exactly as the entries are.** `actorScoped`, so a barangay
+ * administrator is offered the people who acted in their barangay and a
+ * municipality-wide reader the municipality's — which also means the filter
+ * cannot be used to learn that somebody exists elsewhere.
+ *
+ * **It agrees with the filter by construction.** A row whose `actor_id`
+ * resolved becomes a `USER` option and is matched by `actor_id in (…)`; a row
+ * whose `actor_id` is null becomes a `ROLE` option and is matched by
+ * `actor_id is null and actor_role = …`. The one shape that is neither — an
+ * `actor_id` this tenant cannot resolve — is deliberately offered as no option
+ * at all, because the filter has no branch for it (`AuditActorFilter`); it is a
+ * row no writer produces, and the entries themselves still report it honestly
+ * as `ROLE_ONLY`.
+ *
+ * **What it costs, said plainly.** The distinct is over the reader's whole
+ * scoped trail rather than over a page, so this is the one read on §46's
+ * viewer whose cost grows with the trail rather than with the page.
+ * PostgreSQL has no loose index scan, so a handful of distinct actors still
+ * costs a pass over the tenant's entries — but a pass over an *index* and not
+ * the table, which is what the two statements below are for; the resolution
+ * after them is a single `in` over the mirror's own index and is bounded by
+ * the number of people. `tests/scale/audit-filter-scale.test.ts` reads the
+ * plans and the clock rather than trusting this paragraph. The whole thing
+ * runs concurrently with the page it decorates, so it costs no round trip of
+ * its own.
+ */
+export async function listAuditActors(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+): Promise<AuditActorOption[]> {
+  const where = actorScoped(context, auditLogs);
+  /*
+    Two statements and not one distinct over `(actor_id, actor_role)`, and the
+    split is what keeps both inside an index.
+
+    `actor_role` is in no index — deliberately, see
+    `audit_logs_municipality_actor_idx` — so a distinct over the pair has to
+    read the heap, and PostgreSQL answers it with a parallel sequential scan of
+    the *whole table*, this tenant's rows and every other tenant's alike. Asked
+    separately, each half is the tenant's own slice of an index: the first
+    selects only indexed columns and is index-only, and the second is bounded
+    to the `actor_id is null` range, which is the small one.
+
+    Issued concurrently, so the split costs no round trip.
+  */
+  const [attributed, capacities] = await Promise.all([
+    db
+      .selectDistinct({ actorId: auditLogs.actorId })
+      .from(auditLogs)
+      .where(and(where, isNotNull(auditLogs.actorId))),
+    db
+      .selectDistinct({ actorRole: auditLogs.actorRole })
+      .from(auditLogs)
+      .where(and(where, isNull(auditLogs.actorId), isNotNull(auditLogs.actorRole))),
+  ]);
+
+  const actorIds = attributed
+    .map((row) => row.actorId)
+    .filter((actorId): actorId is string => actorId !== null);
+
+  // One statement for every actor on the trail rather than one per actor, and
+  // skipped entirely when the trail names none. The predicate is the tenant's
+  // own, for `resolveAuditActorFilter`'s reason — which is also what silently
+  // drops an `actor_id` this tenant cannot resolve, the one shape the filter
+  // has no branch for (`AuditActorFilter`).
+  const mirrored =
+    actorIds.length === 0
+      ? []
+      : await db
+          .select({ id: users.id, clerkUserId: users.clerkUserId, role: users.role })
+          .from(users)
+          .where(tenantOwned(context, users, inArray(users.id, actorIds)));
+
+  const options: AuditActorOption[] = [
+    ...mirrored.map(
+      (row): AuditActorOption => ({
+        kind: "USER",
+        clerkUserId: row.clerkUserId,
+        /*
+          The mirror's *current* role rather than one of the trail's snapshots,
+          and the difference is deliberate. An entry's `actor_role` is what
+          §46 preserves about that event and is on the entry; this is a label
+          on a control, and the useful label for "narrow to this person" is the
+          capacity they hold now. Reading it off the trail would also have to
+          choose between the several roles somebody promoted mid-phase appears
+          under, which is a choice with no right answer and no reader.
+        */
+        role: row.role,
+      }),
+    ),
+    ...capacities.flatMap((row): AuditActorOption[] =>
+      // An entry recording neither an actor nor a role is `SYSTEM` (`actorOf`)
+      // and is not something to narrow by: there is no person to ask about,
+      // and the option would be the absence of information dressed as a
+      // choice. The `is not null` above is what removes it.
+      row.actorRole === null ? [] : [{ kind: "ROLE", role: row.actorRole }],
+    ),
+  ];
+
+  /*
+    Sorted here rather than in the query, because the order a reader wants is
+    over the *options* and not over the rows they were derived from: the named
+    people first and alphabetically by the identifier they are shown under,
+    then the unattributed capacities. Sorting in SQL would order by `actor_id`
+    — a uuid nobody sees — and the resolution that turns it into a Clerk id
+    happens after.
+  */
+  return options.sort(compareActorOptions);
+}
+
+function compareActorOptions(left: AuditActorOption, right: AuditActorOption): number {
+  if (left.kind !== right.kind) return left.kind === "USER" ? -1 : 1;
+
+  const leftKey = left.kind === "USER" ? left.clerkUserId : left.role;
+  const rightKey = right.kind === "USER" ? right.clerkUserId : right.role;
+
+  return leftKey.localeCompare(rightKey);
+}
+
 /**
  * One page of the trail, and how much trail there is behind it (§46, §82).
  *
@@ -344,9 +759,12 @@ export type AuditLogPage = {
  * the cost is the tenant's own entries and never the platform's, which is the
  * property that matters and the one #81 had to add an index to obtain.
  *
- * A barangay-scoped reader's count adds `barangay_id`, which no index covers —
- * it is a filter on the same scan. #105 and #107 are the tickets that index
- * what they narrow by; nothing here should be read as that work already done.
+ * A barangay-scoped reader's count adds `barangay_id`, which **#107 indexed**:
+ * `audit_logs_municipality_barangay_idx` leads with the tenant and follows
+ * with the unit, so their page and the total beside it are one index condition
+ * rather than a filter over the municipality's whole trail. That index exists
+ * for the barangay *filter* and serves the barangay *scope* with it, which is
+ * the argument for spending a write on an append-only table — see the schema.
  *
  * The query carries the window and, from #107, the filters. It is one
  * argument rather than several so that a filter added to `AuditTrailQuery`
@@ -360,7 +778,19 @@ export async function listAuditLogs(
   db: SchemaDatabase,
   query: AuditTrailQuery,
 ): Promise<AuditLogPage> {
-  const where = actorScoped(context, auditLogs);
+  /*
+    The filters are the variadic tail and never the predicate itself (#107).
+    `actorScoped` puts the tenant and the actor's barangay in front of them, so
+    there is no value of `query` that reaches a row outside this reader's
+    scope — a barangay-scoped reader naming another barangay gets the
+    intersection of two barangays, which is nothing (§22.1, §61,
+    CODING_STANDARDS 1.2).
+  */
+  const where = actorScoped(
+    context,
+    auditLogs,
+    ...auditTrailConditions(query, await resolveAuditActorFilter(context, db, query.actor)),
+  );
   // Re-applied rather than trusted from the boundary, which is the one place
   // this deviates from CODING_STANDARDS 2.4: the ceiling is §82's property of
   // the query, not of the request, and a caller with no request behind it —

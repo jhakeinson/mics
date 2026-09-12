@@ -437,11 +437,100 @@ of `Seq Scan` over `audit_logs`, and the absence of `Sort`.
 ### A barangay reader is a different predicate
 
 `actorScoped` adds `barangay_id = <the actor's>` for a barangay-scoped reader
-(§22.1, §61), and that column is **not** in the index. The planner reads the
-three legs it has and filters, which is the right shape and is pinned by its
-own assertion: widening the index to carry `barangay_id` would pay a column on
-every write of an append-only table to avoid filtering *one record's* entries,
-which is tens of rows and not tens of thousands.
+(§22.1, §61), and that column is **not** in the per-entity index. The planner
+reads the three legs it has and filters, which is the right shape and is pinned
+by its own assertion: widening *that* index to carry `barangay_id` would pay a
+column on every write of an append-only table to avoid filtering **one
+record's** entries, which is tens of rows and not tens of thousands. #107 did
+index the column, for the trail as a whole rather than for one record — see
+below.
+
+## The audit trail's filters (#107)
+
+`tests/scale/audit-filter-scale.test.ts` is the third proof. Its criterion is
+§46's "actor and action filters are served by indexes rather than by scanning
+the tenant's trail", and it uses the same population as #105's — 100,000
+entries in the tenant, 50,000 outside it — with one addition: the entries are
+**attributed**, to eight mirrored staff, and every tenth is left with a null
+`actor_id` and a recorded role. That last tenth is §46's real unattributable
+population (Phase 3's `branding.updated` rows, everything before the users
+mirror) and is what the actor filter's second branch matches.
+
+```bash
+pnpm test:scale audit-filter
+```
+
+Four indexes, and what each is for:
+
+| index | filter it serves |
+| --- | --- |
+| `audit_logs_municipality_actor_idx` | `actor_id = <uuid>` — a named person |
+| `audit_logs_unattributed_actor_idx` (partial, `WHERE actor_id IS NULL`) | `actor_role = …` among the entries nobody can be named for |
+| `audit_logs_municipality_action_idx` | `action = …` |
+| `audit_logs_municipality_barangay_idx` | `barangay_id = …`, **and** a barangay-scoped reader's whole trail |
+
+Measured, first page of twenty, worst of several runs:
+
+| query | page | total |
+| --- | --- | --- |
+| one actor's entries (10,000 matched) | 0.07 ms, `…_actor_idx` | 0.83 ms, `…_actor_idx` |
+| the unattributed entries (10,000) | 0.05 ms, `…_unattributed_actor_idx` | 0.96 ms, same |
+| one action (25,000) | 0.07 ms, `…_action_idx` | 2.51 ms, same |
+| one barangay (25,000) | 0.06 ms, `…_barangay_idx` | 2.07 ms, same |
+| a barangay reader's whole trail (25,000) | 0.06 ms, `…_barangay_idx` | 2.34 ms, same |
+
+### Three things this proof found, none of them predicted
+
+**A subquery is not an index condition.** The actor filter began as
+`actor_id IN (SELECT id FROM users WHERE clerk_user_id = $1 AND municipality_id
+= $2)` — one statement, tenant predicate carried, and apparently ideal.
+PostgreSQL plans that `IN` as a **join**, drives it from `audit_logs`, and the
+actor becomes a `Join Filter` over the newest-first index: one person's page
+cost a walk back through everybody's, and `…_actor_idx` appeared in no plan at
+all. Resolving the Clerk id in its own small statement first — a lookup on
+`users_clerk_user_id_idx` returning at most one row — turns the predicate into
+an equality on a constant, which the index answers directly.
+`resolveAuditActorFilter` is that statement and its comment is the short
+version of this paragraph.
+
+**A count needs `VACUUM`, not `ANALYZE`.** #105's proof runs `ANALYZE` and says
+`VACUUM` is unnecessary because nothing has been deleted. That is true of the
+statistics and false of the **visibility map**, which only `VACUUM` sets — and
+an index-only scan is only index-*only* when the map says a page is
+all-visible. Until then every index entry costs a heap fetch, the planner
+prices the index above reading the table, and every one of the *totals* above
+came back as a parallel sequential scan of all 150,000 rows. This is finding 2
+wearing different clothes: same cause, different index type, and it bites the
+counts here rather than the search. `tests/scale/audit-filter-scale.test.ts`
+therefore runs `VACUUM ANALYZE audit_logs`, and a deployment that bulk-loads or
+restores this table should let autovacuum catch up before anybody reads a
+filtered total.
+
+**A partial index can carry a column a full one cannot.** `actor_role` is
+deliberately absent from `…_actor_idx`: between `actor_id` and `created_at` it
+would order a chosen person's entries by role before time and put a `Sort` back
+into the common case. But the role branch's own predicate is `actor_id IS
+NULL`, and a partial index absorbs exactly that into its `WHERE` — so
+`…_unattributed_actor_idx` can lead with `municipality_id, actor_role` and
+still close with the reader's order. Before it existed, that branch's total was
+a parallel sequential scan even after `VACUUM`, because every entry the null
+range found needed a heap visit to test the role. It also costs almost nothing
+to maintain: every writer since Phase 5 records an actor, so the set it indexes
+has stopped growing.
+
+### What this proof deliberately does not claim
+
+**The actor roster is O(trail).** `listAuditActors` answers "who appears in this
+trail", which is what §46's actor selector is built from, and PostgreSQL has no
+loose index scan — so a handful of distinct actors still costs a pass over the
+tenant's entries. Two statements rather than one keep that pass inside an index
+(a single `DISTINCT (actor_id, actor_role)` has to read the heap and is
+answered with a sequential scan of *every* tenant's rows), and the suite pins
+both plans and the wall clock against §82's page budget. It is the one read on
+§46's viewer whose cost grows with the trail rather than with the page, and the
+escape hatch when it matters is a recursive-CTE skip scan or a materialized
+roster — neither of which is worth writing before a municipality has millions
+of entries.
 
 ## When a run fails
 

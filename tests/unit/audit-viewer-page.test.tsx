@@ -61,6 +61,15 @@ vi.mock("next/navigation", () => ({
   notFound: () => {
     throw new Error(NOT_FOUND);
   },
+  /*
+    The filter controls are a `"use client"` component, so rendering the page
+    renders them — and `useRouter` throws outside a router
+    (ticket 107). `renderToStaticMarkup` never runs an event handler, so the
+    push below is never called; what the mock buys is that the controls' own
+    markup is part of what the cases assert, which is how "an empty page still
+    shows what was asked" is checked at all.
+  */
+  useRouter: () => ({ push: () => {} }),
 }));
 
 const AuditTrailPage = (await import("@/app/audit/page")).default;
@@ -140,6 +149,11 @@ function served(payload: Partial<AuditTrailPayload> = {}): void {
       total: 1,
       limit: DEFAULT_PAGE_SIZE,
       offset: 0,
+      // §46's filter options (#107). Empty by default, so a case that is about
+      // the window or the entries says nothing about who is in the trail — the
+      // cases that are about the filters set them.
+      actors: [],
+      barangays: [],
       ...payload,
     },
   });

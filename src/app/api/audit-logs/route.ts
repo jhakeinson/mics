@@ -1,7 +1,8 @@
 import { db } from "@/db/client";
 import { apiSuccess } from "@/lib/api/response";
 import { apiRoute } from "@/lib/api/route";
-import { listAuditLogs, resolveAuditSubjects } from "@/modules/audit";
+import { listBarangays } from "@/modules/barangays";
+import { listAuditActors, listAuditLogs, resolveAuditSubjects } from "@/modules/audit";
 import { auditTrailQuery } from "@/modules/audit/list-contract";
 
 import { requireAuditReader } from "./authorize";
@@ -32,6 +33,22 @@ import { auditReader } from "./reader";
  * entries costs what a page of one does. Both resolutions carry the tenant
  * predicate, which is what makes an id naming another municipality's row
  * yield nothing rather than a stranger (§15, §79).
+ *
+ * **§46's filters are the same rule again** (#107). Every one of them is a
+ * parameter of the same contract and a `where` condition in the repository, so
+ * this handler gained no predicate of its own — and none can widen the row set,
+ * because `actorScoped` applies the tenant and the actor's barangay before
+ * them. The barangay *filter* in particular is not a barangay *scope*: a
+ * barangay-scoped reader who names another unit is answered with no entries,
+ * which the repository decides and this handler does not ask about (§22.1,
+ * §61).
+ *
+ * **The two filter rosters run concurrently with the page**, and each is
+ * answered by this endpoint rather than left to the screen to fetch. The
+ * actors come from the trail itself and are scoped exactly as the entries are
+ * (`listAuditActors` argues why not from the users mirror); the barangays are
+ * §55's roster and are read only for a municipality-wide reader, because a
+ * reader whose scope is one barangay is offered no selector.
  */
 export const GET = apiRoute(async (context, request) => {
   const scoped = requireAuditReader(context);
@@ -43,7 +60,15 @@ export const GET = apiRoute(async (context, request) => {
   const query = auditTrailQuery.parse(
     Object.fromEntries(new URL(request.url).searchParams),
   );
-  const page = await listAuditLogs(scoped, db, query);
+  const municipalityWide = scoped.scope.kind === "MUNICIPALITY";
+  const [page, actors, barangays] = await Promise.all([
+    listAuditLogs(scoped, db, query),
+    listAuditActors(scoped, db),
+    // Only for the reader who is offered the selector. A barangay-scoped
+    // reader has one legal unit and is shown no control, so reading the roster
+    // for them would be a query answering a question nobody asked.
+    municipalityWide ? listBarangays(scoped, db) : [],
+  ]);
   const [subjects, reader] = await Promise.all([
     resolveAuditSubjects(scoped, db, page.entries),
     auditReader(scoped),
@@ -58,5 +83,10 @@ export const GET = apiRoute(async (context, request) => {
     total: page.total,
     limit: page.limit,
     offset: page.offset,
+    actors,
+    // Narrowed to the two columns the filter needs. §51's roster carries a
+    // barangay's PSGC code, its address and its contact details, and none of
+    // them belong in the answer to "which units may I narrow to" (§73).
+    barangays: barangays.map((barangay) => ({ id: barangay.id, name: barangay.name })),
   });
 });
