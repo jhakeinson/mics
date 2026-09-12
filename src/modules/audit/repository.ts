@@ -55,19 +55,25 @@ import type {
  * and is exactly what a reader of an old entry wants to be told (§56.2).
  */
 export type AuditActor =
-  /** The row named a user, and this tenant's mirror has them. */
+  /**
+   * The row named a user, and this tenant's mirror has them.
+   *
+   * The mirror row's own uuid is deliberately *not* here. It is what the join
+   * matched on, and putting it back on the wire under a new name would be the
+   * primary key #103 is replacing, reintroduced.
+   */
   | {
       readonly kind: "USER";
-      readonly id: string;
       readonly clerkUserId: string;
       readonly barangayId: string | null;
       readonly status: UserStatus;
     }
   /**
-   * A person acted and the row records only the role they held.
+   * Somebody acted, and this tenant cannot say who — only, at most, the role
+   * the row recorded.
    *
    * Two populations arrive here and the reader is told the same thing about
-   * both, because it is the same thing. Every writer before Phase 5 left
+   * both, because it *is* the same thing. Every writer before Phase 5 left
    * `actor_id` null — Phase 3's `branding.updated` rows are a real population
    * of that shape — and they cannot be backfilled, because the Clerk id was
    * never recorded on the row. And an `actor_id` that resolves to nothing in
@@ -79,13 +85,26 @@ export type AuditActor =
    *
    * The role itself is on the entry, not here: it is recorded whether or not
    * an actor resolved, so duplicating it into one branch of this union would
-   * be the copy that drifts.
+   * be the copy that drifts. Which also means this case can carry no role at
+   * all — an unresolvable `actor_id` on a row that recorded no role — and it
+   * is still this case rather than `SYSTEM`: a person acted, and saying the
+   * system did would be a false statement in an audit trail rather than a
+   * missing one.
    */
   | { readonly kind: "ROLE_ONLY" }
   /**
-   * Nobody acted — a webhook, a job, the system itself (§37). The row has
-   * neither an actor nor a role, so there is nothing to attribute and the
+   * Nobody acted — a webhook, a job, the system itself (§37). The row recorded
+   * neither an actor nor a capacity, so there is nothing to attribute and the
    * reader says so rather than reporting an unknown user.
+   *
+   * No writer produces one today, and that is worth knowing rather than
+   * hiding: a webhook that acts *on somebody's behalf* records them, which is
+   * why `user_invitation.scope_dropped` names the platform administrator who
+   * invited and the role they held (#68) and reads as `ROLE_ONLY` rather than
+   * as the system. This case is what an unattended job would write — both
+   * columns are nullable, and `AuditRequestContext` allows it — and it exists
+   * so the reader has an honest answer the day one does, rather than calling
+   * it an unknown user.
    */
   | { readonly kind: "SYSTEM" };
 
@@ -120,28 +139,33 @@ export type AuditEntry = {
  * The projection both reads share: the entry's own columns, and the mirror's
  * answer about its actor.
  *
- * `actorId` is not among them. A primary key is what #103 is replacing — a
- * reader identifies a person, and a uuid that may name nobody reachable is not
- * one. The union above is built from whether the join matched, so the raw
- * column has no consumer left.
+ * `actorId` is among them and is deliberately not among `AuditEntry`'s. A
+ * primary key is what #103 is replacing — a reader identifies a person, and a
+ * uuid that may name nobody reachable is not one — but *whether the row named
+ * anybody* is the difference between `ROLE_ONLY` and `SYSTEM`, so the column
+ * is read here and consumed by `actorOf` alone. `toEntry` builds the entry
+ * field by field, which is what keeps it off the wire.
  */
 const ENTRY_COLUMNS = {
   id: auditLogs.id,
   entityType: auditLogs.entityType,
   entityId: auditLogs.entityId,
   action: auditLogs.action,
+  actorId: auditLogs.actorId,
   actorRole: auditLogs.actorRole,
   barangayId: auditLogs.barangayId,
   correlationId: auditLogs.correlationId,
   createdAt: auditLogs.createdAt,
+  // Selected to answer "did the join match?", and for nothing else — see the
+  // `USER` case's comment.
   actorUserId: users.id,
   actorClerkUserId: users.clerkUserId,
   actorBarangayId: users.barangayId,
   actorStatus: users.status,
 };
 
-/** One row as the join returns it, before the union is derived from it. */
 type EntryRow = Omit<AuditEntry, "actor"> & {
+  actorId: string | null;
   actorUserId: string | null;
   actorClerkUserId: string | null;
   actorBarangayId: string | null;
@@ -172,29 +196,47 @@ type EntryRow = Omit<AuditEntry, "actor"> & {
  * the primary key, so the join matches at most once and cannot multiply a
  * page's rows.
  */
-function actorOfEntry(context: TenantRequestContext): SQL {
+function actorJoin(context: TenantRequestContext): SQL {
   return tenantOwned(context, users, eq(users.id, auditLogs.actorId));
 }
 
 /**
- * The union, read off whether the join matched and whether the row recorded a
- * role.
+ * The two reads' common half, so the four `users` columns in the projection
+ * and the join that fills them cannot be separated. A third reader chains its
+ * own `where` off this rather than assembling a select that compiles happily
+ * with the join left out and reports every actor as absent.
+ */
+function selectEntries(context: TenantRequestContext, db: SchemaDatabase) {
+  return db.select(ENTRY_COLUMNS).from(auditLogs).leftJoin(users, actorJoin(context));
+}
+
+/**
+ * The only place the three cases are decided, so the list route and the
+ * single-entry route cannot answer the same row differently.
  *
- * Pure, and the only place the three cases are decided, so the list route and
- * the single-entry route cannot answer the same row differently.
+ * `SYSTEM` is the narrowest of them on purpose: it needs the row to have named
+ * neither an actor nor a role. Falling back to it whenever the join missed
+ * would report an `actor_id` this tenant cannot resolve as an event nobody
+ * performed, which is a claim the row does not support.
+ *
+ * The three-way null check is TypeScript narrowing over a left join, not
+ * defensiveness: `clerk_user_id` and `status` are `notNull` in
+ * `src/db/schema/users.ts`, so they are null together with `users.id` or not
+ * at all.
  */
 function actorOf(row: EntryRow): AuditActor {
   if (row.actorUserId !== null && row.actorClerkUserId !== null && row.actorStatus !== null) {
     return {
       kind: "USER",
-      id: row.actorUserId,
       clerkUserId: row.actorClerkUserId,
       barangayId: row.actorBarangayId,
       status: row.actorStatus,
     };
   }
 
-  return row.actorRole === null ? { kind: "SYSTEM" } : { kind: "ROLE_ONLY" };
+  return row.actorId === null && row.actorRole === null
+    ? { kind: "SYSTEM" }
+    : { kind: "ROLE_ONLY" };
 }
 
 /**
@@ -244,13 +286,10 @@ export async function listAuditLogs(
   db: SchemaDatabase,
   page: AuditLogPage,
 ): Promise<AuditEntry[]> {
-  const rows = await db
-    .select(ENTRY_COLUMNS)
-    .from(auditLogs)
-    // Once for the page, not once per entry (#103): the resolution is part of
-    // the statement that produced the rows, so a page of a hundred entries
-    // costs the same one round trip a page of one does.
-    .leftJoin(users, actorOfEntry(context))
+  // Once for the page, not once per entry (#103): the resolution is part of
+  // the statement that produced the rows, so a page of a hundred entries costs
+  // the same one round trip a page of one does.
+  const rows = await selectEntries(context, db)
     .where(actorScoped(context, auditLogs))
     .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id))
     // Re-applied rather than trusted from the boundary, which is the one place
@@ -276,10 +315,7 @@ export async function findAuditLog(
   db: SchemaDatabase,
   id: string,
 ): Promise<AuditEntry | null> {
-  const [row] = await db
-    .select(ENTRY_COLUMNS)
-    .from(auditLogs)
-    .leftJoin(users, actorOfEntry(context))
+  const [row] = await selectEntries(context, db)
     .where(actorScoped(context, auditLogs, eq(auditLogs.id, id)))
     .limit(1);
 

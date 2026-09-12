@@ -340,7 +340,6 @@ describe("an entry a signed-in administrator wrote", () => {
     // same identifier.
     expect(entry!.actor).toEqual({
       kind: "USER",
-      id: readerId,
       clerkUserId: READER_CLERK_ID,
       barangayId: null,
       status: "ACTIVE",
@@ -362,7 +361,6 @@ describe("an entry a signed-in administrator wrote", () => {
 
     expect(body.data?.actor).toEqual({
       kind: "USER",
-      id: subjectId,
       clerkUserId: SUBJECT_CLERK_ID,
       barangayId: barangayOne,
       status: "ACTIVE",
@@ -387,6 +385,50 @@ describe("the role an entry reports", () => {
     expect(entry!.actorRole).toBe(BARANGAY_ADMIN);
     // Still the same person, read through the mirror as it stands now.
     expect(entry!.actor).toMatchObject({ kind: "USER", clerkUserId: SUBJECT_CLERK_ID });
+  });
+});
+
+describe("a barangay-scoped reader", () => {
+  it("still sees who acted, even when the actor belongs to no barangay", async () => {
+    // The entry is the barangay's own, so it is in their trail. Its actor is
+    // the municipal administrator, who has no barangay at all — resolving the
+    // actor through the *reader's* scope rather than the tenant's would leave
+    // every entry a municipal officer wrote anonymous to the staff whose own
+    // records it describes. That is why the join carries `tenantOwned` and not
+    // `actorScoped`.
+    await writeAuditLog(
+      {
+        municipalityId: sanRoqueId,
+        actorId: readerId,
+        actorRole: MUNICIPAL_ADMIN,
+        correlationId: "3f2504e0-4f89-41d3-9a0c-0305e82c3339",
+      },
+      db,
+      {
+        entityType: "barangay",
+        entityId: barangayOne,
+        action: "barangay.updated",
+        barangayId: barangayOne,
+      },
+    );
+
+    const scoped: ScopedRequestContext = {
+      ...contextFor(sanRoqueId),
+      clerkUserId: SUBJECT_CLERK_ID,
+      actorId: subjectId,
+      actorRole: BARANGAY_ADMIN,
+      scope: { kind: "BARANGAY", barangayId: barangayOne },
+    };
+
+    const [entry] = await listAuditLogs(scoped, db, { limit: 20, offset: 0 });
+
+    expect(entry!.actor).toEqual({
+      kind: "USER",
+      clerkUserId: READER_CLERK_ID,
+      barangayId: null,
+      status: "ACTIVE",
+    });
+    expect(entry!.actorRole).toBe(MUNICIPAL_ADMIN);
   });
 });
 
@@ -428,7 +470,6 @@ describe("a staff member who has since been deactivated", () => {
 
     expect(entry!.actor).toEqual({
       kind: "USER",
-      id: subjectId,
       clerkUserId: SUBJECT_CLERK_ID,
       barangayId: barangayOne,
       status: "INACTIVE",
@@ -457,6 +498,18 @@ describe("an actor_id naming another municipality's member", () => {
     expect(raw).not.toContain(OUTSIDER_CLERK_ID);
     expect(raw).not.toContain(outsiderId);
     expect((JSON.parse(raw) as EntryBody).data?.actor).toEqual({ kind: "ROLE_ONLY" });
+  });
+
+  it("still reads as somebody rather than as the system when the row recorded no role", async () => {
+    // The narrow case `SYSTEM` must not swallow this one: the row named an
+    // actor this tenant cannot resolve, so saying nobody performed the event
+    // would be a false statement rather than a missing one.
+    await write({ actorId: outsiderId, actorRole: null, action: "municipality.updated" });
+
+    const [entry] = await listAuditLogs(contextFor(sanRoqueId), db, { limit: 20, offset: 0 });
+
+    expect(entry!.actor).toEqual({ kind: "ROLE_ONLY" });
+    expect(entry!.actorRole).toBeNull();
   });
 
   it("is not reachable through the single-entry lookup either", async () => {
