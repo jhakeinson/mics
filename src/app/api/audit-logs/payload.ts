@@ -1,4 +1,3 @@
-import type { RequestContext } from "@/lib/auth/request-context";
 import { hasPermission } from "@/lib/authorization/permissions";
 import type { AuditEntry } from "@/modules/audit";
 // The narrow file rather than the barrel: the rendering is pure, and reaching
@@ -6,7 +5,7 @@ import type { AuditEntry } from "@/modules/audit";
 // client into a module whose whole job is to be a pure mapper.
 import { renderAuditChanges, type RenderedAuditDiff } from "@/modules/audit/contract";
 
-import { auditSubjectPayload, type AuditSubjectPayload } from "./subject";
+import { auditSubjectPayload, type AuditReader, type AuditSubjectPayload } from "./subject";
 
 /**
  * One audit event on the wire.
@@ -60,13 +59,15 @@ export type AuditEntryPayload = Omit<
 /**
  * The entry as this caller is served it.
  *
- * The context is the reader's, and it is a required argument rather than an
- * option with a default: a default would be an audience, and the one a
- * forgetful call site would get is the widest.
+ * The reader is a required argument rather than an option with a default: a
+ * default would be an audience, and the one a forgetful call site would get is
+ * the widest. It is `AuditReader` rather than a bare context because §46's
+ * links turn on §33's capabilities as well as §21.3's grants, and both are
+ * resolved once for the request (`./reader.ts`) rather than per entry.
  */
 export function auditEntryPayload(
   entry: AuditEntry,
-  context: RequestContext,
+  reader: AuditReader,
   /**
    * The subject's name, as `resolveAuditSubjects` resolved it for the whole
    * page — null when this tenant and this reader's scope cannot name it.
@@ -82,7 +83,7 @@ export function auditEntryPayload(
   return {
     ...rest,
     createdAt: createdAt.toISOString(),
-    subject: auditSubjectPayload(entry, context, subjectName),
+    subject: auditSubjectPayload(entry, reader, subjectName),
     changes: renderAuditChanges(
       {
         entityType: entry.entityType,
@@ -91,7 +92,7 @@ export function auditEntryPayload(
         newValues,
         changedFields,
       },
-      { holds: (permission) => hasPermission(context, permission) },
+      { holds: (permission) => hasPermission(reader.context, permission) },
     ),
   };
 }

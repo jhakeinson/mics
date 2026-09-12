@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { RequestContext } from "@/lib/auth/request-context";
 import { auditEntryPayload } from "@/app/api/audit-logs/payload";
+import type { AuditReader } from "@/app/api/audit-logs/subject";
 import type { AuditEntry } from "@/modules/audit";
 
 /**
@@ -17,7 +18,16 @@ import type { AuditEntry } from "@/modules/audit";
 
 const MUNICIPALITY_ID = "0192f0e1-4c2a-7f3b-8a11-000000000001";
 
-function reader(permissions: readonly string[]): RequestContext {
+/**
+ * A reader as the routes build one: the request's context, plus the §33
+ * capabilities #106's links turn on. None of the entries here link anywhere,
+ * so the set is empty and the file stays about #104's restriction.
+ */
+function reader(permissions: readonly string[]): AuditReader {
+  return { context: context(permissions), capabilities: new Set() };
+}
+
+function context(permissions: readonly string[]): RequestContext {
   return {
     municipalityId: MUNICIPALITY_ID,
     clerkUserId: "user_2abc",

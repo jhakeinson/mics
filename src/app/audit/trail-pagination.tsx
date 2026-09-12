@@ -18,8 +18,8 @@ import { auditTrailParams } from "./query";
  * `next/link` and `Button asChild` rather than `@/components/ui/pagination`,
  * which renders a plain anchor: these are navigations within the app and want
  * the client router. Numbered pages are deliberately absent — the trail is read
- * newest first and by narrowing (ticket 107), not by guessing which page of eleven
- * thousand a Tuesday in March is on.
+ * newest first and by narrowing (ticket 107), not by guessing which page of
+ * eleven thousand a Tuesday in March is on.
  *
  * Deliberately not shared with `src/app/duplicates/queue-pagination.tsx`,
  * which that file's own comment argues: two screens that agree only on a
@@ -48,8 +48,8 @@ export function AuditTrailPagination({
   shown: number;
   /**
    * What this nav is called, for a reader who reaches it by landmark — a
-   * parameter because ticket 108's platform trail is a different trail and one label
-   * for both would announce the second as the first.
+   * parameter because ticket 108's platform trail is a different trail, and one
+   * label for both would announce the second as the first.
    */
   label: string;
   /** The path the window is applied to, for the same reason. */

@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { auditSubjectPayload } from "@/app/api/audit-logs/subject";
+import { auditSubjectPayload, type AuditReader } from "@/app/api/audit-logs/subject";
 import type { RequestContext } from "@/lib/auth/request-context";
 import type { MaybeScope } from "@/lib/auth/scope";
 import { AUDIT_ENTITY_TYPES } from "@/modules/audit/contract";
+import { RESIDENT_REGISTRY_FLAG } from "@/modules/residents/capability";
 import { permissionsForRole } from "@/lib/authorization/role-matrix";
 
 /**
@@ -33,11 +34,15 @@ const RESIDENT_ID = "0192f0e1-4c2a-7f3b-8a11-0000000000a1";
 const MUNICIPALITY_WIDE: MaybeScope = { kind: "MUNICIPALITY" };
 const OWN_BARANGAY: MaybeScope = { kind: "BARANGAY", barangayId: BARANGAY_ID };
 
-/** A reader holding exactly what §21.3 gives the role, and the scope it implies. */
+/**
+ * A reader holding exactly what §21.3 gives the role, the scope it implies,
+ * and — unless a test says otherwise — a municipality with §33's registry.
+ */
 function reader(
   role: "org:municipal_admin" | "org:municipal_employee" | "org:barangay_admin",
-): RequestContext {
-  return {
+  capabilities: readonly string[] = [RESIDENT_REGISTRY_FLAG],
+): AuditReader {
+  const context: RequestContext = {
     municipalityId: MUNICIPALITY_ID,
     clerkUserId: "user_2reader",
     organizationId: "org_2sanroque",
@@ -49,6 +54,8 @@ function reader(
     ipAddress: null,
     userAgent: null,
   };
+
+  return { context, capabilities: new Set(capabilities as never[]) };
 }
 
 const entry = (entityType: string, entityId: string | null = null) => ({
@@ -224,6 +231,33 @@ describe("the same entry, two readers", () => {
     // Singular per municipality, so it needs no resolved name to be reachable.
     expect(forAdmin.href).toBe("/settings/branding");
     expect(forEmployee.href).toBeNull();
+  });
+
+  it("offers no resident link at all where the municipality has no registry", () => {
+    // §33's gate, which is a different question from §21.3's grant
+    // (CODING_STANDARDS 1.5): a tenant without `resident_registry` has no
+    // `/residents/[id]` for anybody, and the trail still holds the entries
+    // written while it did. A page of links that all 404 is what this avoids.
+    const subject = auditSubjectPayload(
+      entry("resident", RESIDENT_ID),
+      reader("org:municipal_admin", []),
+      "Ana Dela Cruz",
+    );
+
+    expect(subject.href).toBeNull();
+    expect(subject.name).toBe("Ana Dela Cruz");
+  });
+
+  it("still links the ungated settings screens where the registry is off", () => {
+    // A flag grants nothing and withholds nothing beyond its own capability:
+    // §40's thresholds are core and are reached either way (ADR-0013).
+    const subject = auditSubjectPayload(
+      entry("classification_thresholds"),
+      reader("org:municipal_admin", []),
+      null,
+    );
+
+    expect(subject.href).toBe("/settings/thresholds");
   });
 
   it("never offers a barangay-scoped reader a resident outside their barangay", () => {

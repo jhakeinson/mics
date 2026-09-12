@@ -21,10 +21,19 @@ import type { AuditTrailQuery } from "@/modules/audit/list-contract";
 export function auditTrailParams(query: AuditTrailQuery): string {
   const params = new URLSearchParams();
 
+  /*
+    Always spelled, even at the default. The page size is what "Newer" and
+    "Older" step by, so an address that left it out would move by whatever the
+    contract's default happened to be on the day it was opened rather than by
+    the window the reader was served (§82's ceiling makes the two differ). The
+    cost is that `/audit` and `/audit?limit=20` are two addresses for one page
+    — they render identically, and `src/app/duplicates/query.ts` makes the same
+    trade.
+  */
   params.set("limit", String(query.limit));
 
-  // Omitted at zero: the first page's address is the bare screen, so a link in
-  // a navigation and the link a "first page" control produces are the same URL.
+  // The offset is omitted at zero, so the first page of the trail is the
+  // shortest address that names it.
   if (query.offset > 0) params.set("offset", String(query.offset));
 
   return `?${params.toString()}`;

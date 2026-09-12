@@ -4,7 +4,8 @@ import type { AuditEntryPayload } from "@/app/api/audit-logs/payload";
 import { Badge } from "@/components/ui/badge";
 // The narrow contract file and never `@/modules/audit`, which re-exports the
 // repository and the database with it (CODING_STANDARDS 6.6). This file carries
-// no `"use client"` today, and ticket 105 and ticket 107 render it beside controls that do.
+// no `"use client"` today, and tickets 105 and 107 render it beside controls
+// that do.
 import {
   auditActionLabel,
   auditActionSummary,
@@ -18,8 +19,8 @@ import {
  * rendered anywhere in the application (ticket 106).
  *
  * **Shared on purpose.** §46's history is asked for from three places — the
- * municipality's viewer (ticket 106), a resident's own section (ticket 105) and the
- * platform's trail (ticket 108) — and three renderings of one row would be three
+ * municipality's viewer (ticket 106), a resident's own section (105) and the
+ * platform's trail (108) — and three renderings of one row would be three
  * chances to say something different about the same event. So this is the one,
  * and it takes nothing but entries.
  *
@@ -29,8 +30,8 @@ import {
  * whatever zone the reader's browser claims — §56's staff table does the same,
  * and a trail whose times shift with the reader is not evidence.
  *
- * **It assumes no municipality** (ticket 108). Nothing here reads a tenant, names
- * one, or asks whether the entry has one: an entry carries its own actor, its
+ * **It assumes no municipality** (ticket 108). Nothing here reads a tenant,
+ * names one, or asks whether the entry has one: an entry carries its own actor, its
  * own subject and its own changes, and a platform-scoped trail whose entries
  * belong to no municipality renders through this unchanged.
  *
@@ -66,8 +67,8 @@ export function AuditEntryList({
 /**
  * One entry: what happened, to what, by whom, and when — then what changed.
  *
- * Exported beside the list because ticket 105's section renders a resident's history
- * inside a card of its own and has no use for the `<ul>` around it.
+ * Exported beside the list because ticket 105's section renders a resident's
+ * history inside a card of its own and has no use for the `<ul>` around it.
  */
 export function AuditEntryItem({ entry }: { entry: AuditEntryPayload }) {
   return (
@@ -75,7 +76,7 @@ export function AuditEntryItem({ entry }: { entry: AuditEntryPayload }) {
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         {/*
           The action is the headline and is labelled rather than printed:
-          `municipality_domain.assigned` is the column's vocabulary (ticket 104). The
+          `municipality_domain.assigned` is the column's vocabulary (104). The
           sentence goes on the title, where an unfamiliar label can be read in
           full without the line growing — `auditActionSummary` answers null for
           an action this build has no words for, and `title` takes `undefined`.
@@ -146,7 +147,7 @@ function AuditSubject({ subject }: { subject: AuditEntryPayload["subject"] }) {
  * Who acted, and the capacity the row recorded them in.
  *
  * Three cases and no fourth, because `AuditActor` is a closed union and a
- * renderer that forgot one would be printing an empty name (ticket 103). The role
+ * renderer that forgot one would be printing an empty name (103). The role
  * comes off the entry rather than out of the actor, because the row records it
  * whether or not anybody resolved — which is why `ROLE_ONLY` can be rendered
  * usefully at all, and why an entry with neither is `SYSTEM` and says so

@@ -97,6 +97,8 @@ const { SCOPE_KEY_PARAM } = await import("@/lib/api/scope-key");
 const { writeAuditLog } = await import("@/modules/audit");
 const { GET } = await import("@/app/api/audit-logs/route");
 const { permissionsForRole } = await import("@/lib/authorization/role-matrix");
+const { featureFlagRowCache } = await import("@/modules/feature-flags/source");
+const { RESIDENT_REGISTRY_FLAG } = await import("@/modules/residents/capability");
 const { mirrorMembership } = await import("../helpers/mirror");
 
 type AuditEntryBody = {
@@ -122,6 +124,25 @@ const BARANGAY_EMPLOYEE = "org:barangay_employee";
 
 const AUDIT_PATH = "/api/audit-logs";
 const CORRELATION_ID = "3f2504e0-4f89-41d3-9a0c-0305e82c3339";
+const ENVIRONMENT = "test";
+
+/**
+ * §29's override row, which is how §33's capability is switched on for a
+ * tenant. The seed writes every declared key off (CODING_STANDARDS 5.2), so a
+ * municipality with a registry is a state a case has to ask for — and a
+ * municipality without one is the state a case gets for free.
+ */
+function capability(municipalityId: string, enabled: boolean) {
+  featureFlagRowCache.clear();
+
+  return db
+    .insert(featureFlags)
+    .values({ key: RESIDENT_REGISTRY_FLAG, municipalityId, environment: ENVIRONMENT, enabled })
+    .onConflictDoUpdate({
+      target: [featureFlags.key, featureFlags.municipalityId, featureFlags.environment],
+      set: { enabled },
+    });
+}
 
 const READER_CLERK_ID = "user_2reader";
 /** The person the `user.*` entry is *about*, who is never the reader. */
@@ -319,6 +340,10 @@ beforeEach(async () => {
 
   flagId = flag!.id;
 
+  // §33's registry, on for San Roque: the state a municipality using the
+  // application is in, and the one the resident links below are read against.
+  await capability(sanRoqueId, true);
+
   clerk.session = { userId: null, orgId: undefined, orgRole: undefined, orgPermissions: undefined };
   clerk.publicMetadata = {};
   clerk.memberships = [];
@@ -484,6 +509,25 @@ describe("the link an entry offers", () => {
       href: `/residents/${residentId}`,
     });
     expect(entryFor(body, "user.assigned")?.subject.href).toBe("/settings/users");
+  });
+
+  it("offers no resident link where the municipality has no registry", async () => {
+    // §33's gate, asked separately from §21.3's grant (CODING_STANDARDS 1.5).
+    // A municipality without `resident_registry` has no `/residents/[id]` for
+    // anybody, and the trail still holds what was written while it did — so
+    // the entry names its subject and offers nowhere to go.
+    await capability(sanRoqueId, false);
+    await signIn(MUNICIPAL_ADMIN);
+
+    const subject = entryFor((await readTrail("&limit=50")).body, "resident.created")!.subject;
+
+    expect(subject.name).toBe("Ana Dela Cruz");
+    expect(subject.href).toBeNull();
+    // The ungated surfaces are unaffected: a flag withholds nothing beyond its
+    // own capability (ADR-0013).
+    expect(entryFor((await readTrail("&limit=50")).body, "user.assigned")?.subject.href).toBe(
+      "/settings/users",
+    );
   });
 
   it("offers a municipal employee the resident and not the staff list", async () => {

@@ -76,9 +76,10 @@ describe("the address a viewer is linked by", () => {
     expect(auditTrailQuery.parse(Object.fromEntries(address.searchParams))).toEqual(query);
   });
 
-  it("leaves the first page's address bare of an offset", () => {
-    // So a link in a navigation and the link a "first page" control produces
-    // are the same URL.
+  it("names the window it means, and leaves the first page bare of an offset", () => {
+    // The page size is always spelled, because it is what the pager steps by
+    // and §82's ceiling can make it differ from what was asked for; the offset
+    // is not, so the first page's address is the shortest that names it.
     expect(auditTrailParams({ limit: DEFAULT_PAGE_SIZE, offset: 0 })).toBe(
       `?limit=${DEFAULT_PAGE_SIZE}`,
     );

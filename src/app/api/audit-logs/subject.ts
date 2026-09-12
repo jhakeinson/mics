@@ -1,7 +1,12 @@
 import { mayReadSettings } from "@/app/api/settings/authorize";
 import type { RequestContext } from "@/lib/auth/request-context";
 import { hasPermission } from "@/lib/authorization/permissions";
+import type { FeatureFlagKey } from "@/lib/feature-flags/registry";
 import { auditEntityLabel, AUDIT_ENTITY_TYPES, type AuditEntityType } from "@/modules/audit/contract";
+// The narrow capability file, which imports nothing but the registry's key
+// type — naming §33's gate here pulls neither the OpenFeature SDK nor the
+// residents module in (CODING_STANDARDS 6.6).
+import { RESIDENT_REGISTRY_FLAG } from "@/modules/residents/capability";
 
 /**
  * What an entry is about, and whether this reader can go and look (§46; #106).
@@ -27,7 +32,13 @@ import { auditEntityLabel, AUDIT_ENTITY_TYPES, type AuditEntityType } from "@/mo
  *    `org:user:read`, so a `user.assigned` entry offers them no link where it
  *    offers a municipal administrator one — which is §21.3 showing through
  *    rather than a rule invented here.
- * 3. The subject is still there, where the surface would be showing that
+ * 3. The municipality *has* that surface. §33's gate is a separate question
+ *    from §21.3's grant and is asked separately (CODING_STANDARDS 1.5): a
+ *    tenant without `resident_registry` has no `/residents/[id]` at all, for
+ *    anybody, and the trail still holds the `resident.*` entries written while
+ *    it did — so without this check the viewer would offer a page of links
+ *    that every one of them 404s.
+ * 4. The subject is still there, where the surface would be showing that
  *    particular record. A name that did not resolve means the row is gone, or
  *    belongs to another tenant, or is outside this reader's scope, and all
  *    three are "no link" (`resolveAuditSubjects` argues why they are one
@@ -38,6 +49,25 @@ import { auditEntityLabel, AUDIT_ENTITY_TYPES, type AuditEntityType } from "@/mo
  * CODING_STANDARDS 1.6). What it prevents is a reader being taught that the
  * trail's links are broken.
  */
+
+/**
+ * Who the entry is being serialised for, as the two questions a link asks
+ * about them: what they hold, and what their municipality has.
+ *
+ * One object rather than two arguments because both are facts about the
+ * request that are resolved *once* and then used per entry — the capabilities
+ * in particular are an `await` that must not happen inside a page's `map`.
+ * `src/app/api/audit-logs/reader.ts` is the one place it is built.
+ */
+export type AuditReader = {
+  /** The reader's own context, for §21.3's grants and §22's scope. */
+  readonly context: RequestContext;
+  /**
+   * The §33 capabilities this municipality has, of the ones a link depends on
+   * — `AUDIT_LINK_CAPABILITIES` below, and nothing wider.
+   */
+  readonly capabilities: ReadonlySet<FeatureFlagKey>;
+};
 
 export type AuditSubjectPayload = {
   /**
@@ -71,6 +101,16 @@ type SubjectLink = {
   readonly href: (entityId: string | null) => string | null;
   /** The surface's own pairing: the permission *and* the scope it requires. */
   readonly mayFollow: (context: RequestContext) => boolean;
+  /**
+   * The §33 capability the destination exists behind, where it has one.
+   *
+   * Absent from every link but the resident's, and that is the honest state of
+   * §88 rather than an omission: the settings screens are core and gated on
+   * nothing. A flag grants nothing either way — it decides whether the page is
+   * there at all, which is a different question from whether this reader may
+   * open it (CODING_STANDARDS 1.5, ADR-0013).
+   */
+  readonly capability?: FeatureFlagKey;
   /**
    * Whether the link needs the subject to still be nameable.
    *
@@ -112,6 +152,7 @@ const SUBJECT_LINKS: Readonly<Record<AuditEntityType, SubjectLink | null>> = {
     href: (entityId) => (entityId === null ? null : `/residents/${entityId}`),
     mayFollow: (context) =>
       hasPermission(context, "org:resident:read") && context.scope !== null,
+    capability: RESIDENT_REGISTRY_FLAG,
     needsSubject: true,
   },
 
@@ -156,7 +197,14 @@ const SUBJECT_LINKS: Readonly<Record<AuditEntityType, SubjectLink | null>> = {
    */
   branding: {
     href: () => "/settings/branding",
-    mayFollow: (context) => hasPermission(context, "org:branding:update"),
+    // The scope half as well as the permission, because
+    // `src/app/settings/branding/page.tsx` requires both. §21.2 gives every
+    // holder of `org:branding:update` a municipality-wide scope today, so this
+    // narrows nobody — and spelling it is what keeps that a fact about the
+    // matrix rather than an assumption this file has quietly made.
+    mayFollow: (context) =>
+      hasPermission(context, "org:branding:update") &&
+      context.scope?.kind === "MUNICIPALITY",
     needsSubject: false,
   },
 
@@ -203,6 +251,23 @@ const SUBJECT_LINKS: Readonly<Record<AuditEntityType, SubjectLink | null>> = {
   },
 };
 
+/**
+ * The §33 capabilities any link depends on, derived from the map rather than
+ * listed beside it.
+ *
+ * Derived so that a link given a capability is a capability the reader
+ * resolves, without a second list to remember — which is the failure this
+ * would otherwise have: a link gated on a flag nobody evaluated would be
+ * permanently absent rather than wrongly offered, and nothing would say why.
+ */
+export const AUDIT_LINK_CAPABILITIES: readonly FeatureFlagKey[] = [
+  ...new Set(
+    Object.values(SUBJECT_LINKS).flatMap((link) =>
+      link?.capability === undefined ? [] : [link.capability],
+    ),
+  ),
+];
+
 function linkFor(entityType: string): SubjectLink | null {
   // `entity_type` is a text column, so a row written by a newer deployment can
   // name something this build has never heard of. It has no surface here, by
@@ -217,16 +282,22 @@ function linkFor(entityType: string): SubjectLink | null {
  *
  * `name` is what `resolveAuditSubjects` could put to the id inside the tenant
  * predicate — this function looks nothing up and cannot: a tenant predicate
- * may only be written in a repository (§61, CODING_STANDARDS 1.2).
+ * may only be written in a repository (§61, CODING_STANDARDS 1.2). It is pure
+ * and synchronous for the same kind of reason: everything a link depends on
+ * was resolved once for the request, so serialising a page of a hundred
+ * entries asks nothing and awaits nothing.
  */
 export function auditSubjectPayload(
   entry: { readonly entityType: string; readonly entityId: string | null },
-  context: RequestContext,
+  reader: AuditReader,
   name: string | null,
 ): AuditSubjectPayload {
   const link = linkFor(entry.entityType);
   const reachable =
-    link !== null && link.mayFollow(context) && !(link.needsSubject && name === null);
+    link !== null &&
+    link.mayFollow(reader.context) &&
+    (link.capability === undefined || reader.capabilities.has(link.capability)) &&
+    !(link.needsSubject && name === null);
 
   return {
     kind: auditEntityLabel(entry.entityType),

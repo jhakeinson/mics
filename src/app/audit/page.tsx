@@ -21,11 +21,11 @@ export const metadata: Metadata = {
 const TRAIL_LABEL = "Audit entries";
 
 /**
- * §46's viewer (PRD §46, §22.1, §33, §63, §82; ticket 106) — an investigation that
- * does not start from a record.
+ * §46's viewer (PRD §46, §22.1, §33, §63, §82; ticket 106) — an investigation
+ * that does not start from a record.
  *
  * Everything else that reads the trail starts from something: a resident's own
- * history (ticket 105) starts from the resident. This starts from nothing, which is
+ * history (105) starts from the resident. This starts from nothing, which is
  * the point — an administrator asking *what has been happening here* has no id
  * to look up, and until this page the only way to find §40's thresholds move
  * that turned a hundred residents into senior citizens was to already suspect

@@ -8,6 +8,7 @@ import { findAuditLog, resolveAuditSubjects } from "@/modules/audit";
 
 import { requireAuditReader } from "../authorize";
 import { auditEntryPayload } from "../payload";
+import { auditReader } from "../reader";
 
 /**
  * One audit event of the tenant's own (PRD §46).
@@ -43,8 +44,11 @@ export const GET = apiRoute(
 
     // The same resolution the list uses, over a page of one, so the two
     // surfaces cannot name — or link — the same row differently (#106).
-    const subjects = await resolveAuditSubjects(scoped, db, [entry]);
+    const [subjects, reader] = await Promise.all([
+      resolveAuditSubjects(scoped, db, [entry]),
+      auditReader(scoped),
+    ]);
 
-    return apiSuccess(auditEntryPayload(entry, scoped, subjects.get(entry.id) ?? null));
+    return apiSuccess(auditEntryPayload(entry, reader, subjects.get(entry.id) ?? null));
   },
 );
