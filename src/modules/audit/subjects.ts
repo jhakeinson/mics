@@ -11,8 +11,8 @@ import {
 import { actorScoped, tenantOwned } from "@/db/tenant-scope";
 import type { ScopedRequestContext } from "@/lib/auth/tenant-request-context";
 
-import { AUDIT_ENTITY_TYPES, type AuditEntityType } from "./contract";
 import type { AuditEntry } from "./repository";
+import { resolveSubjectNames, type AuditSubjectLookups } from "./subject-resolution";
 
 /**
  * What a page of §46's entries is *about*, in the record's own words (#106).
@@ -20,10 +20,10 @@ import type { AuditEntry } from "./repository";
  * `audit_logs.entity_id` is a bare uuid with no foreign key — it names a row
  * in one of eleven tables, and which one is `entity_type`, a text column. So
  * an entry read off the trail can say "Barangay" and cannot say "San Isidro"
- * without going and looking. This file is the looking, and its whole design is
- * the cost of doing it: **one query per entity type present on the page**,
- * never one per row. A page of a hundred mixed entries costs at most the
- * number of distinct types it holds.
+ * without going and looking. This file is the looking — one lookup per entity
+ * type, each carrying its own predicate. The *walk* over a page, and the cost
+ * model behind it (one query per entity type present, never one per row), is
+ * `./subject-resolution.ts`, shared with the platform trail's resolver.
  *
  * **Every lookup carries the tenant predicate**, which is not housekeeping
  * here. The column has no foreign key, so a row naming another municipality's
@@ -49,20 +49,19 @@ import type { AuditEntry } from "./repository";
  */
 
 /**
- * How one entity type's ids become names, or `null` when the type has no name
- * to resolve.
+ * How one of this tenant's entity types becomes a name, or `null` when the type
+ * has no name to resolve.
  *
- * Total over `AUDIT_ENTITY_TYPES` below, so a twelfth entity type added to
- * §46's writers is a compile error here rather than a page of bare uuids —
- * the pattern `AUDIT_ENTITIES` uses in `./contract.ts`.
+ * Total over `AUDIT_ENTITY_TYPES`, so a twelfth entity type added to §46's
+ * writers is a compile error here rather than a page of bare uuids — the
+ * pattern `AUDIT_ENTITIES` uses in `./contract.ts`.
+ *
+ * `ScopedRequestContext` is the whole of what confines these lookups to the
+ * reader: the shape is `./subject-resolution.ts`'s, but the context it is bound
+ * to here is one only a tenant route can produce, so none of them can be run
+ * for a platform request (ADR-0002, §21.4).
  */
-type SubjectLookup = (
-  context: ScopedRequestContext,
-  db: SchemaDatabase,
-  ids: readonly string[],
-) => Promise<readonly { readonly id: string; readonly name: string }[]>;
-
-const SUBJECT_LOOKUPS: Readonly<Record<AuditEntityType, SubjectLookup | null>> = {
+const SUBJECT_LOOKUPS: AuditSubjectLookups<ScopedRequestContext> = {
   /**
    * The one subject narrowed by `actorScoped` rather than by `tenantOwned`.
    *
@@ -195,69 +194,19 @@ const SUBJECT_LOOKUPS: Readonly<Record<AuditEntityType, SubjectLookup | null>> =
   classification_thresholds: null,
 };
 
-function lookupFor(entityType: string): SubjectLookup | null {
-  return (AUDIT_ENTITY_TYPES as readonly string[]).includes(entityType)
-    ? SUBJECT_LOOKUPS[entityType as AuditEntityType]
-    : // A row written by a newer deployment can name an entity type this build
-      // has never heard of. That is not corruption and must not be a failed
-      // read (`./contract.ts` takes the same view of its labels): it simply
-      // has no name here.
-      null;
-}
-
 /**
- * Every name this reader's tenant and scope can put to the page's entries,
- * **keyed by the entry** rather than by the row it names.
+ * Every name this reader's tenant and scope can put to the page's entries.
  *
- * By the entry because that is what the caller holds: a route serialising a
- * page has an `AuditEntry` in hand and no reason to know that the key is a
- * pair, or that an entry with no `entity_id` has nothing to look up. Two
- * entries about one barangay cost two map slots and one query row, which is
- * the right trade for a lookup nobody can spell wrong.
- *
- * An entry with no name is **absent** rather than null — see the file's
- * comment for the three ways that happens and why they are one answer.
+ * The walk itself — one query per entity type on the page, the entry-keyed
+ * answer, and what an unresolved subject means — is
+ * `./subject-resolution.ts`'s, shared with the platform trail's resolver. What
+ * stays here is the only part that differs and the only part that is about
+ * tenancy: the lookups above, and the context they cannot be run without.
  */
 export async function resolveAuditSubjects(
   context: ScopedRequestContext,
   db: SchemaDatabase,
   entries: readonly AuditEntry[],
 ): Promise<ReadonlyMap<string, string>> {
-  /*
-    Grouped before anything is queried, which is the whole performance story:
-    the page is walked once in memory and the database is asked once per
-    distinct entity type, never once per row (#103 refused a query per entry
-    for the actor, for the same reason).
-  */
-  const idsByType = new Map<string, Set<string>>();
-
-  for (const entry of entries) {
-    if (entry.entityId === null || lookupFor(entry.entityType) === null) continue;
-
-    const ids = idsByType.get(entry.entityType) ?? new Set<string>();
-
-    ids.add(entry.entityId);
-    idsByType.set(entry.entityType, ids);
-  }
-
-  const named = await Promise.all(
-    [...idsByType].map(async ([entityType, ids]) => {
-      // Non-null: only a type with a lookup was put in the map above.
-      const rows = await lookupFor(entityType)!(context, db, [...ids]);
-
-      return rows.map((row) => [`${entityType}:${row.id}`, row.name] as const);
-    }),
-  );
-
-  const byRow = new Map(named.flat());
-  const byEntry = new Map<string, string>();
-
-  for (const entry of entries) {
-    const name =
-      entry.entityId === null ? undefined : byRow.get(`${entry.entityType}:${entry.entityId}`);
-
-    if (name !== undefined) byEntry.set(entry.id, name);
-  }
-
-  return byEntry;
+  return resolveSubjectNames(context, db, entries, SUBJECT_LOOKUPS);
 }

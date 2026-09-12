@@ -909,10 +909,24 @@ export const AUDIT_ACTION_PRESENTATIONS: {
  * of. That is not corruption and must not be a 500 on a read surface, so every
  * lookup below answers `null` and the callers degrade rather than throw.
  */
+/**
+ * The stored value as one of §46's declared entity types, or `null`.
+ *
+ * Exported, and the one place the narrowing is written, because three other
+ * maps are keyed by `AuditEntityType` and each has to answer the same question
+ * of the same `text` column: the subject lookups on both sides of §21.4's line
+ * (`./subjects.ts`, `./platform-subjects.ts`) and the link maps that go with
+ * them. Each had its own cast, which is three chances to read an unknown type
+ * as a known one; this is the rule, once (#108).
+ */
+export function auditEntityTypeOf(entityType: string): AuditEntityType | null {
+  return Object.hasOwn(AUDIT_ENTITIES, entityType) ? (entityType as AuditEntityType) : null;
+}
+
 function entityPresentation(entityType: string): AuditEntityPresentation | null {
-  return Object.hasOwn(AUDIT_ENTITIES, entityType)
-    ? AUDIT_ENTITIES[entityType as AuditEntityType]
-    : null;
+  const known = auditEntityTypeOf(entityType);
+
+  return known === null ? null : AUDIT_ENTITIES[known];
 }
 
 function actionPresentation(action: string): AuditActionPresentation | null {

@@ -2,7 +2,11 @@ import { mayReadSettings } from "@/app/api/settings/authorize";
 import type { RequestContext } from "@/lib/auth/request-context";
 import { hasPermission } from "@/lib/authorization/permissions";
 import type { FeatureFlagKey } from "@/lib/feature-flags/registry";
-import { auditEntityLabel, AUDIT_ENTITY_TYPES, type AuditEntityType } from "@/modules/audit/contract";
+import {
+  auditEntityLabel,
+  auditEntityTypeOf,
+  type AuditEntityType,
+} from "@/modules/audit/contract";
 // The narrow capability file, which imports nothing but the registry's key
 // type — naming §33's gate here pulls neither the OpenFeature SDK nor the
 // residents module in (CODING_STANDARDS 6.6).
@@ -275,9 +279,9 @@ function linkFor(entityType: string): SubjectLink | null {
   // `entity_type` is a text column, so a row written by a newer deployment can
   // name something this build has never heard of. It has no surface here, by
   // definition (`@/modules/audit/contract` takes the same view of its labels).
-  return (AUDIT_ENTITY_TYPES as readonly string[]).includes(entityType)
-    ? SUBJECT_LINKS[entityType as AuditEntityType]
-    : null;
+  const known = auditEntityTypeOf(entityType);
+
+  return known === null ? null : SUBJECT_LINKS[known];
 }
 
 /**

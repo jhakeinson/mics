@@ -30,6 +30,12 @@ import { actorScoped, tenantOwned } from "@/db/tenant-scope";
   `@/modules/residents/contract` — not a dependency on the registry.
 */
 import { calendarDayStart, nextCalendarDayStart } from "@/modules/residents/calendar";
+// A type, so nothing of `platform-route`'s Clerk read survives compilation —
+// `./platform-context.ts` reaches for the same shape for the same reason. What
+// it buys is the whole of §21.4 at this seam: the platform read below cannot be
+// called with a tenant's context, and the tenant reads above cannot be called
+// with a platform one.
+import type { PlatformContext } from "@/lib/api/platform-route";
 // The narrow file rather than the barrel, which is this one: `./contract.ts`
 // is pure and holds the closed tuple of entity types, which is what makes a
 // subject below nameable rather than spellable.
@@ -207,8 +213,8 @@ export type AuditEntry = {
 };
 
 /**
- * The projection both reads share: the entry's own columns, and the mirror's
- * answer about its actor.
+ * The entry's own columns — the half of the projection every read shares,
+ * whether or not it has a tenant to resolve an actor in (#108).
  *
  * `actorId` is among them and is deliberately not among `AuditEntry`'s. A
  * primary key is what #103 is replacing — a reader identifies a person, and a
@@ -217,7 +223,7 @@ export type AuditEntry = {
  * is read here and consumed by `actorOf` alone. `toEntry` builds the entry
  * field by field, which is what keeps it off the wire.
  */
-const ENTRY_COLUMNS = {
+const ROW_COLUMNS = {
   id: auditLogs.id,
   entityType: auditLogs.entityType,
   entityId: auditLogs.entityId,
@@ -230,12 +236,28 @@ const ENTRY_COLUMNS = {
   previousValues: auditLogs.previousValues,
   newValues: auditLogs.newValues,
   changedFields: auditLogs.changedFields,
+};
+
+/**
+ * The mirror's answer about the actor — the half that only exists where
+ * `actorJoin` put `users` in the statement.
+ *
+ * Its own constant rather than three more keys above, because the platform read
+ * has no such join: drizzle refuses a projection naming a table the query does
+ * not include, so these three and the join that fills them can only be used
+ * together. That is the property this file wanted anyway, now enforced by the
+ * query builder rather than by remembering.
+ */
+const ACTOR_COLUMNS = {
   // Selected to answer "did the join match?", and for nothing else — see the
   // `USER` case's comment.
   actorUserId: users.id,
   actorClerkUserId: users.clerkUserId,
   actorStatus: users.status,
 };
+
+/** Both halves: what a read with the actor join selects. */
+const ENTRY_COLUMNS = { ...ROW_COLUMNS, ...ACTOR_COLUMNS };
 
 type EntryRow = Omit<AuditEntry, "actor"> & {
   actorId: string | null;
@@ -273,7 +295,7 @@ function actorJoin(context: TenantRequestContext): SQL {
 }
 
 /**
- * The two reads' common half, so the four `users` columns in the projection
+ * The two reads' common half, so the three `users` columns in the projection
  * and the join that fills them cannot be separated. A third reader chains its
  * own `where` off this rather than assembling a select that compiles happily
  * with the join left out and reports every actor as absent.
@@ -312,7 +334,7 @@ function actorOf(row: EntryRow): AuditActor {
 
 /**
  * Field by field rather than by spreading the row and dropping the join's
- * columns: the entry is what a route serializes, so the four columns the
+ * columns: the entry is what a route serializes, so the three columns the
  * resolution selected must not be able to reach the wire by being forgotten in
  * a rest pattern.
  */
@@ -782,6 +804,12 @@ export type AuditLogPage = {
  * arguments to `actorScoped`, never a replacement for it: the tenant and the
  * actor's barangay are applied first and no filter can remove them (§61,
  * CODING_STANDARDS 1.2).
+ *
+ * **A filter added here has to be added to `listPlatformAuditLogs` too**, which
+ * takes the same query and must page and narrow alike (#108's sixth criterion).
+ * The two are deliberately not folded into one function: the predicate is the
+ * whole difference between them and sharing a body is how a predicate ends up
+ * as a parameter.
  */
 export async function listAuditLogs(
   context: ScopedRequestContext,
@@ -1045,4 +1073,203 @@ export async function findAuditLog(
     .limit(1);
 
   return row ? toEntry(row) : null;
+}
+
+/**
+ * The predicate the platform trail is read through: **no municipality at all**
+ * (PRD §37, §46, §21.4; #108).
+ *
+ * The exact inverse of `tenantOwned`, and written here rather than in
+ * `@/db/tenant-scope` because it is not a tenant predicate — there is no tenant
+ * in it to get wrong. `@/db/tenant-scope` owns the predicates that narrow a
+ * tenant-owned table *to a tenant* (§61, CODING_STANDARDS 1.2); this one selects
+ * the rows that belong to none, which is a different question and belongs
+ * beside the read that asks it.
+ *
+ * **Deliberately not `tenantOwnedOrGlobal`.** That is the *widened tenant*
+ * predicate — a tenant's own rows plus the platform-wide defaults it inherits
+ * (§29's flags, §58's settings) — and it takes a tenant context because a tenant
+ * is half of its answer. Reaching for it here would return every municipality's
+ * entries alongside the platform's, which is the one thing this surface must
+ * not do.
+ *
+ * The two predicates therefore partition `audit_logs` between them, and that
+ * partition is what makes #108's third and fourth criteria structural rather
+ * than checked. `actorScoped` compares `municipality_id` to a non-null id, so a
+ * null-municipality row is not in any tenant's trail; and this compares it to
+ * null, so a row carrying a municipality — §52's delegated flag change, filed
+ * against the municipality it is about (`platformAuditContext`'s second
+ * argument) — is not in this one.
+ *
+ * **What is deliberately absent from it, and why.** `municipality_domain.assigned`
+ * is a platform administrator's write and is *not* here, because the writer
+ * records the municipality the hostname was given to
+ * (`domainAuditContext` in `@/modules/domains/assignment`, #29): the assignment
+ * happened *to* an existing tenant, a domain is tenant-owned, and the
+ * municipality that received its address is exactly the party entitled to a
+ * record of who gave it. That entry is read in that municipality's own viewer,
+ * where #106 resolves the hostname as its subject. It is not an omission to be
+ * repaired here — widening this predicate to reach it would take the record
+ * away from the tenant it belongs to.
+ *
+ * So what this predicate reaches is the five writes that genuinely name no
+ * municipality: `municipality.created` and `municipality.activated`
+ * (`@/modules/municipalities/provisioning`), `municipality.updated` and
+ * `municipality.archived` (`@/modules/municipalities/administration`), and the
+ * `feature_flag.*` write whose target is the platform-wide default
+ * (`@/modules/feature-flags/administration`).
+ */
+function platformScoped(...conditions: (SQL | undefined)[]): SQL {
+  const predicate = and(isNull(auditLogs.municipalityId), ...conditions);
+
+  // As in `tenantOwned`: `and()` is undefined only when every argument is, and
+  // the first never is.
+  return predicate!;
+}
+
+/**
+ * Who appears in the platform trail — the value set §46's actor filter is
+ * chosen from, on the one viewer where nobody is named (#107, #108).
+ *
+ * **Roles and never users, and that is the trail's shape rather than a
+ * simplification.** `platformAuditContext` writes `actor_id` null, because a
+ * platform request resolves to no mirror row (§20.2) — and a row that did name
+ * one could only be resolved through some municipality's mirror, which is the
+ * cross-tenant lookup §21.4 exists to prevent. So every entry here is
+ * `ROLE_ONLY`, the attributed half of `listAuditActors` would be empty by
+ * construction, and asking for it would be a statement whose answer is known.
+ *
+ * One statement, and bounded to the `actor_id is null` range that
+ * `audit_logs_unattributed_actor_idx` covers — which is the whole of this
+ * trail rather than a corner of it.
+ *
+ * It agrees with the filter by construction, as the tenant roster does: the
+ * options come from the same predicate the entries did.
+ */
+export async function listPlatformAuditActors(
+  _context: PlatformContext,
+  db: SchemaDatabase,
+): Promise<AuditActorOption[]> {
+  const capacities = await db
+    .selectDistinct({ actorRole: auditLogs.actorRole })
+    .from(auditLogs)
+    .where(platformScoped(isNull(auditLogs.actorId), isNotNull(auditLogs.actorRole)));
+
+  // An entry recording neither an actor nor a role is `SYSTEM` (`actorOf`) and
+  // is not something to narrow by, exactly as in the tenant roster.
+  return capacities.flatMap((row): AuditActorOption[] =>
+    row.actorRole === null ? [] : [{ kind: "ROLE", role: row.actorRole }],
+  );
+}
+
+/**
+ * One page of the entries that belong to no municipality (§46, §21.4, §82;
+ * #108).
+ *
+ * **A `PlatformContext` first, and it is the authorization that is structural
+ * here** — the counterpart of the `ScopedRequestContext` the three reads above
+ * take (ADR-0002). Only `platformRoute` builds one, and only after re-reading
+ * the actor's `super_admin` grant from Clerk on that call (§21.1); that type
+ * carries no `permissions` and no `scope` field at all, so §21.4's "a permission
+ * carried in an organization token can never authorize a platform-scoped
+ * operation" is true at compile time rather than checked here. A tenant's
+ * context cannot be passed to this function and this context cannot be passed
+ * to `listAuditLogs`, so neither viewer can be made to answer with the other's
+ * rows by a mistake at a call site.
+ *
+ * The context is otherwise unread, exactly as `listMunicipalities`' is: there is
+ * no tenant on it to filter by, because the row set is defined by there being
+ * none.
+ *
+ * **No actor join, and that is an answer rather than a gap.** §46's actor is
+ * resolved through `users`, whose rows are memberships of one municipality
+ * (§16.2) — a predicate this read has no tenant to write and a lookup that would
+ * be wrong if it did: a platform administrator holds §21.1's grant through Clerk
+ * *user* metadata precisely because it exists outside any municipality, so they
+ * have no membership row to find. In practice they have no `actor_id` either —
+ * a request on the platform's own hostname resolves to no mirror row (§20.2), so
+ * `platformAuditContext` writes `actor_id` null and `actor_role` `super_admin`.
+ * `actorOf` reads that pair as `ROLE_ONLY`, and the viewer says "Platform
+ * Administrator (not identified)": somebody acted, in a capacity the row
+ * recorded, and this surface cannot name them. That is the honest rendering, and
+ * it is the same one #103 chose for every other entry whose actor a trail cannot
+ * resolve — not an unknown user, and not `SYSTEM`, which would claim nobody
+ * acted.
+ *
+ * **A row here that *did* name an actor reads the same way, and on purpose.**
+ * The three `users` values are passed as null because there is no join to fill
+ * them, so such a row is `ROLE_ONLY` rather than named — which is the answer,
+ * not a shortcut: the only way to put a name to that id is through some
+ * municipality's mirror, and reaching into one from a platform read is the
+ * cross-tenant lookup §21.4 exists to prevent. A writer that wants its actor
+ * named on this surface needs a place to resolve them from that is not a tenant,
+ * and there is none yet.
+ *
+ * Everything else is `listAuditLogs`': the same order and the same tiebreak
+ * (§83, ADR-0003), the same window re-clamped against §82's ceiling, and the
+ * count issued over the **same** `where` as the page so the total describes the
+ * rows and not something near them (CODING_STANDARDS 4.7).
+ *
+ * **The window is `AuditTrailQuery`, which is `listAuditLogs`' argument too, and
+ * that is the whole of #108's sixth criterion today** — the two viewers page
+ * alike because they parse and re-clamp one contract. #107 adds the first filter
+ * to that contract and owns where its conditions are built; when it lands, they
+ * belong on *both* `where`s. A filter that reached only one of these lists would
+ * be this criterion silently broken, and nothing here can catch that on #107's
+ * behalf.
+ */
+export async function listPlatformAuditLogs(
+  context: PlatformContext,
+  db: SchemaDatabase,
+  query: AuditTrailQuery,
+): Promise<AuditLogPage> {
+  /*
+    The same filters as the tenant viewer, applied to the same columns (#107,
+    #108's sixth criterion). They are the variadic tail here exactly as they are
+    in `listAuditLogs`, so `is null municipality_id` is in front of them and no
+    value of `query` reaches a row that belongs to a tenant.
+
+    **The `user:` branch resolves to nobody here, and that is correct rather
+    than a gap.** `resolveAuditActorFilter` reads the users mirror through a
+    *tenant* predicate, and a platform request has no tenant to read it through
+    — §21.4 is the whole reason `PlatformContext` carries no municipality. It
+    would find nothing in any case: `platformAuditContext` writes `actor_id`
+    null, because a platform actor resolves to no mirror row (§20.2), so every
+    entry here is `ROLE_ONLY`. Passing no resolved ids makes a `user:` filter
+    answer with no entries — `auditActorFilter`'s `NO_ENTRIES`, never an absent
+    predicate — which is the honest answer to "which of these did that person
+    write" on a trail where nobody is named. The `role:` branch is the one that
+    matches, and it needs no resolution.
+  */
+  const where = platformScoped(...auditTrailConditions(query, []));
+  // Re-applied rather than trusted from the boundary, for the reason
+  // `listAuditLogs` gives: §82's ceiling is a property of the query and not of
+  // the request.
+  const limit = Math.min(query.limit, MAX_PAGE_SIZE);
+
+  const [rows, [counted]] = await Promise.all([
+    db
+      // The row's own columns and no more: there is no `users` join here, so a
+      // projection naming that table would not compile a statement at all.
+      .select(ROW_COLUMNS)
+      .from(auditLogs)
+      .where(where)
+      .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id))
+      .limit(limit)
+      .offset(query.offset),
+    db.select({ total: count() }).from(auditLogs).where(where),
+  ]);
+
+  return {
+    // `toEntry` and `actorOf` unchanged, so a platform entry is built by the
+    // same code as a tenant one and the two cannot describe a row differently.
+    // `ACTOR_COLUMNS`' three are null on every row here — there is no join to
+    // fill them — which is what `actorOf` reads as an unresolved actor.
+    entries: rows.map((row) =>
+      toEntry({ ...row, actorUserId: null, actorClerkUserId: null, actorStatus: null }),
+    ),
+    total: Number(counted?.total ?? 0),
+    limit,
+    offset: query.offset,
+  };
 }
