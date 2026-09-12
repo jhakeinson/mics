@@ -250,7 +250,8 @@ describe("a deliberate change to an audit row (§46, CODING_STANDARDS 4.6)", () 
 
     // The suite's own teardown. `TRUNCATE` is a privilege of its own and fires
     // only `BEFORE TRUNCATE` triggers, of which there is none — so every other
-    // integration suite goes on being able to reset between tests.
+    // integration suite goes on being able to reset between tests. What that
+    // costs is asserted below, under the shape of the protection.
     await expect(db.execute(sql`truncate table ${auditLogs} cascade`)).resolves.toBeDefined();
     expect(await entries()).toEqual([]);
   });
@@ -262,7 +263,7 @@ describe("a deliberate change to an audit row (§46, CODING_STANDARDS 4.6)", () 
  * be read as stronger than it is (#109, `0018_audit_logs_append_only.sql`).
  */
 describe("the shape of the database's protection", () => {
-  it("carries a row-level trigger on update and delete, and it is enabled", async () => {
+  it("carries a statement-level trigger on update and delete, and it is enabled", async () => {
     const result = await db.execute<{ tgname: string; tgenabled: string }>(
       sql`select tgname, tgenabled from pg_trigger
           where tgrelid = 'public.audit_logs'::regclass and not tgisinternal`,
@@ -300,17 +301,44 @@ describe("the shape of the database's protection", () => {
 
     const [role] = result.rows;
 
-    // The local test container runs as `mics`, a superuser, so the server
-    // answers "yes, you may update" despite the revocation two tests up: a
-    // superuser bypasses ACL checks entirely. The same is true of the table's
-    // owner, which in every environment MICS runs in today is also the role
-    // the application connects as. The revocation is a guard rail for a
-    // deployment that separates them; the trigger is what holds everywhere,
-    // and a superuser can still disable *that* — nothing inside one database
-    // can bind the role that owns it. Beyond this point the guarantee is
-    // retention and off-site storage (§46), not a constraint.
+    // The local container and the pull-request gate's service container both
+    // run as `mics`, a superuser, so the server answers "yes, you may update"
+    // despite the revocation two tests up: a superuser bypasses ACL checks
+    // entirely. An ordinary **owner** does not — revoking a privilege from the
+    // owner denies the owner — so on a Neon branch the revocation is what
+    // refuses and here the trigger is. That is the whole reason for having
+    // both, and it is why this assertion is `true` rather than `false`: the
+    // environment the suite runs in is the one where the grant proves nothing.
+    //
+    // A superuser can still disable the trigger, and nothing inside one
+    // database can bind the role that owns it. Beyond this point the guarantee
+    // is retention and off-site storage (§46), not a constraint.
     expect(role!.superuser).toBe(true);
     expect(role!.may_update).toBe(true);
+  });
+
+  it("refuses a statement that would have matched no rows, so nothing reads as allowed", async () => {
+    // The trigger is `FOR EACH STATEMENT` for this: a row-level one never
+    // fires for an `UPDATE ... WHERE false`, which would return success and
+    // teach the caller that the statement is permitted.
+    await expect(
+      db.update(auditLogs).set({ action: "tampered" }).where(sql`false`),
+    ).rejects.toMatchObject({ cause: { code: INSUFFICIENT_PRIVILEGE } });
+  });
+
+  it("goes on permitting TRUNCATE, which is the largest thing neither layer covers", async () => {
+    // Stated as a passing assertion rather than as a paragraph: one
+    // `TRUNCATE` empties the trail and neither the revocation nor the trigger
+    // refuses it. Refusing it was weighed and costs the integration suite its
+    // teardown either way — a `BEFORE TRUNCATE` trigger binds a superuser, and
+    // revoking the privilege binds an ordinary owner, which is what the suite
+    // would be the day it is pointed at a Neon branch. So application code is
+    // kept clear of it by the source scan instead
+    // (`tests/unit/audit-append-only-contract.test.ts`), and this is the note
+    // that the database is not the thing stopping it.
+    await expect(db.execute(sql`truncate table ${auditLogs} cascade`)).resolves.toBeDefined();
+
+    expect(await entries()).toEqual([]);
   });
 });
 

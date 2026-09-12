@@ -3,12 +3,11 @@ import { join, relative, sep } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import * as audit from "@/modules/audit";
-
 /**
- * The audit trail is append-only **by absence**: no route handler, repository
- * method or service function anywhere in `src/` updates or deletes an audit
- * row, and this fails the day one does (#109, §46, CODING_STANDARDS 4.6).
+ * The audit trail is append-only **by absence**: no route handler, repository,
+ * service function or maintenance script anywhere in `src/` or `scripts/`
+ * updates, deletes or empties an audit row, and this fails the day one does
+ * (#109, §46, CODING_STANDARDS 4.6).
  *
  * It is the guard against a plausible future fix rather than against malice.
  * Somebody will one day find an entry that recorded the wrong action, and
@@ -28,28 +27,54 @@ import * as audit from "@/modules/audit";
  * cover. So the scanner is built for an arbitrary table and pointed at three:
  * at `audit_logs`, where the answer must be nothing, and at `residents` and
  * `pending_invitations`, where the answer must be the repositories that really
- * do update and delete them. Every form the pattern claims to recognise is
+ * do update and delete them. Every form the patterns claim to recognise is
  * also checked against a written-out sample below, because the codebase
- * happens to contain no raw-SQL mutation to find.
+ * happens to contain no raw-SQL mutation, no upsert and no truncate to find.
+ *
+ * The barrel's own shape — that `@/modules/audit` exports no mutator, which a
+ * source scan would not notice — is asserted once, in
+ * `tests/unit/audit-writer-contract.test.ts`.
  */
 
-const SRC_ROOT = join(process.cwd(), "src");
+/**
+ * `src/` is the application and `scripts/` is the other half of the exposed
+ * surface: `db:mirror:reconcile` and the seed open the same connection with
+ * the same role, so a statement against the trail written there would be as
+ * real as one in a route handler.
+ */
+const SCANNED_ROOTS = ["src", "scripts"] as const;
 
 /**
- * Every way this codebase could spell "change or remove a row of this table",
+ * Every way this codebase could spell "change or remove rows of this table",
  * for a table named both ways it gets named: the drizzle identifier and the
  * SQL one.
  *
  * `\s*` rather than a single space throughout: a drizzle call is usually
  * written across several lines, so `db\n  .update(\n    auditLogs\n  )` has to
- * match as readily as `db.update(auditLogs)`.
+ * match as readily as `db.update(auditLogs)`. The identifier may be qualified
+ * — `schema.auditLogs`, which `src/db/client.ts` imports the namespace for —
+ * so every form allows one.
  */
 function mutationPatterns(identifier: string, tableName: string): RegExp[] {
   const quoted = `"?${tableName}"?`;
+  const reference = `(?:\\w+\\.)?${identifier}`;
 
   return [
     // `.update(auditLogs)` / `.delete(auditLogs)`, drizzle's query builder.
-    new RegExp(`\\.\\s*(?:update|delete)\\s*\\(\\s*${identifier}\\b`),
+    new RegExp(`\\.\\s*(?:update|delete)\\s*\\(\\s*${reference}\\b`),
+    // An upsert, which is an update wearing an insert's name.
+    new RegExp(
+      `\\.\\s*insert\\s*\\(\\s*${reference}\\b[\\s\\S]{0,400}?onConflictDoUpdate`,
+    ),
+    // Emptying the trail rather than changing it. Refused by neither the
+    // revocation nor the trigger in `0018_audit_logs_append_only.sql` — the
+    // cost of refusing it is the integration suite's teardown — so this line
+    // is the only thing standing between application code and a wiped trail.
+    new RegExp(
+      `\\b(?:truncate|drop)\\s+(?:table\\s+)?(?:only\\s+)?(?:if\\s+exists\\s+)?` +
+        `(?:(?:public|"public")\\.)?(?:${quoted}\\b|\\$\\{${identifier}\\})`,
+      "i",
+    ),
     // Raw SQL, whether in a `sql` template — where the table arrives as
     // `${auditLogs}` — or in a committed `.sql` migration. The word boundary
     // is on the bare-name branch alone, and it is what keeps
@@ -60,6 +85,9 @@ function mutationPatterns(identifier: string, tableName: string): RegExp[] {
         `(?:(?:public|"public")\\.)?(?:${quoted}\\b|\\$\\{${identifier}\\})`,
       "i",
     ),
+    // A rename at the import is how every pattern above stops matching at
+    // once, so the rename is itself the thing to refuse.
+    new RegExp(`\\b${identifier}\\s+as\\s+\\w+`),
   ];
 }
 
@@ -75,7 +103,7 @@ function sourceFiles(directory: string): string[] {
       return sourceFiles(path);
     }
 
-    return /\.(?:ts|tsx|sql)$/.test(entry.name) ? [path] : [];
+    return /\.(?:ts|tsx|mts|mjs|sql)$/.test(entry.name) ? [path] : [];
   });
 }
 
@@ -83,13 +111,15 @@ function sourceFiles(directory: string): string[] {
  * `src/db/migrations` is **in** scope, not excluded. A migration is the one
  * place with the privileges to rewrite the trail, so it is the last place that
  * should go unscanned — and `0018_audit_logs_append_only.sql`, which declares
- * the prohibition, names `UPDATE` and `DELETE` only in `REVOKE` and
- * `CREATE TRIGGER`, neither of which is a statement against a row.
+ * the prohibition, names `UPDATE`, `DELETE` and `TRUNCATE` only in `REVOKE`,
+ * `CREATE TRIGGER` and prose, none of which is a statement against a row.
  */
-const SOURCE_FILES = sourceFiles(SRC_ROOT).map((file) => ({
-  path: relative(SRC_ROOT, file).split(sep).join("/"),
-  source: readFileSync(file, "utf8"),
-}));
+const SOURCE_FILES = SCANNED_ROOTS.flatMap((root) =>
+  sourceFiles(join(process.cwd(), root)).map((file) => ({
+    path: relative(process.cwd(), file).split(sep).join("/"),
+    source: readFileSync(file, "utf8"),
+  })),
+);
 
 function offenders(identifier: string, tableName: string): string[] {
   return SOURCE_FILES.filter(({ source }) => mutates(source, identifier, tableName))
@@ -98,12 +128,14 @@ function offenders(identifier: string, tableName: string): string[] {
 }
 
 describe("the scanner sees what it claims to see", () => {
-  it("reads a source tree rather than an empty glob", () => {
+  it("reads both source trees rather than an empty glob", () => {
+    const paths = SOURCE_FILES.map(({ path }) => path);
+
     expect(SOURCE_FILES.length).toBeGreaterThan(100);
-    expect(SOURCE_FILES.map(({ path }) => path)).toContain("modules/audit/writer.ts");
-    expect(SOURCE_FILES.map(({ path }) => path)).toContain(
-      "db/migrations/0018_audit_logs_append_only.sql",
-    );
+    expect(paths).toContain("src/modules/audit/writer.ts");
+    expect(paths).toContain("src/db/migrations/0018_audit_logs_append_only.sql");
+    // The `.mts` half, which is why the extension filter is not `.ts` alone.
+    expect(paths.filter((path) => path.endsWith(".mts")).length).toBeGreaterThan(0);
   });
 
   it.each([
@@ -111,12 +143,21 @@ describe("the scanner sees what it claims to see", () => {
     ["db.delete(auditLogs).where(eq(auditLogs.id, id))"],
     ["await tx\n  .update(\n    auditLogs,\n  )\n  .set({})"],
     ["tx\n  .delete(auditLogs)"],
+    // Qualified through the namespace `src/db/client.ts` already imports.
+    ["db.update(schema.auditLogs).set({})"],
+    // An upsert is an update with better manners.
+    ["db.insert(auditLogs).values(row).onConflictDoUpdate({ target: auditLogs.id, set })"],
+    // Emptying it, which the database itself does not refuse.
+    ["db.execute(sql`truncate table ${auditLogs}`)"],
+    ['DROP TABLE IF EXISTS "audit_logs";'],
     ["sql`update ${auditLogs} set action = 'x'`"],
     ["sql`delete from ${auditLogs} where id = ${id}`"],
     [`UPDATE "audit_logs" SET "action" = 'resident.updated';`],
     ["update public.audit_logs set action = 'x';"],
     ["DELETE FROM audit_logs WHERE id = '1';"],
     ['delete from only "audit_logs";'],
+    // The rename that would silence every pattern above at once.
+    ['import { auditLogs as trail } from "@/db/schema";'],
   ])("recognises %j as a mutation of the trail", (sample) => {
     expect(mutates(sample, "auditLogs", "audit_logs")).toBe(true);
   });
@@ -124,11 +165,11 @@ describe("the scanner sees what it claims to see", () => {
   it.each([
     ["db.insert(auditLogs).values({}).returning()"],
     ["db.select().from(auditLogs)"],
-    ["truncate table audit_logs cascade;"],
     ['REVOKE UPDATE, DELETE ON TABLE "audit_logs" FROM PUBLIC;'],
-    ['CREATE TRIGGER t BEFORE UPDATE OR DELETE ON "audit_logs" FOR EACH ROW ...'],
+    ['CREATE TRIGGER t BEFORE UPDATE OR DELETE ON "audit_logs" FOR EACH STATEMENT ...'],
     ["db.update(auditLogsSettings).set({})"],
     ["delete from audit_logs_archive;"],
+    ["truncate table audit_logs_archive;"],
   ])("does not mistake %j for one", (sample) => {
     expect(mutates(sample, "auditLogs", "audit_logs")).toBe(false);
   });
@@ -141,13 +182,13 @@ describe("the scanner sees what it claims to see", () => {
    */
   it("finds the updates the registry really does issue", () => {
     expect(offenders("residents", "residents")).toContain(
-      "modules/residents/repository.ts",
+      "src/modules/residents/repository.ts",
     );
   });
 
   it("finds the deletes the invitation ledger really does issue", () => {
     expect(offenders("pendingInvitations", "pending_invitations")).toContain(
-      "modules/users/pending-invitations.ts",
+      "src/modules/users/pending-invitations.ts",
     );
   });
 });
@@ -157,33 +198,28 @@ describe("the exposed surface", () => {
     expect(offenders("auditLogs", "audit_logs")).toEqual([]);
   });
 
-  it("exports no mutator from the audit module", () => {
-    // The barrel's shape, checked here as well as in
-    // `audit-writer-contract.test.ts`: the scan above would not notice a
-    // re-export, and the barrel is what a new caller reads.
-    expect(
-      Object.keys(audit).filter((name) => /update|delete|remove|edit/i.test(name)),
-    ).toEqual([]);
-  });
-
   it("answers no HTTP verb that could change one", () => {
     // §46's trail is readable over HTTP and nothing more. A `PATCH`, `PUT`,
     // `POST` or `DELETE` export on either route is a handler Next.js would
     // serve, and the scan above would not see one — it looks for a statement
     // against the table, not for a door into the module.
     const routes = SOURCE_FILES.filter(({ path }) =>
-      /^app\/api\/audit-logs\/(?:.*\/)?route\.ts$/.test(path),
+      /^src\/app\/api\/audit-logs\/(?:.*\/)?route\.ts$/.test(path),
     ).sort((a, b) => a.path.localeCompare(b.path));
 
     expect(routes.map(({ path }) => path)).toEqual([
-      "app/api/audit-logs/[id]/route.ts",
-      "app/api/audit-logs/route.ts",
+      "src/app/api/audit-logs/[id]/route.ts",
+      "src/app/api/audit-logs/route.ts",
     ]);
 
     for (const { path, source } of routes) {
-      const verbs = [...source.matchAll(/export\s+const\s+([A-Z]+)\s*=/g)].map(
-        (match) => match[1],
-      );
+      // Both forms Next.js serves: the `const` this repo writes, and the
+      // `async function` it does not — a handler is a handler either way.
+      const verbs = [
+        ...source.matchAll(
+          /export\s+(?:const\s+([A-Z]+)\s*=|(?:async\s+)?function\s+([A-Z]+)\s*\()/g,
+        ),
+      ].map((match) => match[1] ?? match[2]);
 
       expect([path, verbs]).toEqual([path, ["GET"]]);
     }

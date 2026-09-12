@@ -13,12 +13,13 @@ import { municipalities } from "./municipalities";
  * Append-only **in the database as well as in the code**, which drizzle cannot
  * express and this file therefore cannot show:
  * `0018_audit_logs_append_only.sql` revokes `UPDATE` and `DELETE` on the table
- * and adds a row-level trigger that raises `insufficient_privilege` behind the
- * revocation, because the role the application connects as is also the owner
- * here and an owner bypasses a revoked grant. `TRUNCATE` is deliberately
- * untouched — it is a privilege of its own, and the integration suite resets
- * with it. That migration's comment is the honest account of what the
- * protection does not cover.
+ * and adds a statement-level trigger that raises `insufficient_privilege`
+ * behind the revocation — the revocation binds an ordinary owner and a
+ * superuser bypasses it, and the local and CI databases both run as one.
+ * `TRUNCATE` is deliberately covered by neither, because refusing it would
+ * cost the integration suite the teardown it resets with; no application path
+ * carries one, and the source scan is what keeps it that way. That migration's
+ * comment is the honest account of the whole of it.
  *
  * `action` and `actorRole` are text rather than enums on purpose. §37's event
  * names grow with every phase and the role set is Clerk's (§16.4), so an enum

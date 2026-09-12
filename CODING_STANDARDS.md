@@ -126,17 +126,17 @@ connection. `DATABASE_URL` is pooled for request-time queries;
 `deletion_reason`, status `ARCHIVED` (§47). A hard `DELETE` on tenant data
 needs an explicit reason in review.
 
-4.6 **MUST NOT** update or delete an audit row through application code (§46).
-Audit is append-only. **A mislabelled or mistaken entry is corrected by
-appending a compensating entry, never by editing the one that recorded the
-mistake** — the trail is a record of what was done, including what was done
-wrongly, and an edit destroys the only evidence that it was. The database
-refuses the edit as well: `0018_audit_logs_append_only.sql` revokes `UPDATE`
-and `DELETE` on `audit_logs` and puts a row-level trigger behind the
-revocation, because the role the application connects as is also the table's
-owner in every environment MICS runs in today and an owner — like a superuser —
-bypasses a revoked grant. That migration's comment is the honest account of
-what the two layers do and do not cover;
+4.6 **MUST NOT** update, delete or truncate an audit row through application
+code (§46). Audit is append-only. **A mislabelled or mistaken entry is
+corrected by appending a compensating entry, never by editing the one that
+recorded the mistake** — the trail is a record of what was done, including what
+was done wrongly, and an edit destroys the only evidence that it was. The
+database refuses the edit as well: `0018_audit_logs_append_only.sql` revokes
+`UPDATE` and `DELETE` on `audit_logs` and puts a statement-level trigger behind
+the revocation, because a superuser bypasses a revoked grant and the local and
+CI databases both run as one. `TRUNCATE` is covered by neither and by the
+source scan alone, which is why it is in the rule above. That migration's
+comment is the honest account of what each layer does and does not cover;
 `tests/unit/audit-append-only-contract.test.ts` and
 `tests/integration/audit-append-only.test.ts` are the proof (#109).
 
