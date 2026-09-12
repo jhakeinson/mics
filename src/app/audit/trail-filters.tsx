@@ -22,21 +22,16 @@ import {
 // `tests/unit/client-server-boundary.test.ts`).
 import {
   auditActionLabel,
-  auditActorRoleLabel,
   auditEntityLabel,
   AUDIT_ACTIONS,
   AUDIT_ACTION_PRESENTATIONS,
   AUDIT_ENTITY_TYPES,
   type AuditAction,
 } from "@/modules/audit/contract";
-import {
-  auditActorFilterValue,
-  auditFiltersApplied,
-  withoutAuditFilters,
-  type AuditTrailQuery,
-} from "@/modules/audit/list-contract";
+import { auditFiltersApplied, type AuditTrailQuery } from "@/modules/audit/list-contract";
 
-import { auditTrailAddress } from "./query";
+import { auditActorOptions } from "./actor-options";
+import { auditTrailAddress, clearedFiltersAddress } from "./query";
 
 /**
  * §46's filters: actor, action, entity type, barangay and a range of recorded
@@ -69,6 +64,8 @@ import { auditTrailAddress } from "./query";
  * `listAuditActors` argues why — §21.3 grants `org:audit:read` to a reader who
  * may hold no `org:user:read` — and it is why the list here can be rendered
  * flat, with the people first and the unattributed capacities after them.
+ * `./actor-options.ts` is what turns the roster into options, and what makes
+ * sure the one the address asked for is among them.
  *
  * The value sets for action and entity type come from `@/modules/audit/contract`
  * rather than being spelled again, and are labelled with the same functions the
@@ -89,6 +86,7 @@ export function AuditTrailFilters({
   actors,
   barangays,
   municipalityWide,
+  href,
 }: {
   query: AuditTrailQuery;
   /** Who appears in this reader's trail — the endpoint's answer, empty when
@@ -98,11 +96,18 @@ export function AuditTrailFilters({
    * barangay-scoped reader (see `AuditTrailPayload.barangays`). */
   barangays: readonly AuditFilterBarangayPayload[];
   municipalityWide: boolean;
+  /**
+   * The path these controls narrow. A parameter for `AuditTrailPagination`'s
+   * reason: ticket 108's platform trail is a different address, and a screen
+   * whose controls linked to `/audit` from there would send the reader to
+   * somebody else's trail.
+   */
+  href: string;
 }) {
   const router = useRouter();
 
   const narrow = (overrides: Partial<AuditTrailQuery>) =>
-    router.push(auditTrailAddress(query, overrides));
+    router.push(`${href}${auditTrailAddress(query, overrides)}`);
 
   return (
     <section
@@ -115,10 +120,7 @@ export function AuditTrailFilters({
           label="Actor"
           anyLabel="Anyone"
           width="w-72"
-          values={actors.map(auditActorFilterValue)}
-          labels={Object.fromEntries(
-            actors.map((actor) => [auditActorFilterValue(actor), actorOptionLabel(actor)]),
-          )}
+          options={auditActorOptions(actors, query.actor)}
           value={query.actor}
           onChange={(actor) => narrow({ actor })}
         />
@@ -128,14 +130,14 @@ export function AuditTrailFilters({
           label="Action"
           anyLabel="Any action"
           width="w-56"
-          values={AUDIT_ACTIONS}
-          labels={Object.fromEntries(
+          options={AUDIT_ACTIONS.map((action) => ({
+            value: action,
             // Qualified by the entity, because §37's labels are only unique
             // inside one: `Registered`, `Created` and `Updated` are each an
             // action of several subjects, and a flat list of bare verbs would
             // offer a reader three identical-looking options.
-            AUDIT_ACTIONS.map((action) => [action, auditActionOptionLabel(action)]),
-          )}
+            label: auditActionOptionLabel(action),
+          }))}
           value={query.action}
           onChange={(action) => narrow({ action })}
         />
@@ -145,10 +147,10 @@ export function AuditTrailFilters({
           label="Record type"
           anyLabel="Any record type"
           width="w-48"
-          values={AUDIT_ENTITY_TYPES}
-          labels={Object.fromEntries(
-            AUDIT_ENTITY_TYPES.map((entityType) => [entityType, auditEntityLabel(entityType)]),
-          )}
+          options={AUDIT_ENTITY_TYPES.map((entityType) => ({
+            value: entityType,
+            label: auditEntityLabel(entityType),
+          }))}
           value={query.entityType}
           onChange={(entityType) => narrow({ entityType })}
         />
@@ -164,10 +166,10 @@ export function AuditTrailFilters({
             label="Barangay"
             anyLabel="Any barangay"
             width="w-56"
-            values={barangays.map((barangay) => barangay.id)}
-            labels={Object.fromEntries(
-              barangays.map((barangay) => [barangay.id, barangay.name]),
-            )}
+            options={barangays.map((barangay) => ({
+              value: barangay.id,
+              label: barangay.name,
+            }))}
             value={query.barangayId}
             onChange={(barangayId) => narrow({ barangayId })}
           />
@@ -224,9 +226,7 @@ export function AuditTrailFilters({
         */}
         {auditFiltersApplied(query) ? (
           <Button asChild variant="ghost">
-            <Link href={`/audit${auditTrailAddress(withoutAuditFilters(query), {})}`}>
-              Clear filters
-            </Link>
+            <Link href={clearedFiltersAddress(href, query)}>Clear filters</Link>
           </Button>
         ) : null}
       </div>
@@ -248,16 +248,6 @@ export function AuditTrailFilters({
  * `AuditEntryItem` uses for the entries it will return — "(not identified)" —
  * because a reader who picks it has to recognise what comes back.
  */
-function actorOptionLabel(actor: AuditActorOptionPayload): string {
-  if (actor.kind === "ROLE") {
-    return `${auditActorRoleLabel(actor.role)} (not identified)`;
-  }
-
-  return actor.role === null
-    ? actor.clerkUserId
-    : `${actor.clerkUserId} · ${auditActorRoleLabel(actor.role)}`;
-}
-
 /**
  * One action option, qualified by the record type it is filed against.
  *
@@ -296,13 +286,20 @@ function auditActionOptionLabel(action: AuditAction): string {
  * barangay filters — whose options are row-derived rather than declared value
  * sets — are the same component and not exceptions to it.
  */
+/** One option of one of §46's value-set filters. `./actor-options.ts` declares
+ * the same shape for the actor's, which is the one whose option list is not a
+ * declared tuple. */
+type FilterOption<Value extends string = string> = {
+  readonly value: Value;
+  readonly label: string;
+};
+
 function FilterSelect<Value extends string>({
   id,
   label,
   anyLabel,
   width,
-  values,
-  labels,
+  options,
   value,
   onChange,
 }: {
@@ -310,9 +307,10 @@ function FilterSelect<Value extends string>({
   label: string;
   /** What the unfiltered state is called. */
   anyLabel: string;
+  /** The trigger's width, as a Tailwind class — the shape
+   * `src/app/residents/resident-filters.tsx` takes for the same control. */
   width: string;
-  values: readonly Value[];
-  labels: Readonly<Record<string, string>>;
+  options: readonly FilterOption<Value>[];
   value: Value | undefined;
   onChange: (value: Value | undefined) => void;
 }) {
@@ -322,7 +320,7 @@ function FilterSelect<Value extends string>({
       <Select
         value={value ?? ANY}
         onValueChange={(selected) =>
-          onChange(values.find((candidate) => candidate === selected))
+          onChange(options.find((option) => option.value === selected)?.value)
         }
       >
         <SelectTrigger id={id} className={width}>
@@ -330,9 +328,9 @@ function FilterSelect<Value extends string>({
         </SelectTrigger>
         <SelectContent>
           <SelectItem value={ANY}>{anyLabel}</SelectItem>
-          {values.map((candidate) => (
-            <SelectItem key={candidate} value={candidate}>
-              {labels[candidate] ?? candidate}
+          {options.map((option) => (
+            <SelectItem key={option.value} value={option.value}>
+              {option.label}
             </SelectItem>
           ))}
         </SelectContent>

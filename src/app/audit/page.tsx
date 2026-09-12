@@ -7,14 +7,10 @@ import { AuditEntryList } from "@/components/audit/audit-entry-list";
 import { ApiErrorAlert } from "@/components/failure/api-error-alert";
 import { FailureState } from "@/components/failure/failure-state";
 import { serverApiFetch } from "@/lib/api/server-fetch";
-import {
-  auditFiltersApplied,
-  auditTrailQuery,
-  withoutAuditFilters,
-} from "@/modules/audit/list-contract";
+import { auditFiltersApplied, auditTrailQuery } from "@/modules/audit/list-contract";
 
 import { auditViewerAccess } from "./access";
-import { auditTrailAddress, auditTrailParams } from "./query";
+import { auditTrailParams, clearedFiltersAddress } from "./query";
 import { AuditTrailFilters } from "./trail-filters";
 import { AuditTrailPagination } from "./trail-pagination";
 
@@ -24,6 +20,11 @@ export const metadata: Metadata = {
 };
 
 const TRAIL_LABEL = "Audit entries";
+
+/** The address this viewer's controls and links are built on — `href` rather
+ * than a literal at each call site, because ticket 108's platform trail is a
+ * different one and every one of them takes it as a parameter. */
+const TRAIL_HREF = "/audit";
 
 /**
  * §46's viewer (PRD §46, §22.1, §33, §63, §82; ticket 106) — an investigation
@@ -131,6 +132,7 @@ export default async function AuditTrailPage({ searchParams }: PageProps<"/audit
         actors={trail.ok ? trail.data.actors : []}
         barangays={trail.ok ? trail.data.barangays : []}
         municipalityWide={access.municipalityWide}
+        href={TRAIL_HREF}
       />
 
       {trail.ok ? (
@@ -153,7 +155,7 @@ export default async function AuditTrailPage({ searchParams }: PageProps<"/audit
                   <>
                     No entries match these filters.{" "}
                     <Link
-                      href={`/audit${auditTrailAddress(withoutAuditFilters(query), {})}`}
+                      href={clearedFiltersAddress(TRAIL_HREF, query)}
                       className="underline"
                     >
                       Clear the filters
@@ -172,7 +174,7 @@ export default async function AuditTrailPage({ searchParams }: PageProps<"/audit
                 <>
                   There is nothing on this page of the trail.{" "}
                   <Link
-                    href={`/audit${auditTrailParams({ ...query, offset: 0 })}`}
+                    href={`${TRAIL_HREF}${auditTrailParams({ ...query, offset: 0 })}`}
                     className="underline"
                   >
                     Go to the first page
@@ -198,7 +200,7 @@ export default async function AuditTrailPage({ searchParams }: PageProps<"/audit
               total={trail.data.total}
               shown={trail.data.entries.length}
               label="Audit trail pages"
-              href="/audit"
+              href={TRAIL_HREF}
             />
           ) : null}
         </>

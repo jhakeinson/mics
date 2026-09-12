@@ -522,6 +522,12 @@ function auditRecordedRange(from: string | undefined, to: string | undefined): S
  * The `actor_id`s a `user:` filter means **inside this tenant** — the
  * resolution `auditTrailConditions` takes as an argument (#107).
  *
+ * Private, and the asymmetry with `auditTrailConditions` beside it is
+ * deliberate: the conditions are over `audit_logs`' own columns and belong to
+ * any caller, while this resolution is a *tenant's* — it takes a
+ * `TenantRequestContext` — so ticket 108's platform trail, which has none, has
+ * to answer the same question its own way rather than reach for this.
+ *
  * A statement of its own rather than a subquery inside the trail query, for
  * the reason `auditTrailConditions` gives: the planner cannot turn a subquery
  * into an index condition, so the whole point of
@@ -546,7 +552,7 @@ function auditRecordedRange(from: string | undefined, to: string | undefined): S
  * tenant it yields at most one row, and a list is what says so without
  * asserting it.
  */
-export async function resolveAuditActorFilter(
+async function resolveAuditActorFilter(
   context: TenantRequestContext,
   db: SchemaDatabase,
   actor: string | undefined,

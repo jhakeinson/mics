@@ -40,7 +40,6 @@ export {
   findAuditLog,
   listAuditActors,
   listAuditLogs,
-  resolveAuditActorFilter,
   listEntityAuditLogs,
   type AuditActor,
   type AuditActorOption,
@@ -57,15 +56,8 @@ export { resolveAuditSubjects } from "./subjects";
  * directly.
  */
 export {
-  auditActorFilterValue,
-  auditFiltersApplied,
   auditTrailQuery,
-  AUDIT_FILTER_FIELDS,
   DEFAULT_PAGE_SIZE,
   MAX_PAGE_SIZE,
-  parseAuditActorFilter,
-  withoutAuditFilters,
-  type AuditActorFilter,
-  type AuditFilterField,
   type AuditTrailQuery,
 } from "./list-contract";

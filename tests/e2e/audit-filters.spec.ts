@@ -63,6 +63,11 @@ import {
  *    the one role in §21.3's matrix holding both — which also makes this run
  *    the honest one for the barangay-scoped reader: the viewer they are shown
  *    offers no barangay selector at all, and this file asserts that too.
+ *    The `super_admin` of (1) is also an `org:municipal_admin` of the same
+ *    municipality, and the third test below reads the trail as *them* — which
+ *    is the municipality-wide reader, the only one offered §46's barangay
+ *    selector at all. Two scopes, one file, because the criterion is about the
+ *    municipality's viewer and the two readers see different controls on it.
  * 3. That municipality seeded (`pnpm db:seed`), attached to its Clerk
  *    organization — the seed leaves `clerk_org_id` null and §20 refuses a
  *    tenant that has none — and holding at least one `ACTIVE` barangay.
@@ -139,15 +144,16 @@ test.describe("§46's viewer, narrowed", () => {
   );
 
   /**
-   * Serial, and the timeout is why the two are not simply quick.
+   * Serial, and the timeout is why these are not simply quick.
    *
-   * `fullyParallel` is on (`playwright.config.ts`), and run side by side these
-   * two contend for the same things: the same municipality's
-   * `resident_registry` row, which the hook writes before either starts, and
-   * the same Clerk fixture account, which both sign in as. Two sign-ins, an
-   * administration write, a registration and several server round trips per
-   * filter is more than Playwright's default thirty seconds allows — each
-   * impersonation ticket is a round trip to Clerk and back through ClerkJS.
+   * `fullyParallel` is on (`playwright.config.ts`), and run side by side the
+   * three contend for the same things: the same municipality's
+   * `resident_registry` row, which the hook writes before any of them starts,
+   * and the same Clerk fixture accounts, which they sign in as. Several
+   * sign-ins, an administration write, a registration apiece and a server round
+   * trip per filter is more than Playwright's default thirty seconds allows —
+   * each impersonation ticket is a round trip to Clerk and back through
+   * ClerkJS.
    */
   test.describe.configure({ mode: "serial", timeout: 240_000 });
 
@@ -334,6 +340,87 @@ test.describe("§46's viewer, narrowed", () => {
       await expect(page.getByTestId("audit-entry").first()).toBeVisible();
     } finally {
       await tenant.close();
+    }
+  });
+
+  /**
+   * The **municipality-wide** reader, whose viewer is a different screen from
+   * the two above: they are offered §46's barangay selector, and their actor
+   * roster is the municipality's rather than one unit's.
+   *
+   * What this asserts about the barangay filter is deliberately modest — that
+   * the control exists for this reader and that choosing a unit puts it in the
+   * address — because *which* entries a barangay narrows to is a property of
+   * the query, and `tests/integration/audit-trail-filters.test.ts` is where it
+   * is proved against known rows. What only a browser can show is that the
+   * control is there at all for one scope and absent for the other, which is a
+   * decision made on the server from the reader's scope (§22.1, §61) and is
+   * exactly the sort of thing a rendering test asserts about the wrong reader.
+   *
+   * The entry it reads is written by the barangay administrator, so the actor
+   * filter is exercised over somebody who is **not** the reader — which a
+   * single-scope run cannot do, and which is what makes the municipality-wide
+   * roster more than a list of one.
+   */
+  test("offers a municipality-wide reader the barangay selector, and the trail's other actors", async ({
+    browser,
+  }) => {
+    const author = await signedInAt(browser, session.enabledHostname, administrator);
+    let lastName = "";
+
+    try {
+      lastName = await register(await author.newPage());
+    } finally {
+      await author.close();
+    }
+
+    const reader = await signedInAt(browser, session.enabledHostname, session.actor);
+
+    try {
+      const page = await reader.newPage();
+      const authorClerkUserId = await actorUserId(administrator);
+
+      await page.goto(VIEWER);
+      await expect(page.getByRole("heading", { name: "Audit trail", level: 1 })).toBeVisible();
+
+      // The control a barangay-scoped reader is not offered (the first test
+      // asserts its absence for them).
+      await expect(page.locator("#filter-barangay")).toBeVisible();
+
+      /*
+        Somebody else's entry, narrowed to by them: the roster this reader is
+        offered is the municipality's, so it names an actor who is not the
+        person reading.
+      */
+      const entries = page.getByTestId("audit-entry");
+
+      await expect(entries.filter({ hasText: lastName }).first()).toBeVisible();
+      await choose(page, "#filter-actor", new RegExp(authorClerkUserId));
+      await page.waitForURL(/[?&]actor=user%3Auser_/, { timeout: 30_000 });
+
+      expect(new URL(page.url()).searchParams.get("actor")).toBe(`user:${authorClerkUserId}`);
+      await expect(entries.filter({ hasText: lastName }).first()).toBeVisible();
+
+      /*
+        And the barangay, on top of it. The option is chosen by position rather
+        than by name because which barangay this run's author is posted to is a
+        fixture's business and not this file's; what is asserted is that the
+        choice reaches the address, and therefore the query.
+      */
+      await page.locator("#filter-barangay").click();
+      await page.getByRole("option").nth(1).click();
+      await page.waitForURL(/[?&]barangayId=[0-9a-f-]{36}/, { timeout: 30_000 });
+
+      const narrowed = new URL(page.url());
+
+      expect(narrowed.searchParams.get("actor")).toBe(`user:${authorClerkUserId}`);
+      expect(narrowed.searchParams.get("barangayId")).toMatch(/^[0-9a-f-]{36}$/);
+      // Whichever unit that was, the screen is a page rather than a failure:
+      // either the entries of that barangay, or the empty state that still
+      // says what was asked.
+      await expect(page.locator("#filter-barangay")).toBeVisible();
+    } finally {
+      await reader.close();
     }
   });
 });

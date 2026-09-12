@@ -333,3 +333,55 @@ describe("a request with no municipality behind it", () => {
     await expect(markup()).rejects.toThrow(NOT_FOUND);
   });
 });
+
+/**
+ * §46's filters, in the half only a rendered page can show (ticket 107): the
+ * controls are on screen whatever the answer was, and the address is what they
+ * are built from.
+ *
+ * The narrowing itself — which rows come back — is the query's, and
+ * `tests/integration/audit-trail-filters.test.ts` is where that is proved. What
+ * is here is the screen's own obligation: that a filter reaches the *read* as a
+ * parameter rather than being applied to what arrived, and that an empty answer
+ * still says what was asked.
+ */
+describe("the filters", () => {
+  const ACTOR = "user:user_2somebody";
+
+  it("go to the database, as parameters of the read", async () => {
+    await markup({ actor: ACTOR, action: "resident.archived", recordedFrom: "2026-09-12" });
+
+    expect(reads).toHaveLength(1);
+    // The page holds no list to filter: everything it was asked for is in the
+    // address it asked the route for (CODING_STANDARDS 4.7, 6.5).
+    expect(reads[0]!.path).toContain("actor=user%3Auser_2somebody");
+    expect(reads[0]!.path).toContain("action=resident.archived");
+    expect(reads[0]!.path).toContain("recordedFrom=2026-09-12");
+  });
+
+  it("say what was asked when the combination matched nothing", async () => {
+    served({ entries: [], total: 0, actors: [] });
+
+    const rendered = await markup({ actor: ACTOR, recordedFrom: "2000-01-01" });
+
+    // Not an error boundary, and not the empty-trail sentence — the two are
+    // different nothings and a reader following a colleague's link has no other
+    // way to tell them apart.
+    expect(rendered).toContain("No entries match these filters.");
+    expect(rendered).not.toContain("Nothing has been recorded yet");
+    // The date is still in the control, and the way out is a link.
+    expect(rendered).toContain('value="2000-01-01"');
+    expect(rendered).toContain("Clear the filters");
+  });
+
+  it("offer no barangay selector to a reader whose scope is one barangay", async () => {
+    signedInAs("org:municipal_admin", { kind: "BARANGAY", barangayId: BARANGAY_ID });
+
+    const rendered = await markup();
+
+    // Every value but their own would answer with nothing, because the filter
+    // is `and`-ed on top of their scope rather than replacing it (§22.1, §61).
+    expect(rendered).not.toContain('id="filter-barangay"');
+    expect(rendered).toContain('id="filter-actor"');
+  });
+});

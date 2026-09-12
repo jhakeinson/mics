@@ -1,5 +1,6 @@
 import {
   AUDIT_FILTER_FIELDS,
+  withoutAuditFilters,
   type AuditTrailQuery,
 } from "@/modules/audit/list-contract";
 
@@ -96,4 +97,24 @@ export function auditTrailAddress(
     ...overrides,
     offset: overrides.offset ?? 0,
   });
+}
+
+/**
+ * Where *Clear filters* goes: this trail, unnarrowed, from the beginning
+ * (ticket 107).
+ *
+ * Written once because it is offered twice — beside the controls, and in the
+ * sentence an empty result renders — and two spellings of one address is how a
+ * screen ends up with two controls that mean subtly different things.
+ *
+ * `href` is a parameter for `AuditTrailPagination`'s reason: ticket 108's
+ * platform trail is a different address, and a *Clear filters* link hard-coded
+ * to `/audit` would send its reader to a municipality's trail instead of back
+ * to their own.
+ */
+export function clearedFiltersAddress(href: string, query: AuditTrailQuery): string {
+  // `auditTrailParams` and not `auditTrailAddress`: `withoutAuditFilters` has
+  // already put the window back to the first page, so an overrides-free call
+  // to the other would only say so a second time.
+  return `${href}${auditTrailParams(withoutAuditFilters(query))}`;
 }

@@ -116,6 +116,18 @@ const AUDIT_TRAIL_WINDOW = {
  * address can be read back off, while the mirror's primary key is the
  * identifier #103 took off the wire. The repository resolves the one to the
  * other inside the tenant predicate.
+ *
+ * **The role is a string and not a closed set**, unlike `action` and
+ * `entityType` below, and the asymmetry is the column's rather than an
+ * oversight. `audit_logs.actor_role` is `text` precisely so it can hold the
+ * capacity somebody held *at the time* (#103, and the column's own comment):
+ * it carries §21.2's organization roles, §21.1's `super_admin` — which is not
+ * an organization role at all and is written by `platformAuditContext` — and
+ * whatever a role Clerk has since renamed was called. Checking the parameter
+ * against today's matrix would make an entry written under yesterday's role
+ * unfilterable, on the one surface whose job is to still be able to answer for
+ * yesterday. A role nobody recorded matches nothing, which is the honest
+ * answer and costs an index lookup.
  */
 export type AuditActorFilter =
   | { readonly kind: "USER"; readonly clerkUserId: string }
