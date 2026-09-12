@@ -10,6 +10,16 @@ import { municipalities } from "./municipalities";
  * CODING_STANDARDS 4.2), and application code never updates or deletes one
  * (4.6).
  *
+ * Append-only **in the database as well as in the code**, which drizzle cannot
+ * express and this file therefore cannot show:
+ * `0018_audit_logs_append_only.sql` revokes `UPDATE` and `DELETE` on the table
+ * and adds a row-level trigger that raises `insufficient_privilege` behind the
+ * revocation, because the role the application connects as is also the owner
+ * here and an owner bypasses a revoked grant. `TRUNCATE` is deliberately
+ * untouched — it is a privilege of its own, and the integration suite resets
+ * with it. That migration's comment is the honest account of what the
+ * protection does not cover.
+ *
  * `action` and `actorRole` are text rather than enums on purpose. §37's event
  * names grow with every phase and the role set is Clerk's (§16.4), so an enum
  * here would mean a migration each time either changes — and an audit row must
