@@ -457,11 +457,13 @@ export type AuditEntityHistory = {
  * #105).
  *
  * **`tenantOwned` plus the entity, where every other read of this table is
- * `actorScoped`. That is CODING_STANDARDS 1.2's documented exception and not a
- * lapse in it.** 1.2 asks a barangay-scoped *query* to carry `barangay_id`
- * because the query is ordinarily what decides which rows the actor may reach.
- * Here it is not. The caller has already proved reachability against the
- * subject itself: `/api/residents/[id]/history` resolves the resident through
+ * `actorScoped`. That is CODING_STANDARDS 1.2's one named exception and not a
+ * lapse in it** — the standard names it, and ADR-0024 is the decision.
+ *
+ * 1.2 asks a barangay-scoped *query* to carry `barangay_id` because the query
+ * is ordinarily what decides which rows the actor may reach. Here it is not:
+ * the caller has already proved reachability against the subject itself.
+ * `/api/residents/[id]/history` resolves the resident through
  * `findResidentOrSurvivor` — scoped, at every hop of a merge chain — and
  * answers `missingResident` when that comes back null, indistinguishably from
  * an id naming no resident anywhere (§15, §79, CODING_STANDARDS 7.2). **That
@@ -496,11 +498,19 @@ export type AuditEntityHistory = {
  * have proved reachability either, and ADR-0002's "fails to compile" is the
  * cheapest place to say so.
  *
- * **No second filter over what is returned**, deliberately: #104 redacts the
- * diff at serialisation by the reader, so a municipality-level entry on this
- * page is rendered under exactly the restriction every other entry is
- * (`renderAuditChanges`, `src/app/api/audit-logs/payload.ts`). Admitting the
- * entry discloses no field this reader was not already entitled to.
+ * **No second filter over what is returned**, deliberately: #104 renders the
+ * diff through the reader's permissions at serialisation
+ * (`renderAuditChanges`), and a rule about the same row written in a second
+ * place is a rule that will disagree with itself.
+ *
+ * **What that does disclose, stated rather than glossed.** The merge entry's
+ * diff names the withdrawn record by id and by resident code, so a barangay
+ * administrator now learns that a record with that code — in a barangay they
+ * cannot open — was absorbed into theirs. That is what the entry *is*; one
+ * without it would name no subject and answer nothing. It reaches no field
+ * value of the absorbed record, no history of it and not the record itself,
+ * which `/api/residents/[id]` still answers `missingResident` for.
+ * ADR-0024 weighs it.
  *
  * An `entityId` naming another municipality's record is still not refused
  * here — the tenant predicate is part of the lookup, so it simply matches
@@ -508,6 +518,13 @@ export type AuditEntityHistory = {
  * the same answer (§15, §79, CODING_STANDARDS 7.2), and the route above turns
  * the caller's entitlement to the *subject* into the 404 that hides even that
  * much.
+ *
+ * **One row, two routes, two answers, and that is the decision working.** The
+ * cross-barangay merge a barangay administrator reads here is the same row
+ * `findAuditLog` answers "no such entry" for, because that route has no
+ * subject to have proved anything about and can only fall back to the row's
+ * own barangay. So the *route* is the authority for what a reader sees, and
+ * neither answer is a general statement about the row.
  *
  * The order is `created_at` then the id, and the tiebreak is load-bearing
  * rather than tidy: UUID v7 orders by mint time (ADR-0003) and a mutation
