@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
+import type { ResidentHistoryPayload } from "@/app/api/residents/[id]/history/payload";
 import type { ResidentPayload } from "@/app/api/residents/payload";
 import { ApiErrorAlert } from "@/components/failure/api-error-alert";
 import { FailureState } from "@/components/failure/failure-state";
@@ -9,6 +10,7 @@ import { serverApiFetch } from "@/lib/api/server-fetch";
 
 import { residentRegistryAccess } from "../access";
 import { ResidentDetail } from "./resident-detail";
+import { HISTORY_OFFSET_PARAM, ResidentHistory } from "./resident-history";
 
 export const metadata: Metadata = {
   title: "Resident",
@@ -46,6 +48,20 @@ export const metadata: Metadata = {
  * readers who could already list it — the route's own scope predicate decides
  * that and nothing here widens it — and the three 404s below are unchanged.
  *
+ * **§46's change history is a second read of this page's own kind** (ticket 105).
+ * `/api/residents/[id]/history` is fetched as the signed-in user exactly as
+ * the record is, so the `org:audit:read` it requires, the §22.1 scope it
+ * narrows entries by and the §33 gate over it govern the section here too —
+ * and nothing on this page queries the audit repository. It is fetched only
+ * when `access.mayReadHistory` says the route would answer, which pairs the
+ * audit permission with the resident read exactly as the route's authorizer
+ * does; a barangay employee holds the second and not the first and meets no
+ * section at all (§21.3, CODING_STANDARDS 1.3, 1.6).
+ *
+ * It is fetched **after** the merge redirect below and against the record the
+ * route answered with, so a withdrawn id shows the survivor's history on the
+ * survivor's address rather than a history on a page the browser is leaving.
+ *
  * Three refusals answer 404, deliberately identically: a municipality without
  * the capability (§33), an id that names nothing, and an id that names a
  * resident of another municipality or of a barangay this actor's scope does
@@ -55,8 +71,13 @@ export const metadata: Metadata = {
  */
 export default async function ResidentPage({
   params,
+  searchParams,
 }: PageProps<"/residents/[id]">) {
-  const [{ id }, access] = await Promise.all([params, residentRegistryAccess()]);
+  const [{ id }, query, access] = await Promise.all([
+    params,
+    searchParams,
+    residentRegistryAccess(),
+  ]);
 
   if (access === null) {
     notFound();
@@ -118,6 +139,29 @@ export default async function ResidentPage({
     redirect(`/residents/${result.data.id}`);
   }
 
+  /*
+    §46's history, read the same way and behind the same pipeline (ticket 105).
+
+    Sequential rather than concurrent with the record above, and that is the
+    decision rather than an oversight: the history is about the record the
+    route *answered* with, which for a merged-away id is not the id in the
+    address — so it cannot be issued until that is known, and issuing it for
+    the path parameter would be a query for the withdrawn record thrown away
+    one line later.
+
+    `no-store` and the `residents` tag for the reason the record above gives,
+    and one of its own: an entry is written by the same transaction as the
+    mutation it describes, so a correction made a second ago must be in the
+    list the corrector is redirected back to.
+  */
+  const offset = historyOffset(query[HISTORY_OFFSET_PARAM]);
+  const history = access.mayReadHistory
+    ? await serverApiFetch<ResidentHistoryPayload>(
+        `/api/residents/${result.data.id}/history?offset=${offset}`,
+        { cache: "no-store", tags: ["residents"] },
+      )
+    : null;
+
   return (
     <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-8 px-6 py-16">
       {/*
@@ -138,6 +182,48 @@ export default async function ResidentPage({
         mayArchive={access.mayArchive}
         mayRestore={access.mayRestore}
       />
+      {/*
+        A failed history is reported where the history would have been and does
+        not take the record with it: the details above are what the reader came
+        for, and answering the whole page with an error because the trail was
+        unavailable would withhold them over a section that is supplementary.
+        The refusals the route shares with the record — the 404s — cannot reach
+        here, because the record itself was already answered.
+      */}
+      {history === null ? null : history.ok ? (
+        <ResidentHistory
+          history={history.data}
+          href={`/residents/${result.data.id}`}
+          // The address the page was reached at, so the section's own links
+          // keep whatever else is on it (`./resident-history.tsx`).
+          query={query}
+        />
+      ) : (
+        <ApiErrorAlert error={history.error} />
+      )}
     </main>
   );
+}
+
+/**
+ * The history's window, out of the address (CODING_STANDARDS 6.5).
+ *
+ * A sentinel and not a throw, like every other parse of untrusted input
+ * (CODING_STANDARDS 2.1): a hand-edited or truncated parameter is an expected
+ * condition on a link somebody shared, and the first page is the honest answer
+ * to it rather than a 500 on the record's own page. The route parses the same
+ * value again with zod and is the enforcement; this only decides what to ask
+ * for (1.6).
+ *
+ * `searchParams` hands back an array when a parameter is repeated, which is
+ * one of the shapes this rejects rather than picking a side of.
+ */
+function historyOffset(raw: string | string[] | undefined): number {
+  if (typeof raw !== "string") {
+    return 0;
+  }
+
+  const offset = Number(raw);
+
+  return Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
 }

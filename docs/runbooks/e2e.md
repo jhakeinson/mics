@@ -41,6 +41,7 @@ carries a numbered "What it needs" list, and the lists differ:
 | `feature-flag-gating.spec.ts` | a `super_admin` (§21.1) *and* `org:municipal_admin` of **two** municipalities |
 | `resident-registration.spec.ts` | the same `super_admin`, to switch `resident_registry` on, **plus a second account** (`E2E_BARANGAY_CLERK_USER_EMAIL`): an `org:barangay_employee` of the enabled municipality whose mirror row carries a `barangay_id` |
 | `duplicate-dialog.spec.ts` | the same two accounts; it switches **both** `resident_registry` and `duplicate_detection` on, and turns the second back off to prove §33's other half |
+| `resident-history.spec.ts` | the same `super_admin`, the same `org:barangay_employee`, **and a third account** (`E2E_BARANGAY_ADMIN_CLERK_USER_EMAIL`): an `org:barangay_admin` of the enabled municipality whose mirror row carries a `barangay_id` |
 
 A spec added later will have its own list. The variables the harness reads are
 `clerkSessionConfig`'s, and a spec skips — rather than fails — when any is
@@ -173,6 +174,21 @@ E2E_ENABLED_TENANT_HOSTNAME=<hostname>
 E2E_DISABLED_TENANT_HOSTNAME=<a second hostname>
 # Read by `resident-registration.spec.ts` and `duplicate-dialog.spec.ts`.
 E2E_BARANGAY_CLERK_USER_EMAIL=<a barangay employee of the enabled municipality>
+# Read by `resident-history.spec.ts`, which needs the one role that both
+# registers a resident and reads §46's trail — see the note below.
+E2E_BARANGAY_ADMIN_CLERK_USER_EMAIL=<a barangay administrator of the same municipality>
+```
+
+`resident-history.spec.ts` needs a **third** account rather than a second role
+on either of the two above, and §21.3's matrix is why. Registering a resident
+requires a scope naming a single barangay, so a `municipal_admin` is refused;
+reading the trail requires `org:audit:read`, which an `org:barangay_employee`
+does not hold. The barangay administrator is the only role that holds both, and
+their mirror row needs a `barangay_id` like the employee's:
+
+```bash
+clerk api /organizations/<org_id>/memberships -X POST --instance dev --yes \
+  -d '{"user_id":"<user_id>","role":"org:barangay_admin"}'
 ```
 
 None of the three is a secret (CODING_STANDARDS 3.3): the impersonation ticket

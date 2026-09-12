@@ -86,8 +86,57 @@ export const auditLogs = pgTable(
       table.municipalityId,
       table.createdAt,
     ),
-    // "What happened to this record?" — §46's per-entity history.
-    index("audit_logs_entity_idx").on(table.entityType, table.entityId),
+    /**
+     * "What happened to this record?" — §46's per-entity history, as §83 asks
+     * for it (#105).
+     *
+     * **`municipality_id` first, which is the whole of the change from the
+     * `(entity_type, entity_id)` index this replaces.** Every read of this
+     * table carries the tenant predicate and may not be written without one
+     * (§61, CODING_STANDARDS 1.2), so the old index was a *suffix* of every
+     * query that exists rather than a prefix of any: PostgreSQL reached the
+     * record's entries through it and then re-checked `municipality_id` as a
+     * `Filter` on the heap. Leading with the tenant makes the whole predicate
+     * one index condition.
+     *
+     * **`created_at` and `id` are the ordering, not the lookup, and they are
+     * what the old index cost most.** The three columns before them are
+     * equality predicates, so the remaining two are the index's sort within
+     * one record's history — which is exactly the `order by created_at desc,
+     * id desc` the reader pages by. Without them the plan carries a `Sort`
+     * node: the record's whole trail materialised to answer for twenty of it,
+     * which is the cost that grows with the record's age rather than with the
+     * page. Ascending columns rather than descending ones because both legs
+     * point the same way and PostgreSQL reads the index backwards for that
+     * with no sort at all. (`duplicate_candidates_pending_queue_idx` had to
+     * spell `.desc().nullsFirst()` because its two legs disagree; this one
+     * does not.) `id` is there because it is the tiebreak the query carries —
+     * UUID v7 orders by mint time (ADR-0003) and two rows written in one
+     * transaction share a `created_at`, so a page boundary between them would
+     * repeat or drop one — and an index one column short of the order is an
+     * index the planner has to sort on top of.
+     *
+     * **The old index is dropped rather than kept beside this one.** It can
+     * only be *preferred* by a query with no `municipality_id` predicate,
+     * which is a query CODING_STANDARDS 1.2 forbids and none exists; for every
+     * query that is permitted, this index answers the same lookup and the
+     * order with it. Keeping it would be a write on every row of an
+     * append-only table for a plan that must never be produced. A
+     * platform-level event is covered here too: its `municipality_id` is null,
+     * which is an ordinary indexable btree value.
+     *
+     * `tests/scale/audit-history-scale.test.ts` is the evidence rather than
+     * this comment: it reads the plan of the repository's own statements over
+     * a trail of a hundred thousand entries and names this index, and asserts
+     * the absence of the `Sort`.
+     */
+    index("audit_logs_municipality_entity_idx").on(
+      table.municipalityId,
+      table.entityType,
+      table.entityId,
+      table.createdAt,
+      table.id,
+    ),
   ],
 );
 

@@ -38,9 +38,12 @@ export { writeAuditLog, type AuditEvent } from "./writer";
 export {
   findAuditLog,
   listAuditLogs,
+  listEntityAuditLogs,
   type AuditActor,
+  type AuditEntityHistory,
   type AuditEntry,
   type AuditLogPage,
+  type AuditSubject,
 } from "./repository";
 export { resolveAuditSubjects } from "./subjects";
 /**

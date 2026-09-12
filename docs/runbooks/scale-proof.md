@@ -20,6 +20,11 @@ pnpm test:scale
 workflows do not pick it up, and `tests/unit/scale-suite-boundary.test.ts`
 fails if that ever stops being true.
 
+`pnpm test:scale` runs **two** files. The registry's proof is the whole of the
+next few sections; §46's audit trail has its own, added by #105 and described
+under [The audit trail's per-entity history](#the-audit-trails-per-entity-history-105).
+Run one on its own with a filter — `pnpm test:scale audit-history`.
+
 ## What it measures
 
 `tests/scale/resident-registry-scale.test.ts` populates one municipality with
@@ -368,6 +373,75 @@ table in the first state; autovacuum eventually moves it to the second.
 `tests/scale/helpers/registry-population.ts` therefore ends with `VACUUM
 ANALYZE`, and a deployment that bulk-loads residents should do the same before
 anybody searches.
+
+## The audit trail's per-entity history (#105)
+
+`tests/scale/audit-history-scale.test.ts` is the second proof, and it exists
+for a table with a property the registry's does not have: **`audit_logs` is
+append-only and unbounded**. Nothing ever leaves it, so a per-record lookup
+that scans the tenant's trail is a query that is fast for a year and then is
+not — and §46's history is read from a resident's own page, on every visit.
+
+It populates one municipality with **100,000 entries spread over 2,000
+records** — fifty apiece, which is an ordinary record's worth — and a second
+municipality with 50,000 it must never see, then drives
+`listEntityAuditLogs` (the production function, through the production
+repository) for one record's first page. As in the registry's proof that is two
+statements, the page of entries and the total over the same predicate, and both
+are explained and named separately.
+
+```bash
+pnpm test:scale audit-history
+```
+
+The population is written in one `INSERT … SELECT generate_series` rather than
+through `writeAuditLog`, and its ids come from `md5` over the row number rather
+than from `gen_random_uuid()`, so the same trail appears on every machine. It
+is **not** UUID v7 and does not ascend with `created_at`, which is deliberate
+and harmless: the index states both legs, and what is being measured is whether
+the planner takes the order from it.
+
+`ANALYZE audit_logs` runs before anything is read — finding 2 below, applied to
+a second table. `VACUUM` is not needed here: nothing has been deleted or
+updated, so there is no dead tuple to reclaim, and no assertion requires an
+index-*only* scan.
+
+### What the index is for, measured
+
+`audit_logs_municipality_entity_idx` on
+`(municipality_id, entity_type, entity_id, created_at, id)` replaces
+`audit_logs_entity_idx` on `(entity_type, entity_id)`. Both plans, same 150,000
+rows, same query, the only difference being which index existed:
+
+| | plan | ms |
+| --- | --- | --- |
+| `(entity_type, entity_id)` | `Sort` over an `Index Scan`, with `Filter: (municipality_id = $0)` on the heap | 0.118 |
+| `(municipality_id, entity_type, entity_id, created_at, id)` | `Index Scan`, no filter, no sort | 0.05 |
+
+The milliseconds are not the point at this size and are recorded for honesty
+rather than as an argument. The **shapes** are the point, and both differences
+grow with the record rather than with the page:
+
+- The old index left `municipality_id` as a heap `Filter` rather than part of
+  the index condition, because it was a *suffix* of every query that exists
+  rather than a prefix of any — the tenant predicate is on every read of this
+  table and may not be omitted (§61, CODING_STANDARDS 1.2).
+- It left a **`Sort` node** over the record's entries, because the ordering
+  columns were not in it. That is the record's whole trail materialised to
+  answer for twenty of it: a resident corrected weekly for ten years sorts five
+  hundred rows on every page view.
+
+The suite asserts all three — the index by name on both statements, the absence
+of `Seq Scan` over `audit_logs`, and the absence of `Sort`.
+
+### A barangay reader is a different predicate
+
+`actorScoped` adds `barangay_id = <the actor's>` for a barangay-scoped reader
+(§22.1, §61), and that column is **not** in the index. The planner reads the
+three legs it has and filters, which is the right shape and is pinned by its
+own assertion: widening the index to carry `barangay_id` would pay a column on
+every write of an append-only table to avoid filtering *one record's* entries,
+which is tens of rows and not tens of thousands.
 
 ## When a run fails
 

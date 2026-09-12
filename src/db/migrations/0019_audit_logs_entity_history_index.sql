@@ -1,0 +1,21 @@
+-- §46's per-entity history, as an index (PRD §46, §82, §83; #105).
+--
+-- One record's whole trail, newest first: `municipality_id` first because every
+-- read of this table carries the tenant predicate and may not be written
+-- without one (§61, CODING_STANDARDS 1.2), then the entity the history is
+-- about, then the `created_at, id` the reader pages by. Ascending, because
+-- `ORDER BY created_at DESC, id DESC` points both legs the same way and
+-- PostgreSQL reads the index backwards for it with no sort.
+--
+-- `audit_logs_entity_idx` is dropped rather than kept beside it. Leading with
+-- the tenant is what turns `municipality_id` from a heap `Filter` into part of
+-- the index condition, and the two ordering columns are what remove the `Sort`
+-- the old index left over the record's whole trail. For every query the
+-- standards permit — none may omit the tenant predicate — this index answers
+-- the lookup and the order together, so keeping the old one would be a write
+-- on every row of an append-only table for a plan that must never be produced.
+--
+-- `src/db/schema/audit-logs.ts` is the argument for the shape, and
+-- `tests/scale/audit-history-scale.test.ts` is the plan it claims.
+DROP INDEX "audit_logs_entity_idx";--> statement-breakpoint
+CREATE INDEX "audit_logs_municipality_entity_idx" ON "audit_logs" USING btree ("municipality_id","entity_type","entity_id","created_at","id");
