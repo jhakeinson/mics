@@ -434,14 +434,24 @@ grow with the record rather than with the page:
 The suite asserts all three — the index by name on both statements, the absence
 of `Seq Scan` over `audit_logs`, and the absence of `Sort`.
 
-### A barangay reader is a different predicate
+### A barangay reader is the same predicate
 
-`actorScoped` adds `barangay_id = <the actor's>` for a barangay-scoped reader
-(§22.1, §61), and that column is **not** in the index. The planner reads the
-three legs it has and filters, which is the right shape and is pinned by its
-own assertion: widening the index to carry `barangay_id` would pay a column on
-every write of an append-only table to avoid filtering *one record's* entries,
-which is tens of rows and not tens of thousands.
+It was not, and the change is worth knowing here because it removed a leg from
+this plan. A per-entity history is `tenantOwned` plus the entity and carries
+**no** `barangay_id`: the reader's scope decides which *record* they may open,
+which `/api/residents/[id]/history` settles with `findResidentOrSurvivor`
+before it reads any trail, and a reader admitted to a record reads the whole of
+that record's history — including §53's cross-barangay merge, filed under the
+municipality and under neither unit. `listEntityAuditLogs`'s docstring is the
+argument, and it is CODING_STANDARDS 1.2's documented exception rather than a
+lapse in it.
+
+For this proof that means the barangay-scoped reader now sends the *same*
+statement as the municipality-wide one: every leg is in the index, nothing is
+left over as a heap filter, and the suite pins both halves — the plan, and that
+the two readers' totals for one record agree. (The trail at large is
+unaffected: `/api/audit-logs` is still `actorScoped`, so a barangay reader's
+count there still adds a `barangay_id` the index does not carry.)
 
 ## When a run fails
 

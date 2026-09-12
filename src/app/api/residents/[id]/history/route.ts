@@ -46,12 +46,27 @@ import type { ResidentHistoryPayload } from "./payload";
  * the history and the record cannot tell a prober different things about the
  * same id.
  *
- * That the *subject* is looked up at all is deliberate and is not a second
- * authorization. The trail is queried under `actorScoped` like every other read
- * of it, so an out-of-tenant entity id would already have matched nothing; what
- * the lookup adds is that "nothing to show" and "not yours to ask about" are
- * answered the same way, rather than the first being a 200 with an empty list
- * that a prober could tell from a populated one.
+ * **That the subject is looked up first is the scope boundary, not a
+ * convenience.** `listEntityAuditLogs` applies the tenant predicate and the
+ * entity, and deliberately *not* the actor's barangay — CODING_STANDARDS 1.2's
+ * one documented exception, argued at that function. It is safe here and only
+ * here because this resolution runs **ahead of** the history read: a record
+ * outside this actor's scope is `null` from `findResidentOrSurvivor` and never
+ * becomes an entity id at all. So the order of these two statements is
+ * load-bearing, and the second must never be moved above the first or made
+ * concurrent with it.
+ *
+ * What the lookup adds beyond that is §79's shape: "nothing to show" and "not
+ * yours to ask about" are answered the same way, rather than the first being a
+ * 200 with an empty list a prober could tell from a populated one.
+ *
+ * **And the reader sees the whole of that record's history once admitted** —
+ * including §53's cross-barangay merge, which is filed under the municipality
+ * and under neither unit. A barangay administrator reading their own
+ * resident's history is told that another person's record was absorbed into
+ * it, which is the question §46 exists to answer and the reader it was written
+ * for. #104 still redacts the diff by reader, so nothing on that entry is
+ * disclosed that this one was not already entitled to.
  *
  * **A merged-away id answers with the survivor's history**, which is
  * `findResidentOrSurvivor`'s answer followed to its conclusion (#96, ADR-0006).

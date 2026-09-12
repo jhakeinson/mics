@@ -24,9 +24,13 @@ import { MAX_PAGE_SIZE, type AuditTrailQuery } from "./list-contract";
  *    a tenant, or with an actor who has no scope, fails to compile (ADR-0002)
  *    — and the tenant it filters by is the hostname-resolved one, never an id
  *    the caller passed (§14, CODING_STANDARDS 1.1).
- * 2. The predicate is applied *here*, through `actorScoped`, so a caller
- *    cannot forget it (§61, CODING_STANDARDS 1.2, 1.3). There is no exported
- *    query that omits it and no parameter that widens it.
+ * 2. The predicate is applied *here*, from `@/db/tenant-scope` and never
+ *    written by hand, so a caller cannot forget it (§61,
+ *    CODING_STANDARDS 1.2, 1.3). No exported query omits the tenant and no
+ *    parameter widens one. Its *actor's* half is `actorScoped` on both reads
+ *    of the trail at large; `listEntityAuditLogs` is the single exception and
+ *    argues for itself at its own docstring, because its caller has already
+ *    proved the reader may open the record whose history it asks for.
  *
  * A row belonging to another municipality is therefore not refused — it is
  * simply not in the result, exactly as an id that names no row is not. The two
@@ -452,30 +456,58 @@ export type AuditEntityHistory = {
  * Everything this tenant recorded about one record, newest first (§46, §83;
  * #105).
  *
- * **`actorScoped`, exactly as the trail's other two reads are.** The entity is
- * two more conditions on the predicate and never a replacement for it, so a
- * barangay-scoped reader is given their own barangay's entries about the
- * record and a municipality-wide one the tenant's (§22.1, §61,
- * CODING_STANDARDS 1.2). An `entityId` naming a record of another
- * municipality is therefore not refused here — it simply matches nothing,
- * which is what an id naming no record anywhere matches. The two are the same
- * answer (§15, §79, CODING_STANDARDS 7.2), and the route above turns the
- * caller's entitlement to the *subject* into the 404 that hides even that
- * much.
+ * **`tenantOwned` plus the entity, where every other read of this table is
+ * `actorScoped`. That is CODING_STANDARDS 1.2's documented exception and not a
+ * lapse in it.** 1.2 asks a barangay-scoped *query* to carry `barangay_id`
+ * because the query is ordinarily what decides which rows the actor may reach.
+ * Here it is not. The caller has already proved reachability against the
+ * subject itself: `/api/residents/[id]/history` resolves the resident through
+ * `findResidentOrSurvivor` — scoped, at every hop of a merge chain — and
+ * answers `missingResident` when that comes back null, indistinguishably from
+ * an id naming no resident anywhere (§15, §79, CODING_STANDARDS 7.2). **That
+ * resolution runs before this read, not beside it**, and it is the scope
+ * boundary. The barangay predicate here would gate nothing the resolution has
+ * not gated already; it would only subtract entries from the history of a
+ * record this reader has been admitted to.
  *
- * **One consequence worth stating, because it is a rendering of the rule and
- * not a hole in it.** §53's merge files its entry under the barangay the
- * consolidation happened in, and under *no* barangay when the two records were
- * in different ones — a consolidation reaching across two units belongs to the
- * municipality and to neither of them (`src/modules/duplicates/merge.ts`). A
- * barangay-scoped reader does not see municipality-level entries, here or
- * anywhere else: that is `actorScoped`'s own reading of a null `barangay_id`,
- * shared with `scopeAllowsBarangay`. So a cross-barangay merge appears in the
- * survivor's history for the municipal staff who performed it and not for the
- * barangay that received the record. Widening the predicate for this one case
- * would be a tenant predicate written outside `@/db/tenant-scope`, which is
- * what §61 exists to prevent; the entry is reachable to the barangay through
- * the municipality-wide viewer's reader, which is who it was filed for.
+ * **So reachability gates a per-entity history, and the row's own barangay
+ * does not.** The case that decides it is §53's merge. A consolidation
+ * reaching across two barangays is filed under the municipality and under
+ * neither unit (`src/modules/duplicates/merge.ts`), and `actorScoped` reads a
+ * null `barangay_id` as municipality-level and hides it from a barangay actor
+ * — so it would keep the most consequential mutation a record can undergo, the
+ * one that absorbed another person's record into this one, from the
+ * administrator accountable for that record. That is precisely the question
+ * §46 exists to answer, asked by the reader §46 was written for. The analysis
+ * is right about what `actorScoped` does; it is the wrong predicate for this
+ * query rather than a rule to bend.
+ *
+ * **Nothing else widens, and no predicate is written outside
+ * `@/db/tenant-scope`** (§61). The tenant half is still that file's and still
+ * not a parameter. `listAuditLogs` — #106's municipality-wide viewer — and
+ * `findAuditLog` keep `actorScoped` untouched, because their callers prove no
+ * subject and their query really is what decides which rows the reader
+ * reaches. A caller of *this* function that has not resolved its subject under
+ * the actor's scope first is a bug in that caller and not a reason to put the
+ * predicate back; the route above is the only one.
+ *
+ * The context stays a `ScopedRequestContext` even though the scope no longer
+ * narrows the statement. A caller holding no scope is a caller that cannot
+ * have proved reachability either, and ADR-0002's "fails to compile" is the
+ * cheapest place to say so.
+ *
+ * **No second filter over what is returned**, deliberately: #104 redacts the
+ * diff at serialisation by the reader, so a municipality-level entry on this
+ * page is rendered under exactly the restriction every other entry is
+ * (`renderAuditChanges`, `src/app/api/audit-logs/payload.ts`). Admitting the
+ * entry discloses no field this reader was not already entitled to.
+ *
+ * An `entityId` naming another municipality's record is still not refused
+ * here — the tenant predicate is part of the lookup, so it simply matches
+ * nothing, which is what an id naming no record anywhere matches. The two are
+ * the same answer (§15, §79, CODING_STANDARDS 7.2), and the route above turns
+ * the caller's entitlement to the *subject* into the 404 that hides even that
+ * much.
  *
  * The order is `created_at` then the id, and the tiebreak is load-bearing
  * rather than tidy: UUID v7 orders by mint time (ADR-0003) and a mutation
@@ -509,11 +541,11 @@ export async function listEntityAuditLogs(
   subject: AuditSubject,
   page: AuditPageWindow,
 ): Promise<AuditEntityHistory> {
-  const where = actorScoped(
+  const where = tenantOwned(
     context,
     auditLogs,
-    // Two more conditions and nothing else, so the tenant and the actor's
-    // barangay were applied before them and cannot be removed by them.
+    // The entity is the whole of the narrowing beyond the tenant, because the
+    // reader's entitlement to this record was settled before the call.
     eq(auditLogs.entityType, subject.entityType),
     eq(auditLogs.entityId, subject.entityId),
   );

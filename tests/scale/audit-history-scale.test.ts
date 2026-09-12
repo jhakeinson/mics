@@ -272,8 +272,9 @@ beforeAll(async () => {
     ipAddress: null,
     userAgent: null,
   };
-  /** The same record read by a barangay administrator, whose scope adds a
-   * `barangay_id` leg the index does not state — see the assertion below. */
+  /** The same record read by a barangay administrator, whose scope narrows
+   * *which record they may open* and not which of its entries they are shown —
+   * see the assertion below. */
   barangayContext = {
     ...context,
     clerkUserId: "user_2scalebarangay",
@@ -404,9 +405,9 @@ describe("the tenant predicate is part of the lookup (§15, §61)", () => {
     expect(history.total).toBe(0);
   });
 
-  it("narrows a barangay-scoped reader without losing the index", async () => {
+  it("serves a barangay-scoped reader the same history, from the same index", async () => {
     const subject = { entityType: RESIDENT, entityId: subjectId };
-    const { statements } = await statementsDuring(db, () =>
+    const { result, statements } = await statementsDuring(db, () =>
       listEntityAuditLogs(barangayContext, db, subject, FIRST_PAGE),
     );
     const rows = statements.find(
@@ -417,11 +418,24 @@ describe("the tenant predicate is part of the lookup (§15, §61)", () => {
     const plan = await explain(db, rows!);
 
     /*
-      §22.1 adds a `barangay_id` leg the index does not state, so the planner
-      reads the three it does and filters. That is the right shape and is worth
-      pinning: the alternative — widening the index to carry `barangay_id` —
-      would pay a column on every write for a filter over one record's entries,
-      which is tens of rows and not tens of thousands.
+      **The history a barangay administrator is shown is the record's whole
+      history**, not the slice of it filed under their own barangay. The
+      population spreads a record's fifty entries round-robin across the
+      tenant's barangays, so the two totals would differ by a factor of the
+      barangay count if the barangay predicate were still on this query — which
+      is what makes this an assertion rather than a tautology. It is the same
+      ruling `tests/integration/resident-history.test.ts` pins at the route:
+      reachability gates a per-entity history, the route proved it with
+      `findResidentOrSurvivor` before asking, and `listEntityAuditLogs` is
+      `tenantOwned` plus the entity (CODING_STANDARDS 1.2's documented
+      exception).
+    */
+    expect(result.total).toBe(measured("a record's history").matched);
+
+    /*
+      And the plan is the municipal reader's plan, for the same reason: the
+      statement is now the same statement. The index states every leg of it, so
+      there is no `barangay_id` left over as a heap filter.
     */
     expect(
       indexesUsed(plan),

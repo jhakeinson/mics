@@ -548,6 +548,36 @@ async function mutatedResident(): Promise<{ survivorId: string; absorbedId: stri
   return { survivorId, absorbedId };
 }
 
+/**
+ * Two records in two barangays, consolidated into one — the shape §53 files
+ * under the municipality and under neither unit (`mergeBarangay` in
+ * `src/modules/duplicates/merge.ts`).
+ *
+ * The survivor is Barangay 1's and the absorbed record is Poblacion's, so
+ * there are two barangay administrators with a claim on the event and the
+ * suite can ask both. The merge is a municipal administrator's because a
+ * barangay one reaches neither record's pair.
+ */
+async function crossBarangayMerge(): Promise<{
+  survivorId: string;
+  absorbedId: string;
+}> {
+  await asBarangayOneEmployee();
+
+  const survivorId = await register(residentInput());
+  const absorbedId = await plainResident({
+    municipalityId: sanRoqueId,
+    barangayId: poblacion,
+  });
+  const candidateId = await confirmedCandidate(survivorId, absorbedId);
+
+  await asMunicipalAdmin();
+
+  expect((await merge(candidateId, survivorId)).status).toBe(200);
+
+  return { survivorId, absorbedId };
+}
+
 beforeAll(async () => {
   // This suite truncates; refuse to do that to anything but the throwaway
   // database `.env.test` names (CODING_STANDARDS 8.3).
@@ -874,18 +904,7 @@ describe("§53's merge, and where it is filed (§46, §22.1)", () => {
   });
 
   it("is filed under the municipality when the two records were in different barangays", async () => {
-    await asBarangayOneEmployee();
-
-    const survivorId = await register(residentInput());
-    const absorbedId = await plainResident({
-      municipalityId: sanRoqueId,
-      barangayId: poblacion,
-    });
-    const candidateId = await confirmedCandidate(survivorId, absorbedId);
-
-    await asMunicipalAdmin();
-
-    expect((await merge(candidateId, survivorId)).status).toBe(200);
+    const { survivorId } = await crossBarangayMerge();
 
     const municipal = (await history(survivorId)).body.data!.entries;
 
@@ -893,26 +912,70 @@ describe("§53's merge, and where it is filed (§46, §22.1)", () => {
     expect(
       municipal.find((entry) => entry.action === "resident.merged")?.barangayId,
     ).toBeNull();
+  });
 
+  it("is in the surviving barangay's own administrator's reading of the record", async () => {
     /*
-      And it is *not* in the barangay administrator's reading of the same
-      record, which is `actorScoped`'s own rule rather than a hole in this
-      route: a consolidation reaching across two units belongs to the
-      municipality and to neither of them (`src/modules/duplicates/merge.ts`),
-      and a barangay-scoped reader does not see municipality-level entries
-      anywhere. Asserted rather than left implicit, because it is the one place
-      "every mutation appears in the subject's history" and §22.1 pull against
-      each other, and a later change that widened the predicate to paper over
-      it would be a tenant predicate written outside `@/db/tenant-scope` (§61).
+      **The half this suite previously asserted the other way round, and the
+      ruling that reversed it.** A consolidation reaching across two units is
+      filed under the municipality, so `actorScoped` — which hides a null
+      `barangay_id` from a barangay-scoped reader — would keep the most
+      consequential mutation a record can undergo, the one that absorbed
+      another person's record into it, from the administrator accountable for
+      that record. That defeats the question §46 exists to answer, asked by the
+      reader it was written for.
+
+      So `listEntityAuditLogs` is `tenantOwned` plus the entity, which is
+      CODING_STANDARDS 1.2's documented exception rather than a lapse in it:
+      reachability is what gates a per-entity history, and the route proved it
+      before reading one — `findResidentOrSurvivor` under the actor's scope,
+      ahead of the trail query and not beside it. Once admitted to the record,
+      the reader reads the whole of the record's history. The next test is what
+      makes that safe, and the two must be read together.
     */
+    const { survivorId } = await crossBarangayMerge();
+
     await asBarangayOneAdmin();
 
     const barangay = (await history(survivorId)).body.data!.entries;
+    const merged = barangay.filter((entry) => entry.action === "resident.merged");
 
-    expect(barangay.some((entry) => entry.action === "resident.merged")).toBe(false);
-    // The rest of the record's history is still theirs to read, so this is the
-    // one entry being out of scope rather than the route refusing them.
+    expect(merged).toHaveLength(1);
+    // The municipality's entry, read by a barangay administrator: it is the
+    // row §53 filed under no barangay and not some second copy of it.
+    expect(merged[0]?.barangayId).toBeNull();
+    // And the rest of the record's history is what it always was, so this is
+    // one entry added to their reading rather than a different reading.
     expect(barangay.some((entry) => entry.action === "resident.created")).toBe(true);
+  });
+
+  it("does not let the absorbed record's barangay open the survivor at all", async () => {
+    /*
+      **The half that must never silently widen**, and the reason the one above
+      is safe. Poblacion's administrator owned the record that was absorbed, so
+      they have the strongest claim any out-of-scope reader could have — and
+      they still cannot open the survivor's history, because the survivor is
+      Barangay 1's record and `findResidentOrSurvivor` answers `null` for it.
+      The old id is asked as well, since following a merge pointer is exactly
+      where a scope check would be lost: every hop is scoped (#96, ADR-0006).
+
+      Both answer identically to an id that names nothing anywhere — same
+      status, same code, same message — because they are the same answer (§15,
+      §79, CODING_STANDARDS 7.2). If widening the history read ever reached
+      past the subject, this is the assertion that says so.
+    */
+    const { survivorId, absorbedId } = await crossBarangayMerge();
+
+    await asPoblacionAdmin();
+
+    const survivor = await history(survivorId);
+    const followed = await history(absorbedId);
+    const unknown = await history(UNKNOWN_ID);
+
+    expect(survivor.status).toBe(404);
+    expect(survivor.body).toEqual(unknown.body);
+    expect(followed.status).toBe(404);
+    expect(followed.body).toEqual(unknown.body);
   });
 });
 
