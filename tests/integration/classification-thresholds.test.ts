@@ -360,11 +360,16 @@ async function registerResidentOfSanRoque(dateOfBirth: string): Promise<string> 
     }),
   );
 
-  const body = (await response.json()) as { data?: { id: string } };
+  // Since #92 the registration answers `{ outcome, resident }`;
+  // `duplicate_detection` is off for every municipality here, so a fixture
+  // always ends in a record.
+  const body = (await response.json()) as {
+    data?: { outcome: string; resident: { id: string } };
+  };
 
-  expect(body.data?.id, "the fixture resident was not registered").toBeDefined();
+  expect(body.data?.resident.id, "the fixture resident was not registered").toBeDefined();
 
-  return body.data!.id;
+  return body.data!.resident.id;
 }
 
 /**

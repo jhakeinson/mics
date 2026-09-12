@@ -1,0 +1,38 @@
+-- §44's merged records out of §50's registry, without giving back #81's
+-- index-only count (#91, #81, #80's first finding).
+--
+-- `residentLifecycle`'s default arm was `deleted_at is null` and nothing else.
+-- §47's archived record is soft-deleted, so that clause removed it; §44's
+-- *merged* one deliberately is not — the absorbed record stays whole and
+-- traceable with `deleted_at` still null — so the registry went on counting,
+-- listing and searching a record a duplicate review had already resolved into
+-- another.
+--
+-- Excluding it is one more clause on every registry read, and that clause is
+-- what this migration is about. #81 made §50's list total an index-only scan by
+-- giving it a partial index whose `WHERE` *is* the query's predicate. Leave that
+-- index as it was and it stays usable but stops being index-*only*: `status` is
+-- not in it, so every entry found needs a heap visit to be tested, which the
+-- planner prices above simply reading the table — and the count becomes #80's
+-- sequential scan of the whole `residents` table again. Measured at 0.68 ms to
+-- 3.8 ms, silently, with nothing in the pull-request gate failing. So the index
+-- moves with the predicate, and `src/db/schema/residents.ts` builds both from
+-- the same `residentInCirculation` so they cannot drift apart again.
+--
+-- Nothing is dropped but the superseded index, and no row is touched: at the
+-- time this applies no resident carries `MERGED` (Phase 7's merge is #96),
+-- which is the point of landing it first. The new index is created before the
+-- old one goes, so there is no moment in the migration at which the count has
+-- neither.
+--
+-- Neither statement is `CONCURRENTLY`, and it cannot be: drizzle applies a
+-- migration inside a transaction and `CREATE INDEX CONCURRENTLY` may not run in
+-- one. So the `CREATE` holds a `SHARE` lock on `residents` for its duration —
+-- reads continue, writes wait — and the `DROP` takes a brief exclusive one. At
+-- the sizes this ships against that is well under a second; a deployment where
+-- it would not be needs the pair run by hand, concurrently, outside the
+-- migration.
+--
+-- `docs/runbooks/scale-proof.md` holds the plan as it now reads.
+CREATE INDEX "residents_municipality_id_barangay_id_in_circulation_idx" ON "residents" USING btree ("municipality_id","barangay_id") WHERE "residents"."deleted_at" is null and "residents"."status" not in ('MERGED');--> statement-breakpoint
+DROP INDEX IF EXISTS "residents_municipality_id_barangay_id_not_deleted_idx";

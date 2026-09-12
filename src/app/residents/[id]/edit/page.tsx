@@ -37,6 +37,10 @@ export const metadata: Metadata = {
  * the mobile number: the grant that puts it on the wire is the grant that
  * reaches this page (§51, §73). The resident code is shown above the form and
  * is not an input — it is allocated once and never changes (ADR-0003).
+ *
+ * An **archived** record reaches this page now that its own page is readable
+ * (#97) and is answered with a refusal rather than a form, because the route
+ * behind the form refuses the patch on the record's state (§47).
  */
 export default async function EditResidentPage({
   params,
@@ -78,6 +82,23 @@ export default async function EditResidentPage({
   }
 
   const resident = result.data;
+
+  if (resident.archived !== null) {
+    /*
+      §47's archived record has no edit surface (#97). Not a 404 — the record
+      is readable and the reader is looking at it — and not a form that saves
+      into a `CONFLICT` either: the route refuses the patch on the record's
+      state, so offering the inputs would be offering something every save is
+      refused on (CODING_STANDARDS 1.6). The way forward is the restore on the
+      record's own page, which is what the message points at.
+    */
+    return (
+      <FailureState
+        title="This record is archived"
+        message="An archived resident's record cannot be edited. Restore it from the record's page first."
+      />
+    );
+  }
 
   return (
     <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-8 px-6 py-16">

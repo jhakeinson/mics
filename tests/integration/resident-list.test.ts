@@ -363,7 +363,17 @@ type Fixture = {
   civilStatus?: "SINGLE" | "MARRIED" | "WIDOWED" | "SEPARATED" | "ANNULLED" | "DIVORCED";
   barangayId: string;
   municipalityId: string;
-  status?: "ACTIVE" | "ARCHIVED";
+  status?: "ACTIVE" | "ARCHIVED" | "MERGED";
+  /**
+   * §44's survivor, required exactly when the status is `MERGED` (#96).
+   *
+   * `residents_merged_into_id_status` makes the pointer and the status one
+   * fact, so a fixture cannot label a row merged without saying what absorbed
+   * it — which is the constraint working: a merged record with nothing to
+   * resolve to is the state that would turn an old resident code on a form
+   * into a dead end.
+   */
+  mergedIntoId?: string;
   deleted?: boolean;
   /**
    * §52's registration and update instants, written rather than defaulted
@@ -402,6 +412,7 @@ async function writeResidents(fixtures: readonly Fixture[]): Promise<void> {
       }),
       normalizedPhone: null,
       status: fixture.status ?? ("ACTIVE" as const),
+      mergedIntoId: fixture.mergedIntoId ?? null,
       deletedAt: fixture.deleted === true ? new Date() : null,
       ...(fixture.createdAt === undefined ? {} : { createdAt: fixture.createdAt }),
       ...(fixture.updatedAt === undefined ? {} : { updatedAt: fixture.updatedAt }),
@@ -438,6 +449,23 @@ const BY_SURNAME = [
   "RES-000004", // Reyes, Dino
   "RES-000001", // Villanueva
 ];
+
+/**
+ * One of the roster's residents by their code — what a fixture needs to point
+ * a merged row at a survivor (#96).
+ *
+ * By code rather than by a captured id, because the roster is written fresh in
+ * `beforeEach` and the codes are the stable names this file already refers to
+ * its rows by.
+ */
+async function residentIdWithCode(code: string): Promise<string> {
+  const [row] = await db
+    .select({ id: residents.id })
+    .from(residents)
+    .where(and(eq(residents.municipalityId, sanRoqueId), eq(residents.residentCode, code)));
+
+  return row!.id;
+}
 
 async function barangayIdNamed(
   municipalityId: string,
@@ -1194,6 +1222,70 @@ describe("§52's filters, applied in SQL (#79)", () => {
     // reaches past `deleted_at`, because §47's archived record *is* the
     // soft-deleted one.
     expect(await codesOn("?limit=100&status=ARCHIVED")).toEqual(["RES-000040"]);
+  });
+
+  /**
+   * **§44's merged records, out of every answer** (#91, PRD §44, §47, §52).
+   *
+   * The archived case above is the one `deleted_at is null` already covered.
+   * This is the one it did not: a merged record is *not* soft-deleted — §44's
+   * controlled merge keeps the absorbed row whole and traceable rather than
+   * removing it from circulation the way §47 does — so `deleted_at is null` is
+   * true for it and every read in the module counted, listed and searched it
+   * under a name a duplicate review had already resolved into another record.
+   *
+   * Asserted across all four ways in which the registry answers, because they
+   * are four predicates and not one view: the default read, §52's two lifecycle
+   * filters, and §51's search. The `total` is asserted beside the rows for the
+   * same reason — it is its own statement over the same `where`, and a page
+   * whose rows excluded a merged record while its count included it would read
+   * as "showing 1–7 of 8" with nothing on the next page.
+   *
+   * Nothing writes this status yet (#96 is the merge), which is the point of
+   * landing the exclusion first: it is the ripple, taken deliberately and ahead
+   * of the feature that produces it.
+   */
+  it("excludes §44's merged records from every answer, including the total", async () => {
+    await writeResidents([
+      {
+        code: "RES-000041",
+        firstName: "Merged",
+        lastName: "Zzze",
+        dateOfBirth: "1990-01-01",
+        barangayId: poblacion,
+        municipalityId: sanRoqueId,
+        /*
+          Merged and *not* deleted, which is the whole case: written the way
+          §44's merge will write it, so the fixture is the row the predicate has
+          to exclude rather than one a soft-delete would have excluded anyway.
+        */
+        status: "MERGED",
+        /*
+          Pointing at a resident who is still in circulation, because since #96
+          a merged row cannot exist without one: `merged_into_id` and the
+          status are held together by a check constraint, and the survivor is
+          what makes the withdrawn record's id still resolve (ADR-0006). The
+          column takes no part in any predicate below — this case is about the
+          status — but the row has to be one the table can hold.
+        */
+        mergedIntoId: await residentIdWithCode(BY_SURNAME[0]!),
+      },
+    ]);
+    await asMunicipalEmployee();
+
+    const unfiltered = await listedPage("?limit=100");
+
+    expect(unfiltered.residents.map((row) => row.residentCode)).toEqual(BY_SURNAME);
+    expect(unfiltered.total).toBe(BY_SURNAME.length);
+
+    expect(await codesOn("?limit=100&status=ACTIVE")).toEqual(BY_SURNAME);
+    // Not through the archived filter either — the one predicate that reaches
+    // past `deleted_at` reaches past it for §47's archived records, not for a
+    // second state that happens to share their invisibility.
+    expect(await codesOn("?limit=100&status=ARCHIVED")).toEqual([]);
+    // And §51's search does not find it, because the term narrows the same
+    // predicate rather than replacing it.
+    expect(await codesOn("?limit=100&q=Merged")).toEqual([]);
   });
 
   it("resets nothing and loses nothing when the window moves over a filtered set", async () => {

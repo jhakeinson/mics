@@ -14,6 +14,7 @@ import type { ScopedRequestContext } from "@/lib/auth/tenant-request-context";
 
 import {
   explain,
+  heapFetchesOf,
   indexesUsed,
   scansOf,
   statementsDuring,
@@ -61,9 +62,21 @@ import {
  * silently costs the trigram indexes their place in the plan — and #80
  * *recorded* both rather than fixing either, because an index is a change to
  * the slice that owns it. #81 then took the first one, as §50's list: the
- * total is answered from `residents_municipality_id_barangay_id_not_deleted_idx`
+ * total is answered from `residents_municipality_id_barangay_id_in_circulation_idx`
  * and this suite asserts that index by name below. The second is still open
  * and still only recorded. The runbook has both in full.
+ *
+ * **#91 is why that first fix has a second assertion now.** Excluding §44's
+ * merged records added a clause to every registry read, and a merged record is
+ * not soft-deleted — so an index left partial on `deleted_at is null` alone
+ * would have been one clause short of the query it serves: still usable, no
+ * longer index-*only*, and priced by the planner above reading the table. The
+ * runbook has both plans; the count falls back to a sequential scan. The
+ * assertions that name the index catch that shape. `Heap Fetches: 0` is the
+ * one they do not: an index that held `status` as a *column* rather than in its
+ * predicate, or a table whose visibility map is stale, both leave the plan
+ * saying `Index Only Scan` and then visit the heap per row. Both counts below
+ * are held to the figure as well as to the name.
  */
 
 const { db, closeClient } = await import("@/db/client");
@@ -98,7 +111,7 @@ const CALL_MS = 250;
  *
  * #80 recorded the first three queries. #81 re-recorded the list, whose total
  * stopped being a sequential scan when it gave the count an index
- * (`residents_municipality_id_barangay_id_not_deleted_idx`), and added the
+ * (`residents_municipality_id_barangay_id_in_circulation_idx`), and added the
  * fourth: a barangay actor's first page, which is what makes the second column
  * of that index a measurement rather than a guess. A figure moves here when
  * the plan it describes moves, and the ticket that moved it says so.
@@ -190,7 +203,7 @@ const OTHER_MUNICIPALITY_RESIDENT_COUNT = 5_000;
  */
 const TENANT_BARANGAY_INDEXES: ReadonlySet<string> = new Set([
   "residents_municipality_id_barangay_id_idx",
-  "residents_municipality_id_barangay_id_not_deleted_idx",
+  "residents_municipality_id_barangay_id_in_circulation_idx",
 ]);
 
 const READ = "org:resident:read";
@@ -541,6 +554,39 @@ describe("the population the plans are measured against (§83)", () => {
 
     expect(counted!.all_rows).toBe(SCALE_RESIDENT_COUNT + OTHER_MUNICIPALITY_RESIDENT_COUNT);
   });
+
+  /**
+   * **Rows only the §44 clause removes** (#91).
+   *
+   * The archived rows are already here, and on their own they prove nothing
+   * about this exclusion: they are soft-deleted, so `deleted_at is null`
+   * removes them whatever the status test does. A lifecycle predicate that had
+   * quietly lost its merged clause — or an index one clause short of it —
+   * would produce the same counts and the same plans against a population of
+   * only those.
+   *
+   * These are the rows that tell the two apart: merged, and deliberately not
+   * soft-deleted, exactly as §44's controlled merge will leave them. Both
+   * counts are asserted because both are load-bearing, and the second is the
+   * one easy to lose in a fixture edit.
+   */
+  it("holds merged residents the lifecycle predicate has to exclude on the status alone", async () => {
+    const [counted] = (
+      await db.execute(
+        sql`select count(*) filter (where ${residents.status} = 'MERGED')::int as merged,
+                   count(*) filter (
+                     where ${residents.status} = 'MERGED' and ${residents.deletedAt} is null
+                   )::int as merged_not_deleted,
+                   count(*) filter (where ${residents.status} = 'ARCHIVED')::int as archived
+              from ${residents}
+             where ${residents.municipalityId} = ${municipalityId}`,
+      )
+    ).rows as { merged: number; merged_not_deleted: number; archived: number }[];
+
+    expect(counted!.merged).toBeGreaterThan(0);
+    expect(counted!.merged).toBe(counted!.merged_not_deleted);
+    expect(counted!.archived).toBeGreaterThan(0);
+  });
 });
 
 describe("the list: one page of the registry (§50, §82)", () => {
@@ -568,7 +614,7 @@ describe("the list: one page of the registry (§50, §82)", () => {
   });
 
   /**
-   * **#80's finding, fixed** (#81).
+   * **#80's finding, fixed** (#81) **and kept fixed** (#91).
    *
    * The total over an unfiltered list was a sequential scan of the whole
    * `residents` table — not of the tenant's slice of it — because no index §83
@@ -577,18 +623,28 @@ describe("the list: one page of the registry (§50, §82)", () => {
    * every one of them needed a heap visit and the planner was right to read
    * the table instead.
    *
-   * `residents_municipality_id_barangay_id_not_deleted_idx` is the answer
-   * §50's list now gets: the soft-delete exclusion is the index's own
-   * predicate, so the count is an index-only scan over the tenant's entries
-   * and touches the heap not at all.
+   * `residents_municipality_id_barangay_id_in_circulation_idx` is the answer
+   * §50's list now gets: the *whole* of `residentLifecycle`'s default arm is
+   * the index's own predicate, so the count is an index-only scan over the
+   * tenant's entries and touches the heap not at all.
    *
-   * Its own test, and three assertions rather than one, because what matters
+   * "The whole of" is #91's contribution. #81's index left as it was still
+   * *matches* the new predicate — `deleted_at is null` is implied — but it no
+   * longer covers it, so `status` has to be tested from the heap for every
+   * entry found, and the planner prices that above reading the table. The
+   * runbook has both plans; what this suite would have seen is a sequential
+   * scan of the whole table again.
+   *
+   * Its own test, and four assertions rather than one, because what matters
    * about this plan is a conjunction that no single check covers: an index
    * scan that still visited the heap for every row would satisfy "not a
-   * sequential scan" while paying most of the cost the finding was about, and
-   * a scan of some *other* index would satisfy both while the index this
-   * ticket added went unused. `docs/runbooks/scale-proof.md` records the
-   * measured plan and what it replaced.
+   * sequential scan" while paying most of the cost the finding was about, a
+   * scan of some *other* index would satisfy both while the index this ticket
+   * added went unused, and a plan that says `Index Only Scan` and fetches ten
+   * thousand heap tuples would satisfy all three — which is what an index
+   * holding `status` as a column rather than in its predicate, or an
+   * unvacuumed table, actually look like. `docs/runbooks/scale-proof.md`
+   * records the measured plan and what it replaced.
    */
   it("counts the registry through #81's partial index, without touching the heap", () => {
     const list = measured("the list");
@@ -599,7 +655,7 @@ describe("the list: one page of the registry (§50, §82)", () => {
         "the unfiltered total must be answered from #81's partial index",
         list.total,
       ),
-    ).toContain("residents_municipality_id_barangay_id_not_deleted_idx");
+    ).toContain("residents_municipality_id_barangay_id_in_circulation_idx");
     expect(
       scansOf(list.total, "residents"),
       withPlan(
@@ -620,6 +676,28 @@ describe("the list: one page of the registry (§50, §82)", () => {
       scansOf(list.total, "residents"),
       withPlan("the unfiltered total must be answerable from the index alone", list.total),
     ).toContain("Index Only Scan");
+    /*
+      And the figure that says the scan *was* index-only rather than only
+      called one (#91). `Index Only Scan` is the planner's intent; `Heap
+      Fetches` is what it cost, and the two come apart in the two ways the
+      assertions above cannot see: an index carrying `status` as a column
+      rather than in its predicate would satisfy every one of them and pay a
+      heap visit per row, and so would this one over a table nobody had
+      vacuumed.
+
+      `null` rather than a number would mean no index-only scan of `residents`
+      at all, which the assertion above has already ruled out; it is
+      distinguished here so this cannot pass by reading "nothing measured" as
+      "nothing fetched".
+    */
+    expect(
+      heapFetchesOf(list.total, "residents"),
+      withPlan(
+        "the unfiltered total must touch the heap not at all — the whole of " +
+          "its lifecycle predicate is the index's own predicate",
+        list.total,
+      ),
+    ).toBe(0);
   });
 
   it("stays within §82's budget", () => {
@@ -748,7 +826,7 @@ describe("a barangay page: the same registry, one barangay's scope (§22.1, §50
     expect(
       indexesUsed(page.total),
       withPlan("a barangay actor's total must reach #81's partial index", page.total),
-    ).toContain("residents_municipality_id_barangay_id_not_deleted_idx");
+    ).toContain("residents_municipality_id_barangay_id_in_circulation_idx");
     expect(
       scansOf(page.total, "residents"),
       withPlan(
@@ -757,6 +835,10 @@ describe("a barangay page: the same registry, one barangay's scope (§22.1, §50
         page.total,
       ),
     ).toContain("Index Only Scan");
+    expect(
+      heapFetchesOf(page.total, "residents"),
+      withPlan("a barangay actor's total must touch the heap not at all", page.total),
+    ).toBe(0);
 
     for (const plan of [page.rows, page.total]) {
       expect(

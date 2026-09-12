@@ -1,7 +1,9 @@
 import {
+  mayArchiveResidents,
   mayEditResidents,
   mayReadResidents,
   mayRegisterResidents,
+  mayRestoreResidents,
   maySeeMobileNumber,
 } from "@/app/api/residents/authorize";
 import { isTenantRequestContext } from "@/lib/auth/tenant-request-context";
@@ -43,6 +45,26 @@ export type ResidentRegistryAccess = {
    * repository's predicate rather than this flag's question.
    */
   readonly mayEdit: boolean;
+  /**
+   * Whether they may take a record out of circulation (§21.3's
+   * `org:resident:archive`, §47; #97).
+   *
+   * `requireResidentArchiver`'s pairing, so the record's page cannot offer an
+   * archive form whose every submission the route refuses — nor withhold one
+   * it would accept (CODING_STANDARDS 1.3, 1.6). A barangay employee holds
+   * neither this nor `mayRestore`; the matrix is where that is decided.
+   */
+  readonly mayArchive: boolean;
+  /**
+   * Whether they may put an archived record back (§21.3's
+   * `org:resident:restore`, §47; #97).
+   *
+   * Its own field and not `mayArchive` read twice, because §21.3 declares two
+   * permissions: the page's requirement is to offer restore *only to somebody
+   * the route would accept*, and one flag for both would offer it to a role
+   * granted only the other the day the matrix stops granting them together.
+   */
+  readonly mayRestore: boolean;
   /**
    * Whether a term that looks like a mobile number reaches the column for
    * them (§51's "mobile number where permitted"; #78).
@@ -113,6 +135,8 @@ export async function residentRegistryAccess(): Promise<ResidentRegistryAccess |
     mayRead: mayReadResidents(context),
     mayRegister: mayRegisterResidents(context),
     mayEdit: mayEditResidents(context),
+    mayArchive: mayArchiveResidents(context),
+    mayRestore: mayRestoreResidents(context),
     maySearchMobileNumber: maySeeMobileNumber(context),
     municipalityWide: context.scope?.kind === "MUNICIPALITY",
   };

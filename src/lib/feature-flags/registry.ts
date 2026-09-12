@@ -42,9 +42,9 @@ export type FeatureFlagDefinition<K extends FeatureFlagKey = FeatureFlagKey> = {
 };
 
 /**
- * §88's five keys, in the PRD's vocabulary (CODING_STANDARDS 9.3). The tuple
- * is what closes the set; the definitions below are indexed by it, so a key
- * here with no definition fails to compile and vice versa.
+ * §88's keys, in the PRD's vocabulary (CODING_STANDARDS 9.3). The tuple is
+ * what closes the set; the definitions below are indexed by it, so a key here
+ * with no definition fails to compile and vice versa.
  */
 export const FEATURE_FLAG_KEYS = [
   "resident_registry",
@@ -52,6 +52,7 @@ export const FEATURE_FLAG_KEYS = [
   "bulk_import",
   "new_dashboard",
   "household_registry",
+  "duplicate_detection",
 ] as const;
 
 export type FeatureFlagKey = (typeof FEATURE_FLAG_KEYS)[number];
@@ -105,6 +106,26 @@ export const FEATURE_FLAGS: {
     key: "household_registry",
     defaultEnabled: false,
     delegable: false,
+  },
+  /**
+   * Delegable: whether the registry interrupts a clerk with a possible
+   * duplicate before a record is saved is an operational choice about how a
+   * municipality's own staff work — §36's "selected municipality-level
+   * features" exactly. A tenant that has just imported a backlog may want it
+   * loud, and one whose barangays are still keying in paper records may not;
+   * neither decision affects another tenant or the platform.
+   *
+   * It grants nothing, like every key here (§33, CODING_STANDARDS 1.5): with
+   * it on or off, an actor who does not hold `org:resident:create` is refused
+   * a registration identically. What it decides is whether the registration
+   * runs §42's matching at all — with it off a record saves exactly as it did
+   * before #92, which is why the capability is *absent* rather than disabled.
+   * `src/modules/duplicates/capability.ts` is where that is argued at length.
+   */
+  duplicate_detection: {
+    key: "duplicate_detection",
+    defaultEnabled: false,
+    delegable: true,
   },
 };
 

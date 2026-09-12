@@ -2,6 +2,7 @@
 // see the whole schema. Add each table module as it lands (PRD §58).
 export * from "./audit-logs";
 export * from "./barangays";
+export * from "./duplicate-candidates";
 export * from "./feature-flags";
 export * from "./municipalities";
 export * from "./municipality-branding";

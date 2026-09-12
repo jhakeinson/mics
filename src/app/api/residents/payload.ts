@@ -5,11 +5,42 @@
 // scans files carrying the `"use client"` directive, so a value import added
 // here later would reach the browser bundle and fail `pnpm build` outside the
 // pull-request gate (CODING_STANDARDS 6.6).
+import type { PossibleDuplicate } from "@/modules/duplicates/contract";
 import type { ResidentClassification } from "@/modules/residents/classification";
 import type {
   ResidentListRow,
   ResidentRecord,
 } from "@/modules/residents/repository";
+
+/**
+ * §47's archival on the wire: that the record is out of circulation, who took
+ * it out, when, and why (#97).
+ *
+ * One nullable object rather than three nullable fields, as the record type it
+ * is built from — `null` is a resident in the register, and anything else is
+ * all three facts together, which is what §47 says the columns mean
+ * (CODING_STANDARDS 4.5). A consumer therefore asks one question rather than
+ * three that can disagree, and the page's banner is `archived !== null`.
+ *
+ * It travels to **every reader the record travels to**, without a permission of
+ * its own, and that is #97's decision rather than an omission: the record's
+ * page opens to exactly the readers who could already list it, and a page that
+ * showed an archived record while withholding why it was archived would be the
+ * one reading the whole mechanism exists to provide.
+ *
+ * `by` is the archiver's Clerk user id — the identifier §56's roster prints —
+ * because §16.2's mirror carries no name. `null` when their membership has
+ * since gone away; §46's trail still holds the detail either way.
+ *
+ * `at` is serialized here rather than left to `Response.json` to turn a `Date`
+ * into a string behind the type's back, for the reason the two timestamps below
+ * are.
+ */
+export type ResidentArchivalPayload = {
+  at: string;
+  by: string | null;
+  reason: string | null;
+};
 
 /**
  * What the registry puts on the wire (PRD §39; #73).
@@ -28,6 +59,16 @@ import type {
  * not facts about the resident, and publishing them would publish the shape of
  * the duplicate rule.
  *
+ * **`merged_into_id` does not travel either, and its absence is the contract
+ * rather than an omission** (#96, ADR-0006). §44's merge withdraws the
+ * absorbed record and leaves the pointer that keeps its id resolving, and the
+ * route resolves it: `GET /api/residents/<merged id>` answers with the
+ * *survivor*, so no consumer ever holds a payload whose pointer is set. A
+ * field for it would be a field that is null in every response anybody can
+ * observe, inviting a consumer to branch on the one state it cannot reach —
+ * and a caller that wants to know whether an id was followed compares the
+ * answer's own `id` with the one it asked about, which cannot go stale.
+ *
  * The timestamps are serialized here rather than left to `Response.json` to
  * turn a `Date` into a string behind the type's back — the payload type is
  * what a caller parses, so it says string. `dateOfBirth` is already a string:
@@ -42,10 +83,13 @@ import type {
  */
 export type ResidentPayload = Omit<
   ResidentRecord,
-  "createdAt" | "updatedAt" | "mobileNumber"
+  "createdAt" | "updatedAt" | "mobileNumber" | "archived" | "mergedIntoId"
 > & {
   createdAt: string;
   updatedAt: string;
+  /** §47's archival, or `null` for a record in circulation — see
+   * `ResidentArchivalPayload` (#97). */
+  archived: ResidentArchivalPayload | null;
   /**
    * §51's "mobile number where permitted", expressed as an optional property
    * rather than a nullable one.
@@ -99,12 +143,25 @@ export function residentPayload(
     classification: ResidentClassification;
   },
 ): ResidentPayload {
-  const { mobileNumber, createdAt, updatedAt, ...rest } = record;
+  // `mergedIntoId` is bound only to keep it out of `rest`, which the `void`
+  // below states rather than leaving to a reader: the type above says why §44's
+  // pointer does not travel.
+  const { mobileNumber, createdAt, updatedAt, archived, mergedIntoId, ...rest } =
+    record;
+
+  void mergedIntoId;
 
   return {
     ...rest,
     createdAt: createdAt.toISOString(),
     updatedAt: updatedAt.toISOString(),
+    // Null stays null and is not spread away: unlike the mobile number, the
+    // absence of an archival is a *fact about the record* rather than a
+    // withheld one, so the key is always present and its value says which.
+    archived:
+      archived === null
+        ? null
+        : { at: archived.at.toISOString(), by: archived.by, reason: archived.reason },
     classification,
     // Spread of an empty object, so the key is absent rather than present and
     // undefined: `JSON.stringify` drops an undefined value, but the type would
@@ -113,6 +170,131 @@ export function residentPayload(
   };
 }
 
+
+/**
+ * What `POST /api/residents` answers with (PRD §43, §45; #92).
+ *
+ * A discriminated union, because §45's workflow has two endings and only one
+ * of them is a record: a registration either saves, or it comes back with the
+ * residents it may already be and the reasons for each, having written
+ * nothing. `outcome` is what a caller branches on, and both arms are `data` on
+ * a successful response rather than one of them being an error — §43 makes the
+ * system "assist rather than blindly reject", and a possible duplicate is a
+ * question for the clerk rather than something having gone wrong. It could not
+ * travel as an error in any case: §85's body is a code, a message, a
+ * correlation id and field errors, with nowhere for a list of records to go.
+ *
+ * The status codes still differ, because the *HTTP* facts differ: `201` with a
+ * `Location`-worthy record when one was created, and `200` when the request
+ * was understood, processed and answered without creating anything.
+ *
+ * `candidates` carries the duplicates module's own `PossibleDuplicate` — the
+ * score, the threshold, the signals and §43's identifying details, exactly as
+ * the scoring produced them — with the two answers §43's dialog cannot work
+ * out for itself added beside it (`PossibleDuplicatePayload`). None of it
+ * needs converting: it holds no `Date`, and §73's minimization was applied
+ * when the candidate was built (`DuplicateCandidateResident`).
+ */
+export type ResidentRegistrationPayload =
+  | { outcome: "REGISTERED"; resident: ResidentPayload }
+  | {
+      outcome: "DUPLICATES_FOUND";
+      candidates: readonly PossibleDuplicatePayload[];
+    };
+
+/**
+ * What a correction answers with (PRD §39, §42, §43, §46; #74, #94).
+ *
+ * `ResidentRegistrationPayload`'s shape and deliberately not a variation on it:
+ * since #94 an edit has the same two endings a registration has — the record,
+ * or the residents it may already be and the reasons for each, having written
+ * nothing — and §43's dialog is the same dialog. A caller that branches on
+ * `outcome` for a registration branches on it identically here, which is what
+ * lets one component serve both forms.
+ *
+ * Both arms are `200`, which is the one place the two differ. A registration
+ * answers `201` when it creates, because a resource came into existence; a
+ * correction changes one that already did, so there is no second status to
+ * tell apart from the warning's.
+ *
+ * `candidates` carries the duplicates module's own `PossibleDuplicate` with
+ * §43's two authorization answers beside it, exactly as the registration's
+ * does — see `PossibleDuplicatePayload`, where both are argued.
+ */
+export type ResidentUpdatePayload =
+  | { outcome: "UPDATED"; resident: ResidentPayload }
+  | {
+      outcome: "DUPLICATES_FOUND";
+      candidates: readonly PossibleDuplicatePayload[];
+    };
+
+/**
+ * One possible duplicate as the clerk who was warned about it may act on it
+ * (§42, §43, §21.3, §22.1; #92, #93).
+ *
+ * Two booleans on top of the module's `PossibleDuplicate`, and both are
+ * *authorization read back to the caller* rather than facts about the record.
+ * They are answered on the server for the reason `mobileNumberVisible` is: the
+ * dialog is `"use client"` code that knows the candidate's barangay id and
+ * nothing whatever about the actor's scope or §21.3's matrix, and a browser
+ * that compared two ids to decide either question would be a second, weaker
+ * copy of a rule that lives here.
+ *
+ * Neither is enforcement. `/residents/[id]` refuses a reader out of scope on
+ * its own predicate, and `recordDuplicateDecisions` decides the candidate's
+ * status from the actor's own context whatever a body says
+ * (CODING_STANDARDS 1.6). What they buy is a dialog that is *honest*: no link
+ * that ends in a refusal, and no sentence claiming a clerk settled a pair the
+ * database is still holding for review.
+ */
+export type PossibleDuplicatePayload = PossibleDuplicate & {
+  /**
+   * Whether this caller may open that record's page — §43's "View existing
+   * record", offered or absent.
+   *
+   * Absent rather than disabled for a candidate in another barangay: §42 makes
+   * the barangay a signal and not a filter, so the match is real and is shown
+   * in full, but that page is not this clerk's to read. The barangay stays on
+   * screen either way, because it is what tells them whose record it is to
+   * correct.
+   */
+  readonly readable: boolean;
+  /**
+   * Whether proceeding past it settles the pair, or merely files it (§44,
+   * §7's story 18).
+   *
+   * `false` is a candidate outside the actor's scope: #92 records such a pair
+   * `PENDING` with nobody's name on it, however firmly the clerk pressed "this
+   * is a different person", because neither barangay owns it alone. A
+   * municipality-wide editor's scope holds both records, so for them it is
+   * `true` and their decision is not constrained by a barangay (#94). The
+   * dialog reads this to say so — the whole point of carrying it is that the
+   * copy under the button must be true of what the write actually did
+   * (`@/modules/duplicates/decision`).
+   */
+  readonly settledByProceeding: boolean;
+};
+
+/**
+ * A candidate as one caller may act on it.
+ *
+ * The two decisions are handed in rather than taken here, for
+ * `residentPayload`'s reason and this file's: the answers come from §21.3's
+ * matrix and from the duplicates module's own predicate, and a builder that
+ * reached for either would be a second place those rules lived — and would
+ * cost this file its property of importing no value at all (see the note at
+ * the top). Both arguments are required, so a surface that serializes a
+ * candidate cannot avoid answering them (CODING_STANDARDS 1.6).
+ */
+export function possibleDuplicatePayload(
+  candidate: PossibleDuplicate,
+  {
+    readable,
+    settledByProceeding,
+  }: { readable: boolean; settledByProceeding: boolean },
+): PossibleDuplicatePayload {
+  return { ...candidate, readable, settledByProceeding };
+}
 
 /**
  * One row of §50's table on the wire (#77).

@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 
 import type { ResidentPayload } from "@/app/api/residents/payload";
 import { ApiErrorAlert } from "@/components/failure/api-error-alert";
@@ -29,7 +29,22 @@ export const metadata: Metadata = {
  * The edit surface is offered from here and only when §21.3 allows it — and
  * it is absent, rather than disabled, for everybody else. A municipality
  * without the capability never reaches this line at all, so the link goes
- * with the page (§33; #74).
+ * with the page (§33; #74). §47's archive and restore are offered the same
+ * way and on their own two permissions, and which of the pair appears is the
+ * *record's* state rather than the caller's (§47; #97).
+ *
+ * **A merged-away record's id redirects here to the record that absorbed it**
+ * (#96, ADR-0006). §44's merge keeps the withdrawn row whole and pointing at
+ * the survivor, so an old resident code or a year-old bookmark still names a
+ * person; the route answers such an id with the survivor and this page sends
+ * the browser there, so the address bar ends up naming the record that is
+ * actually in circulation.
+ *
+ * **An archived record has a page here, which it did not before #97.**
+ * `findResident` excluded the soft-deleted until Phase 7, so §52's archived
+ * filter could list a resident whose name led nowhere. It opens to exactly the
+ * readers who could already list it — the route's own scope predicate decides
+ * that and nothing here widens it — and the three 404s below are unchanged.
  *
  * Three refusals answer 404, deliberately identically: a municipality without
  * the capability (§33), an id that names nothing, and an id that names a
@@ -82,6 +97,27 @@ export default async function ResidentPage({
     );
   }
 
+  /*
+    §44's merge, followed (#96, ADR-0006). The route answers a merged-away id
+    with the *survivor*, so an answer whose id is not the id in the address is
+    this page having been reached by a record that was absorbed into another —
+    an old resident code on a form, or a bookmark from before the
+    consolidation. The browser is sent to the survivor so that the address bar,
+    a refresh and anything copied out of it name the record in circulation.
+
+    A redirect and not a banner rendered here: the record the person is looking
+    for *is* the survivor, and §53's whole promise is that the old id keeps
+    resolving to the person it was always about rather than to a page about
+    bookkeeping. `redirect` throws, so nothing below runs.
+
+    It cannot loop. A survivor is in circulation by the time a merge names it,
+    and the route already followed the whole chain — so the record it answered
+    with has no pointer of its own left to follow.
+  */
+  if (result.data.id !== id) {
+    redirect(`/residents/${result.data.id}`);
+  }
+
   return (
     <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-8 px-6 py-16">
       {/*
@@ -96,7 +132,12 @@ export default async function ResidentPage({
       >
         ← All residents
       </Link>
-      <ResidentDetail resident={result.data} mayEdit={access.mayEdit} />
+      <ResidentDetail
+        resident={result.data}
+        mayEdit={access.mayEdit}
+        mayArchive={access.mayArchive}
+        mayRestore={access.mayRestore}
+      />
     </main>
   );
 }

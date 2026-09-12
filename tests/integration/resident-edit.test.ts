@@ -377,6 +377,28 @@ function edit(id: string, body: unknown): Promise<Response> {
   );
 }
 
+/**
+ * The record an edit answered with, out of #94's union.
+ *
+ * Since #94 a `PATCH` answers `{ outcome, resident }` rather than the record
+ * itself, because a correction has the registration's second ending: with
+ * `duplicate_detection` on it can come back with §42's candidates and no
+ * record. The flag is off for every municipality in this suite — the seed
+ * writes every §88 default off — so every edit here ends in a record, and this
+ * asserts that rather than assuming it.
+ */
+async function editedResident(
+  response: Response,
+): Promise<NonNullable<ResidentBody["data"]>> {
+  const body = (await response.json()) as ErrorBody & {
+    data?: { outcome: string; resident: NonNullable<ResidentBody["data"]> };
+  };
+
+  expect(body.data?.outcome).toBe("UPDATED");
+
+  return body.data!.resident;
+}
+
 /** A read as one arrives: with ADR-0004's scope key. */
 async function readResident(id: string): Promise<Response> {
   const url = new URL(`http://${request.headers.get("host")}/api/residents/${id}`);
@@ -422,11 +444,18 @@ async function registeredResident(
   await asBarangayOneEmployee();
 
   const response = await register(residentInput(overrides));
-  const { data } = (await response.json()) as ResidentBody;
+  // Since #92 the registration answers with a discriminated union: a record,
+  // or §42's possible duplicates and no record. `duplicate_detection` is off
+  // for every municipality here — the seed writes every §88 default off — so a
+  // registration in this suite always ends in a record.
+  const { data } = (await response.json()) as {
+    data?: { outcome: string; resident: NonNullable<ResidentBody["data"]> };
+  };
 
   expect(response.status).toBe(201);
+  expect(data?.outcome).toBe("REGISTERED");
 
-  return data!;
+  return data!.resident;
 }
 
 async function barangayIdNamed(
@@ -523,10 +552,11 @@ describe("an edit is a patch (§39)", () => {
     const before = await rowById(created.id);
 
     const response = await edit(created.id, { street: "Mabini Street" });
-    const body = (await response.json()) as ResidentBody;
 
     expect(response.status).toBe(200);
-    expect(body.data).toMatchObject({ street: "Mabini Street" });
+    expect(await editedResident(response)).toMatchObject({
+      street: "Mabini Street",
+    });
 
     const after = await rowById(created.id);
 
@@ -646,13 +676,15 @@ describe("an edit is a patch (§39)", () => {
     const created = await registeredResident({ dateOfBirth: "1990-01-15" });
 
     const response = await edit(created.id, { dateOfBirth: "2015-01-15" });
-    const body = (await response.json()) as ResidentBody;
 
     // Derived after the write, so a corrected date of birth and the age
     // beside it are not two halves of the payload disagreeing.
     expect(response.status).toBe(200);
-    expect(body.data?.dateOfBirth).toBe("2015-01-15");
-    expect(body.data?.classification?.ageGroup).toBe("MINOR");
+
+    const edited = await editedResident(response);
+
+    expect(edited.dateOfBirth).toBe("2015-01-15");
+    expect(edited.classification?.ageGroup).toBe("MINOR");
   });
 });
 
@@ -665,10 +697,9 @@ describe("what an edit cannot reach (ADR-0003, §14, §22.1)", () => {
       residentCode: "RES-000999",
       resident_code: "RES-000998",
     });
-    const body = (await response.json()) as ResidentBody;
 
     expect(response.status).toBe(200);
-    expect(body.data?.residentCode).toBe("RES-000001");
+    expect((await editedResident(response)).residentCode).toBe("RES-000001");
     expect((await rowById(created.id)).residentCode).toBe("RES-000001");
   });
 
@@ -1109,8 +1140,14 @@ describe("the update and its audit row share one transaction (§46, §84)", () =
     // A marker on both sides, and neither number anywhere in the row (§73).
     expect(entry!.previousValues).toEqual({ mobileNumber: "[withheld]" });
     expect(entry!.newValues).toEqual({ mobileNumber: "[withheld]" });
-    expect(JSON.stringify(entry)).not.toContain("0917");
-    expect(JSON.stringify(entry)).not.toContain("0918");
+    // Each number in both the spellings it exists in — as the clerk typed it,
+    // and as ADR-0007 stored it — rather than the four-digit prefix this
+    // asserted until #97. A UUID v7 begins with the millisecond timestamp
+    // (ADR-0003), so every id minted in certain minutes spells `0917` in its
+    // own prefix and failed a row that disclosed nothing.
+    for (const spelling of ["0917 123 4567", "09171234567", "0918 765 4321", "09187654321"]) {
+      expect(JSON.stringify(entry)).not.toContain(spelling);
+    }
   });
 
   it("names a cleared number as cleared, which is not a disclosure", async () => {

@@ -317,11 +317,17 @@ async function registeredAndRead(
   host: string,
   dateOfBirth: string,
 ): Promise<NonNullable<ClassificationBody["data"]>> {
-  const created = (await (await register(host, dateOfBirth)).json()) as ClassificationBody;
+  // Since #92 the registration answers `{ outcome, resident }` rather than the
+  // record alone. `duplicate_detection` is off here, so the outcome is always
+  // a record — and each fixture is read back by id anyway, which is what this
+  // suite is actually about.
+  const created = (await (await register(host, dateOfBirth)).json()) as {
+    data?: { outcome: string; resident: { id: string } };
+  };
 
-  expect(created.data).toBeDefined();
+  expect(created.data?.outcome).toBe("REGISTERED");
 
-  const read = await readResident(created.data!.id);
+  const read = await readResident(created.data!.resident.id);
 
   expect(read.data).toBeDefined();
 
@@ -591,9 +597,9 @@ describe("nothing about §40 is stored (#75)", () => {
     const eighteenTomorrow = "2008-09-12";
     const created = (await (
       await register(SAN_ROQUE_HOST, eighteenTomorrow)
-    ).json()) as ClassificationBody;
+    ).json()) as { data?: { outcome: string; resident: { id: string } } };
 
-    const today = await readResident(created.data!.id);
+    const today = await readResident(created.data!.resident.id);
 
     expect(today.data!.classification).toMatchObject({
       age: 17,
@@ -605,14 +611,14 @@ describe("nothing about §40 is stored (#75)", () => {
     const [before] = await db
       .select()
       .from(residents)
-      .where(eq(residents.id, created.data!.id));
+      .where(eq(residents.id, created.data!.resident.id));
 
     vi.setSystemTime(new Date("2026-09-12T04:00:00.000Z"));
 
     // A new request, because the basis is resolved once per request on purpose.
     await asSanRoqueEmployee();
 
-    const tomorrow = await readResident(created.data!.id);
+    const tomorrow = await readResident(created.data!.resident.id);
 
     expect(tomorrow.data!.classification).toMatchObject({
       age: 18,
@@ -624,7 +630,7 @@ describe("nothing about §40 is stored (#75)", () => {
     const [after] = await db
       .select()
       .from(residents)
-      .where(eq(residents.id, created.data!.id));
+      .where(eq(residents.id, created.data!.resident.id));
 
     // The row is byte-for-byte what it was, `updated_at` included: the second
     // reading was not a write.

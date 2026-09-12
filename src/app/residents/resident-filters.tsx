@@ -168,9 +168,11 @@ export function ResidentFilters({
           label="Record"
           /*
             "In circulation" rather than "Any": the unfiltered registry is the
-            residents §47 has not archived, which is neither "all three
-            states" nor the same thing as choosing Active. Saying "Any" would
-            claim the archived are in the answer when they are not (see
+            residents §47 has not archived and §44 has not merged away, which
+            is neither "all three states" nor the same thing as choosing
+            Active. Saying "Any" would claim the archived are in the answer
+            when they are not, and since #91 it would claim the merged are too
+            — and those this control cannot reach at all (see
             `residentLifecycle`).
           */
           anyLabel="In circulation"

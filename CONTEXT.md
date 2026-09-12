@@ -30,9 +30,22 @@ A pair of resident records the system believes may be the same person, with a
 similarity score and the reasons behind it, awaiting a human decision.
 _Avoid_: Duplicate (a candidate is not yet one), match
 
+**Duplicate Scoring Configuration**:
+§42's tunable numbers for one municipality — the score at or above which a pair
+is raised, the trigram floor the name signal fires at, and what each signal is
+worth — resolved from the municipality's own `system_settings` rows, the
+platform default rows behind them, and the numbers compiled into the
+application behind those. Per value rather than per set: a municipality that
+moved only its cutoff keeps every inherited weight. Resolved once per detection
+run and handed to a scorer that reads no setting itself.
+_Avoid_: Weights (names only part of it), tuning, matching rules, algorithm
+
 **Survivor**:
 The resident record retained as authoritative when a duplicate candidate is
-merged. The other record persists with status `MERGED`.
+merged. Chosen by the administrator and never computed — it keeps its own
+resident code, which is what is already written on forms. The other record
+persists with status `MERGED`, pointing at the survivor, and its id still
+resolves there.
 _Avoid_: Master, primary, winner
 
 **Barangay**:

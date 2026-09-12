@@ -202,17 +202,32 @@ type ErrorBody = {
   };
 };
 
-type ResidentBody = ErrorBody & {
-  data?: {
-    id: string;
-    residentCode: string;
-    barangayId: string;
-    barangayName: string;
-    firstName: string;
-    lastName: string;
-    status: string;
-    mobileNumber?: string | null;
-  };
+type ResidentRecordBody = {
+  id: string;
+  residentCode: string;
+  barangayId: string;
+  barangayName: string;
+  firstName: string;
+  lastName: string;
+  status: string;
+  mobileNumber?: string | null;
+};
+
+type ResidentBody = ErrorBody & { data?: ResidentRecordBody };
+
+/**
+ * What `POST /api/residents` answers with since #92: a record, or §42's
+ * possible duplicates and no record at all. Both are `data` on a successful
+ * response — see `ResidentRegistrationPayload` for why a warning is not a
+ * failure.
+ */
+type RegistrationBody = ErrorBody & {
+  data?:
+    | { outcome: "REGISTERED"; resident: ResidentRecordBody }
+    | {
+        outcome: "DUPLICATES_FOUND";
+        candidates: { resident: { id: string }; score: number }[];
+      };
 };
 
 function beginRequest(
@@ -400,15 +415,19 @@ const counterOf = (municipalityId: string) =>
 /** Registers one resident as Barangay 1's employee and returns the payload. */
 async function registeredResident(
   overrides: Record<string, unknown> = {},
-): Promise<NonNullable<ResidentBody["data"]>> {
+): Promise<ResidentRecordBody> {
   await asBarangayOneEmployee();
 
   const response = await register(residentInput(overrides));
-  const { data } = (await response.json()) as ResidentBody;
+  const { data } = (await response.json()) as RegistrationBody;
 
   expect(response.status).toBe(201);
+  // `duplicate_detection` is off for every municipality in this suite — the
+  // seed writes every §88 default off — so a registration here always ends in
+  // a record. #92's own suite is where the other ending is exercised.
+  expect(data?.outcome).toBe("REGISTERED");
 
-  return data!;
+  return (data as { outcome: "REGISTERED"; resident: ResidentRecordBody }).resident;
 }
 
 async function barangayIdNamed(
@@ -890,7 +909,15 @@ describe("the mobile number is on the wire only where permitted (§51, §73)", (
     // No key at all. `null` would be the system asserting this resident has no
     // number, which is a different and false statement (#73).
     expect(JSON.parse(raw).data).not.toHaveProperty("mobileNumber");
-    expect(raw).not.toContain("917");
+    // The number in both the spellings it exists in — as the clerk typed it,
+    // and as ADR-0007 stored it — rather than a fragment of it. `"917"` was
+    // the fragment this asserted until #97, and it is a false positive
+    // waiting for a clock: a UUID v7 begins with the millisecond timestamp,
+    // so every id minted in certain minutes spells `917` in its own prefix
+    // and failed a payload that disclosed nothing (ADR-0003).
+    for (const spelling of ["+63 917 123 4567", "+639171234567", "917 123 4567", "09171234567"]) {
+      expect(raw).not.toContain(spelling);
+    }
   });
 });
 
@@ -946,12 +973,15 @@ describe("the code counter is gapless (ADR-0003, §84)", () => {
     await asExampleCityEmployee();
 
     const response = await register(residentInput(), EXAMPLE_CITY_HOST);
-    const { data } = (await response.json()) as ResidentBody;
+    const { data } = (await response.json()) as RegistrationBody;
 
     // §60's scoped unique constraint, and the reason for it: a table-wide
     // unique would make the second municipality's first registration fail.
     expect(response.status).toBe(201);
-    expect(data?.residentCode).toBe("RES-000001");
+    expect(data).toMatchObject({
+      outcome: "REGISTERED",
+      resident: { residentCode: "RES-000001" },
+    });
     expect((await rowsOf(sanRoqueId)).map((row) => row.residentCode)).toEqual([
       "RES-000001",
     ]);
@@ -995,8 +1025,9 @@ describe("§83's indexes are on the table, not only in the schema file", () => {
         "residents_last_name_idx",
         "residents_normalized_name_trgm_idx",
         // #81's, which is what §50's list total is answered from rather than
-        // one of §83's own — see `docs/runbooks/scale-proof.md`.
-        "residents_municipality_id_barangay_id_not_deleted_idx",
+        // one of §83's own — see `docs/runbooks/scale-proof.md`. #91 moved it
+        // when the lifecycle predicate grew §44's exclusion.
+        "residents_municipality_id_barangay_id_in_circulation_idx",
         // §60's scoped unique, which is also the index the code is looked up
         // by (§51's "Resident ID" search field).
         "residents_municipality_id_resident_code_key",
@@ -1010,15 +1041,23 @@ describe("§83's indexes are on the table, not only in the schema file", () => {
     expect(byName.get("residents_normalized_name_trgm_idx")).toContain("gin_trgm_ops");
     /*
       #81's is a *partial* index specifically, and for the same reason: the
-      whole point of it is that `deleted_at is null` is the index's own
-      predicate, so the list's total is answered without visiting the heap. A
-      full index over the same two columns would exist, satisfy the name check
-      above, and leave the count doing what #80 found it doing. This is the
-      gate's copy of that claim — `pnpm test:scale` reads the plan, and it does
-      not run here.
+      whole point of it is that the list's lifecycle predicate is the index's
+      own, so the total is answered without visiting the heap. A full index
+      over the same two columns would exist, satisfy the name check above, and
+      leave the count doing what #80 found it doing. This is the gate's copy of
+      that claim — `pnpm test:scale` reads the plan, and it does not run here.
+
+      **Both halves of the predicate are named** (#91). The soft-delete
+      exclusion alone was enough until §44's merged records joined it, and a
+      merged record is not soft-deleted — so an index still partial on
+      `deleted_at is null` by itself would be one clause short of the query,
+      which costs the count its `Heap Fetches: 0` while still looking like an
+      index scan in every plan and passing every other assertion here.
     */
     expect(
-      byName.get("residents_municipality_id_barangay_id_not_deleted_idx"),
-    ).toContain("WHERE (deleted_at IS NULL)");
+      byName.get("residents_municipality_id_barangay_id_in_circulation_idx"),
+    ).toContain(
+      "WHERE ((deleted_at IS NULL) AND (status <> 'MERGED'::resident_status))",
+    );
   });
 });

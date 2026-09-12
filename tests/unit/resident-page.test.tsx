@@ -68,9 +68,19 @@ vi.mock("@/lib/api/server-fetch", () => ({
  */
 const NOT_FOUND = "NEXT_NOT_FOUND";
 
+/**
+ * `redirect()` throws in Next too, and a test has to be able to tell where it
+ * was sent (#96): the resident's page redirects to the survivor when the route
+ * answered with a different record than the id asked about.
+ */
+const REDIRECTED = "NEXT_REDIRECT";
+
 vi.mock("next/navigation", () => ({
   notFound: () => {
     throw new Error(NOT_FOUND);
+  },
+  redirect: (destination: string) => {
+    throw new Error(`${REDIRECTED}:${destination}`);
   },
   useRouter: () => ({ push: () => {} }),
 }));
@@ -87,6 +97,8 @@ const CORRELATION_ID = "3f2504e0-4f89-41d3-9a0c-0305e82c3339";
 const READ = "org:resident:read";
 const CREATE = "org:resident:create";
 const UPDATE = "org:resident:update";
+const ARCHIVE = "org:resident:archive";
+const RESTORE = "org:resident:restore";
 
 const BARANGAY_SCOPE: MaybeScope = { kind: "BARANGAY", barangayId: BARANGAY_ID };
 
@@ -113,6 +125,8 @@ const RESIDENT: ResidentPayload = {
   status: "ACTIVE",
   createdAt: "2026-01-01T00:00:00.000Z",
   updatedAt: "2026-01-01T00:00:00.000Z",
+  /** §47's archival, absent: this is a resident in circulation (#97). */
+  archived: null,
   /**
    * §40's reading, as the route derived it for the day of the request (#75).
    * A fixture and not a computation: the page renders what it was served, and
@@ -445,6 +459,34 @@ describe("the resident's own page (§39, §43)", () => {
   });
 });
 
+describe("a merged-away record's id (§44, §53; ADR-0006; #96)", () => {
+  it("redirects to the record that absorbed it", async () => {
+    /*
+      The route answers a merged id with the *survivor*, so an answer whose id
+      is not the id in the address is this page having been reached by a record
+      that was absorbed into another — an old resident code on a form, or a
+      bookmark from before the consolidation. ADR-0006's promise is that such
+      an id keeps resolving to the person it was always about.
+    */
+    const survivorId = "0192f0e1-4c2a-7f3b-8a11-0000000000a9";
+
+    api.read.mockResolvedValue({ ok: true, data: { ...RESIDENT, id: survivorId } });
+
+    await expect(residentMarkup()).rejects.toThrow(
+      `${REDIRECTED}:/residents/${survivorId}`,
+    );
+    // The id in the address is what was asked for; the redirect is the page
+    // acting on the answer rather than on a second lookup of its own.
+    expect(reads[0]?.path).toBe(`/api/residents/${RESIDENT_ID}`);
+  });
+
+  it("renders in place when the answer is the record that was asked for", async () => {
+    // The ordinary case, asserted beside it so the comparison cannot become a
+    // redirect that fires on every page.
+    expect(await residentMarkup()).toContain("RES-000123");
+  });
+});
+
 describe("finding the way back (#77)", () => {
   it("links the resident's page to the registry it was reached from", async () => {
     const rendered = await residentMarkup();
@@ -563,5 +605,123 @@ describe("the edit surface (§39, §46, §63; #74)", () => {
 
   it("never renders ADR-0007's normalized form of the name into an input", async () => {
     expect(await editMarkup()).not.toContain("cruz dela");
+  });
+});
+
+/**
+ * §47's archived record on screen (#97) — the half of the ticket that is a
+ * render rather than a route.
+ *
+ * The page is the payload rendered, so every case below is a different payload
+ * and nothing here decides anything: which of §47's two actions is offered is
+ * the record's own state, and whether the caller is offered either at all is
+ * `../access.ts`'s answer, taken from the route's own authorizers. The routes
+ * refuse every caller independently
+ * (`tests/integration/resident-archival.test.ts`,
+ * CODING_STANDARDS 1.6) — none of this is enforcement.
+ */
+const ARCHIVED: ResidentPayload = {
+  ...RESIDENT,
+  status: "ARCHIVED",
+  archived: {
+    at: "2026-03-04T05:06:07.000Z",
+    by: "user_2barangay_one_admin",
+    reason: "Moved to Cebu City in March.",
+  },
+};
+
+describe("an archived record's page (§47, §63; #97)", () => {
+  it("says that it is archived, by whom, when and why", async () => {
+    api.read.mockResolvedValue({ ok: true, data: ARCHIVED });
+
+    const rendered = await residentMarkup();
+
+    expect(rendered).toContain("This record is archived");
+    expect(rendered).toContain("Moved to Cebu City in March.");
+    // The Clerk id §56's roster prints, because §16.2's mirror holds no name.
+    expect(rendered).toContain("user_2barangay_one_admin");
+    // And the record still reads in full: an archive removes a resident from
+    // circulation, not their details from the page.
+    expect(rendered).toContain("RES-000123");
+  });
+
+  it("offers no edit surface, whatever the caller holds", async () => {
+    api.read.mockResolvedValue({ ok: true, data: ARCHIVED });
+    // Every grant there is, including the one the edit needs.
+    signedInWith([READ, CREATE, UPDATE, ARCHIVE, RESTORE]);
+
+    const rendered = await residentMarkup();
+
+    // Not hidden by permission but by the record's state: the route refuses
+    // the patch on it, so a link here would be a link to a form every save is
+    // refused on (§47).
+    expect(rendered).not.toContain("Edit resident");
+    expect(rendered).not.toContain(`/residents/${RESIDENT_ID}/edit`);
+  });
+
+  it("offers restore to somebody the route would accept, and no archive form", async () => {
+    api.read.mockResolvedValue({ ok: true, data: ARCHIVED });
+    signedInWith([READ, ARCHIVE, RESTORE]);
+
+    const rendered = await residentMarkup();
+
+    expect(rendered).toContain("Restore record");
+    // The pair is the record's state and never the caller's: an archived
+    // record is not also archivable.
+    expect(rendered).not.toContain("Archive record");
+  });
+
+  it("offers no restore to somebody without §21.3's own key for it", async () => {
+    api.read.mockResolvedValue({ ok: true, data: ARCHIVED });
+    // A barangay employee: reads and corrects, and holds neither lifecycle
+    // permission (`src/lib/authorization/role-matrix.ts`).
+    signedInWith([READ, CREATE, UPDATE]);
+
+    const rendered = await residentMarkup();
+
+    expect(rendered).not.toContain("Restore record");
+    // Absent rather than disabled, and the record still reads: nothing is
+    // being withheld from them, archiving is simply not their job (§78).
+    expect(rendered).toContain("This record is archived");
+    expect(rendered).toContain("RES-000123");
+  });
+
+  it("has no edit page: the form is refused rather than offered", async () => {
+    api.read.mockResolvedValue({ ok: true, data: ARCHIVED });
+    signedInWith([READ, CREATE, UPDATE]);
+
+    const rendered = await editMarkup();
+
+    // Not a 404 — the reader can read the record — and not a form either.
+    expect(rendered).toContain("This record is archived");
+    expect(rendered).not.toContain("First name");
+  });
+});
+
+describe("§47's archive surface on a record in circulation (#97)", () => {
+  it("is offered to somebody holding org:resident:archive, with the reason required", async () => {
+    signedInWith([READ, CREATE, UPDATE, ARCHIVE, RESTORE]);
+
+    const rendered = await residentMarkup();
+
+    expect(rendered).toContain("Archive record");
+    expect(rendered).toContain("Reason for archiving");
+    // Said before the refusal rather than only after it: the reason is the
+    // whole value of a soft delete (§47).
+    expect(rendered).toContain("Required.");
+    // And no restore, because there is nothing to restore.
+    expect(rendered).not.toContain("Restore record");
+  });
+
+  it("is absent for a barangay employee, who holds neither key (§21.3)", async () => {
+    signedInWith([READ, CREATE, UPDATE]);
+
+    const rendered = await residentMarkup();
+
+    expect(rendered).not.toContain("Archive record");
+    expect(rendered).not.toContain("Reason for archiving");
+    // The edit they *do* hold is still offered, so this is the archive being
+    // withheld rather than the page failing.
+    expect(rendered).toContain("Edit resident");
   });
 });

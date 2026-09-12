@@ -302,3 +302,50 @@ const FIELD_SET: ReadonlySet<string> = new Set(RESIDENT_FIELDS);
 export function isResidentField(value: string): value is ResidentField {
   return FIELD_SET.has(value);
 }
+
+/**
+ * The longest §47 reason the column takes, as a bound on free text rather than
+ * a shape.
+ *
+ * `deletion_reason` is `text` and has no length of its own, so this is the
+ * only thing standing between a paste of a whole case file and a column nobody
+ * will read. Generous: a sentence or two is what an archive is explained in,
+ * and refusing at 500 characters refuses nothing anybody means to type.
+ */
+export const MAX_DELETION_REASON_LENGTH = 500;
+
+/**
+ * What §47's archive is told: why (PRD §47, CODING_STANDARDS 4.5; #97).
+ *
+ * **The reason is the whole value of a soft delete.** A row whose `deleted_at`
+ * is set and whose `deletion_reason` is blank is a record nobody can later
+ * explain — which is the state §47 archives *instead of* deleting to avoid —
+ * so a blank one is refused here, at the boundary, with the message on the
+ * input that has to change. A missing key and a whitespace-only one reach the
+ * same refusal, because `trim()` runs before `min(1)`: "   " is not a reason.
+ *
+ * A schema rather than a check in the handler, for CODING_STANDARDS 2.4's
+ * reason and for §85's: the browser parses this same object before it sends
+ * anything, so the archive form answers a blank reason against its own textarea
+ * without a round trip, and the route parses it again because the server
+ * enforces independently of the UI (CODING_STANDARDS 1.6, §63). The field is
+ * named either way — it is the only field there is.
+ *
+ * There is no `reason` on the restore beside it and no schema for one, which
+ * is the asymmetry #97 asks for: an archive removes a record from circulation
+ * and has to say why, and putting a record back is the correction of that — the
+ * audit row carries who and when, and the reason it names is the one the
+ * archive gave.
+ */
+export const archiveResidentInput = z.object({
+  reason: z
+    .string("Say why this record is being archived.")
+    .trim()
+    .min(1, "Say why this record is being archived.")
+    .max(
+      MAX_DELETION_REASON_LENGTH,
+      `Keep the reason under ${MAX_DELETION_REASON_LENGTH} characters.`,
+    ),
+});
+
+export type ArchiveResidentInput = z.infer<typeof archiveResidentInput>;

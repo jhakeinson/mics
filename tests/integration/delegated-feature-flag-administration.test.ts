@@ -3,6 +3,7 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { auditLogs, featureFlags, municipalities, systemSettings } from "@/db/schema";
+import { delegableFeatureFlagKeys } from "@/lib/feature-flags/registry";
 import type { FeatureFlagEnvironment } from "@/lib/feature-flags/environment";
 import { CORRELATION_HEADER } from "@/lib/logging/correlation";
 
@@ -355,7 +356,10 @@ describe("reading what a municipality may adopt (§36)", () => {
 
     const flags = await settingsFlags();
 
-    expect(Object.keys(flags).sort()).toEqual([DELEGABLE, OTHER_DELEGABLE].sort());
+    // Derived from the registry rather than restated: §36's line belongs to
+    // the flag definition, so a key made delegable there is covered here by
+    // being declared (#92).
+    expect(Object.keys(flags).sort()).toEqual([...delegableFeatureFlagKeys()].sort());
   });
 
   it("resolves each value for this municipality, and says which it chose", async () => {

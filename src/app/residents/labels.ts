@@ -2,6 +2,7 @@ import type { AgeGroup } from "@/modules/residents/classification";
 import type {
   CIVIL_STATUSES,
   RESIDENT_SEXES,
+  ResidentField,
 } from "@/modules/residents/contract";
 
 /**
@@ -57,6 +58,42 @@ export const AGE_GROUP_LABELS: Readonly<Record<AgeGroup, string>> = {
   SENIOR: "Senior citizen",
 };
 
+/**
+ * What each of §39's fields is called on screen (#96).
+ *
+ * Here rather than inside the form's own copy for this file's reason, and one
+ * ticket makes it necessary rather than tidy: §53's merge screen names every
+ * field twice — once per record — and it is a *server* component, so it cannot
+ * read a map that lives in a `"use client"` module's private constant. Two
+ * spellings would be a field called "Purok / Sitio" where a clerk enters it
+ * and "Purok" where an administrator chooses between two of them, which is the
+ * kind of difference that makes somebody wonder whether they are the same
+ * field.
+ *
+ * `ResidentFieldInputs` reads its labels from here and keeps its own
+ * placeholders, descriptions and control kinds: those are about *entering* a
+ * value and have no meaning on a screen that only compares two.
+ *
+ * Total over the contract's own field list, so a field added to §39 is a
+ * compile error here rather than an unlabelled row on the merge screen.
+ */
+export const RESIDENT_FIELD_LABELS: Readonly<Record<ResidentField, string>> = {
+  firstName: "First name",
+  middleName: "Middle name",
+  lastName: "Last name",
+  suffix: "Suffix",
+  dateOfBirth: "Date of birth",
+  sex: "Sex",
+  civilStatus: "Civil status",
+  citizenship: "Citizenship",
+  purokSitio: "Purok / Sitio",
+  houseNumber: "House number",
+  street: "Street",
+  additionalAddress: "Additional address information",
+  mobileNumber: "Mobile number",
+  email: "Email",
+};
+
 /** §47's lifecycle, likewise — what a badge on the resident's page says. */
 export const RESIDENT_STATUS_LABELS = {
   ACTIVE: "Active",
@@ -79,14 +116,21 @@ export const RESIDENT_STATUS_LABELS = {
  *
  * The parts rather than a payload, so both the list row and the record — which
  * are different types carrying the same four fields — can be named by it.
+ *
+ * The two optional parts are read as `null` *or* `undefined`, because the
+ * shapes that carry them disagree and neither is wrong: a record read from the
+ * database has `null` where a column is empty, and a body parsed by
+ * `registerResidentInput` has an absent key (#93's dialog names the details a
+ * clerk has typed but not yet saved). Adapting at each call site would be the
+ * same `?? null` written in several places.
  */
 export function residentFullName(parts: {
   firstName: string;
-  middleName: string | null;
+  middleName?: string | null;
   lastName: string;
-  suffix: string | null;
+  suffix?: string | null;
 }): string {
   return [parts.firstName, parts.middleName, parts.lastName, parts.suffix]
-    .filter((part): part is string => part !== null && part.length > 0)
+    .filter((part): part is string => part != null && part.length > 0)
     .join(" ");
 }

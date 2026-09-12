@@ -5,6 +5,7 @@ import {
   desc,
   eq,
   gte,
+  isNotNull,
   isNull,
   lt,
   lte,
@@ -12,7 +13,7 @@ import {
   sql,
   type SQL,
 } from "drizzle-orm";
-import type { PgColumn } from "drizzle-orm/pg-core";
+import { alias, type PgColumn } from "drizzle-orm/pg-core";
 
 import type { SchemaDatabase } from "@/db/client";
 import {
@@ -20,8 +21,11 @@ import {
   barangays,
   residentAddressText,
   residentCodeCounters,
+  residentInCirculation,
   residents,
+  users,
   type CivilStatus,
+  type ResidentCirculatingStatus,
   type ResidentSex,
   type ResidentStatus,
 } from "@/db/schema";
@@ -117,7 +121,68 @@ export type ResidentRecord = {
   status: ResidentStatus;
   createdAt: Date;
   updatedAt: Date;
+  /**
+   * §47's archival, as **one nullable fact rather than three columns** (#97).
+   *
+   * `deleted_at`, `deleted_by` and `deletion_reason` are written together or
+   * not at all (CODING_STANDARDS 4.5), and a type with three independent
+   * nullable fields would be a type in which two of them can disagree — a
+   * record archived by nobody, or a reason attached to a record in
+   * circulation. Grouped, "is this record archived" is one check and "who,
+   * when and why" is what the group holds, which is exactly what §47 says the
+   * columns mean.
+   *
+   * `null` is the registry in circulation, and is what every read answered
+   * before this ticket, because `findResident` excluded the soft-deleted
+   * altogether.
+   */
+  archived: ResidentArchival | null;
+  /**
+   * §44's merge, as the record this one was absorbed into (#96, ADR-0006).
+   *
+   * `null` for every record the registry circulates and for every archived
+   * one. Set exactly when `status` is `MERGED` — the column's own check
+   * constraint holds the two together — and it is what turns a withdrawn
+   * record's id into an answer rather than a 404: `findResidentOrSurvivor`
+   * follows it, the resident's page redirects along it, and the API answers
+   * with the record at the end of it (§53).
+   *
+   * An id and not the survivor's record, deliberately. Reading the survivor is
+   * a second scoped query with a second answer — it may be outside this
+   * actor's reach — so it belongs to the caller that needs it rather than to
+   * every read of every resident.
+   */
+  mergedIntoId: string | null;
 };
+
+/**
+ * Who removed a record from circulation, when, and why (§47; #97).
+ *
+ * `by` is the archiver's **Clerk user id** and not the mirror row's uuid. The
+ * mirror carries no name (§16.2's users table is a membership and a scope, not
+ * a profile), so the Clerk id is the identifier this platform has for a person
+ * — the same one §56's roster prints — and a uuid nobody can look anybody up
+ * by would answer "by whom" with a value that cannot be acted on. `null` when
+ * the archiver's membership has since gone away, which `deleted_by`'s
+ * `set null` makes reachable and §46's trail still holds the detail of.
+ *
+ * `reason` is nullable because the column is, not because an archive may omit
+ * one: `archiveResidentInput` refuses a blank one at the boundary and
+ * `archiveResident` is the only writer. The nullability is what a `text`
+ * column that predates the operation looks like from here.
+ */
+export type ResidentArchival = {
+  at: Date;
+  by: string | null;
+  reason: string | null;
+};
+
+/**
+ * The mirror row `residents.deleted_by` points at, aliased because this query
+ * is about a resident and the table it joins is about the actor who archived
+ * them — an unaliased `users` here would read as the resident's own.
+ */
+const archivedBy = alias(users, "archived_by");
 
 const RECORD_COLUMNS = {
   id: residents.id,
@@ -141,7 +206,47 @@ const RECORD_COLUMNS = {
   status: residents.status,
   createdAt: residents.createdAt,
   updatedAt: residents.updatedAt,
+  /*
+    §47's three columns, flat here and grouped on the way out
+    (`residentRecord`). The archiver is the *Clerk* id from the joined mirror
+    row rather than `residents.deleted_by`, for the reason `ResidentArchival`
+    gives: the mirror holds no name, so the id §56's roster prints is the
+    identifier "by whom" can honestly answer with.
+  */
+  deletedAt: residents.deletedAt,
+  deletedBy: archivedBy.clerkUserId,
+  deletionReason: residents.deletionReason,
+  mergedIntoId: residents.mergedIntoId,
 };
+
+/** `RECORD_COLUMNS` as the driver returns it: §47's three columns flat. */
+type ResidentRow = Omit<ResidentRecord, "archived"> & {
+  deletedAt: Date | null;
+  deletedBy: string | null;
+  deletionReason: string | null;
+};
+
+/**
+ * One row as the module's own record: §47's three columns collapsed into the
+ * single fact they are (#97).
+ *
+ * `deleted_at` is the discriminator and not `status`. The two agree — they are
+ * written together (CODING_STANDARDS 4.5) — but `deleted_at` is the column the
+ * lifecycle predicate and §47 are defined over, and reading the group off
+ * `status` instead would make a `MERGED` record that Phase 7's other tickets
+ * write look archived here.
+ */
+function residentRecord(row: ResidentRow): ResidentRecord {
+  const { deletedAt, deletedBy, deletionReason, ...record } = row;
+
+  return {
+    ...record,
+    archived:
+      deletedAt === null
+        ? null
+        : { at: deletedAt, by: deletedBy, reason: deletionReason },
+  };
+}
 
 /**
  * One of the tenant's residents, within the actor's scope, or `null`.
@@ -153,15 +258,31 @@ const RECORD_COLUMNS = {
  * which is what §15, §79 and CODING_STANDARDS 7.2 ask: a refusal must not
  * confirm that the record exists somewhere the caller cannot see.
  *
- * Soft-deleted rows are excluded (§47, §61's own example). Phase 7 owns
- * archival and restoration, and it is the surface that will have a reason to
- * ask for one; until then an archived resident is not a resident this read
- * answers with.
+ * **Soft-deleted rows are included, and #79's recorded asymmetry is what that
+ * closes** (#97). This read excluded them until Phase 7, because §52's status
+ * filter could name an archived resident in a list while their own page
+ * answered §85's `NOT_FOUND` — a table of names that all led to a 404. The
+ * reasoning #79 recorded still holds and is what makes this a decision rather
+ * than a relaxation: reading *that* a record was archived off a list is a
+ * smaller disclosure than reading the record, so the record's page opens to
+ * **exactly the readers who could already list it** and to nobody else. The
+ * predicate here is `actorScoped` and nothing was removed from it — the
+ * municipality and the actor's barangay still decide which rows exist for this
+ * caller (§15, §61, CODING_STANDARDS 1.2).
  *
- * The join is inner, which costs nothing and states something:
+ * What an archived record is *not* is editable, and that is not enforced here:
+ * a lifecycle refusal belongs to the operation, so `editResident`,
+ * `archiveResident` and `restoreResident` each read `archived` off the locked
+ * record and refuse for their own reason (§47). A predicate here would have
+ * made all three refusals indistinguishable from "no such resident", which is
+ * the wrong answer for a record the same caller is looking at.
+ *
+ * The barangay join is inner, which costs nothing and states something:
  * `residents.barangay_id` is `notNull` and references a row of the same
  * municipality, so a resident with no barangay is not a row this table can
- * hold.
+ * hold. The archiver join is *left* for the opposite reason: almost no row has
+ * one, and `deleted_by` is `set null`, so an inner join would hide every
+ * record in circulation and every record whose archiver has since left.
  */
 export async function findResident(
   context: ScopedRequestContext,
@@ -170,17 +291,91 @@ export async function findResident(
 ): Promise<ResidentRecord | null> {
   const [row] = await residentById(context, db, id);
 
-  return row ?? null;
+  return row === undefined ? null : residentRecord(row);
+}
+
+/**
+ * How far a chain of merges is followed before the registry calls it broken.
+ *
+ * Generous rather than tight: a resident consolidated and then consolidated
+ * again is ordinary — three records of one person arriving over five years is
+ * exactly what §44 exists for — and each step is one indexed lookup by primary
+ * key. What the bound is actually for is the state the schema says cannot
+ * exist: a cycle. A `MERGED` record can never return to `ACTIVE` (§47's
+ * restore requires a soft-deleted row and a merged one is not), and a merge
+ * refuses a survivor that is not in circulation, so the chain always advances
+ * to a record merged later than the last. The constraint is the argument; this
+ * is what happens if the argument is ever wrong.
+ */
+const MAX_RESIDENT_MERGE_DEPTH = 16;
+
+/**
+ * The record a resident id resolves to today: itself, or the record it was
+ * merged into (§44, §53; ADR-0006; #96).
+ *
+ * **This is what "nothing is destroyed" means at the read boundary.** §44's
+ * merge withdraws the absorbed record from the registry's lists, counts,
+ * searches and reports (`residentInCirculation`) but keeps the row whole, so
+ * an old resident code on a form, an audit entry from last year or a
+ * colleague's bookmark still names a real row. Answering §85's `NOT_FOUND` for
+ * it would be the registry losing history when it tidies itself, which is
+ * precisely the outcome ADR-0006 chose against. Following the pointer instead
+ * is the contract: the resident's page redirects to the survivor and the API
+ * answers with the survivor.
+ *
+ * **The chain is followed, not the first hop.** A record merged into one that
+ * was later merged again has to resolve to the record in circulation today,
+ * because the whole promise is that an old id keeps pointing at the person it
+ * was always about — and one hop would point it at another withdrawn record.
+ *
+ * **Every hop is `findResident`, so every hop is scoped.** The survivor of a
+ * cross-barangay merge can be a record this actor may not read, and a chain
+ * that walked past the scope predicate would be §22.1 undone by a pointer. It
+ * answers `null` there — the same `null` an id naming nothing gets, and
+ * indistinguishable from it, which is what §79 and CODING_STANDARDS 7.2 ask:
+ * a refusal must not tell a caller that the record exists somewhere they
+ * cannot see. The cost is real and is the right one: a barangay employee
+ * following an old code into another barangay's surviving record is told the
+ * same thing they are told about every record that is not theirs.
+ *
+ * A caller that needs to know *whether* it followed anything compares the
+ * answer's id with the id it asked about, which is what the route and the page
+ * do — there is no second flag for it to disagree with.
+ */
+export async function findResidentOrSurvivor(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+  id: string,
+): Promise<ResidentRecord | null> {
+  let resident = await findResident(context, db, id);
+
+  for (let followed = 0; resident?.mergedIntoId != null; followed += 1) {
+    if (followed >= MAX_RESIDENT_MERGE_DEPTH) {
+      // Not an `AppError`: the caller did nothing wrong and there is no
+      // contract failure to report, so it is §85's `INTERNAL_ERROR` — and it
+      // is loud, because a chain this long is a cycle the schema is supposed
+      // to have made unreachable.
+      throw new Error(
+        `Resident ${id} resolves through more than ${MAX_RESIDENT_MERGE_DEPTH} merges`,
+      );
+    }
+
+    resident = await findResident(context, db, resident.mergedIntoId);
+  }
+
+  return resident;
 }
 
 /**
  * The same resident, with the row's write lock held until the caller's
  * transaction ends (#74).
  *
- * `findResident`'s query and not a second one, so the scope predicate, the
- * soft-delete exclusion and the projection cannot drift between the read a
- * caller browses with and the read an edit is computed from. What differs is
- * the lock, and it is what makes a patch safe to compute in application code:
+ * `findResident`'s query and not a second one, so the scope predicate and the
+ * projection cannot drift between the read a caller browses with and the read
+ * a mutation is computed from — including §47's `archived`, which is what each
+ * of the three mutations below reads to decide whether the record is in a
+ * state its own operation applies to (#97). What differs is the lock, and it
+ * is what makes a patch safe to compute in application code:
  * `normalized_name` is derived from four columns, so an edit reads the record,
  * merges its patch over it and writes the normalization of the result. Two
  * concurrent edits to *different* name parts would otherwise both read the
@@ -189,16 +384,19 @@ export async function findResident(
  * whose §51 search value is a name nobody has. Serialising the pair here costs
  * one lock on one row already about to be updated.
  *
- * `of: residents` is not a detail. Without it the lock covers every table in
- * the statement, and the join means that includes the `barangays` row — so an
- * edit would block barangay administration for the length of its transaction,
- * and two edits in one barangay would serialise on the barangay rather than on
- * the resident.
+ * `of: residents` is not a detail, and it does two things. Without it the lock
+ * covers every table in the statement, and the joins mean that includes the
+ * `barangays` row — so an edit would block barangay administration for the
+ * length of its transaction, and two edits in one barangay would serialise on
+ * the barangay rather than on the resident. It is also what keeps the archiver
+ * join legal: PostgreSQL refuses `FOR UPDATE` against the nullable side of an
+ * outer join, and naming the table to lock means the left-joined mirror row is
+ * never one of them (#97).
  *
  * It must be called inside a transaction; outside one the statement commits on
  * its own and the lock is released before the update that depends on it.
- * Nothing outside `./editing.ts` calls it, and the module's barrel exports the
- * mutation rather than this.
+ * Nothing outside `./editing.ts` and `./archival.ts` calls it, and the
+ * module's barrel exports the mutations rather than this.
  */
 export async function lockResident(
   context: ScopedRequestContext,
@@ -207,23 +405,34 @@ export async function lockResident(
 ): Promise<ResidentRecord | null> {
   const [row] = await residentById(context, tx, id).for("update", { of: residents });
 
-  return row ?? null;
+  return row === undefined ? null : residentRecord(row);
 }
 
-/** The one scoped lookup by id, shared by the plain read and the locked one. */
+/**
+ * The one scoped lookup by id, shared by the plain read and the locked one.
+ *
+ * No lifecycle condition: which rows this caller may reach is the scope's
+ * answer and the whole of it, and whether an archived record is a legal
+ * *subject* of an operation is that operation's (see `findResident`).
+ */
 function residentById(context: ScopedRequestContext, db: SchemaDatabase, id: string) {
   return db
     .select(RECORD_COLUMNS)
     .from(residents)
     .innerJoin(barangays, eq(barangays.id, residents.barangayId))
-    .where(
-      actorScoped(
-        context,
-        residents,
-        eq(residents.id, id),
-        isNull(residents.deletedAt),
+    // The tenant predicate on the joined side as well as on the resident's,
+    // although `deleted_by` can only name a member of the record's own
+    // municipality: a join condition is a query over a tenant-owned table, and
+    // one written without it is the one that leaks the day the column gains a
+    // second writer (§61, CODING_STANDARDS 1.2).
+    .leftJoin(
+      archivedBy,
+      and(
+        eq(archivedBy.id, residents.deletedBy),
+        eq(archivedBy.municipalityId, residents.municipalityId),
       ),
     )
+    .where(actorScoped(context, residents, eq(residents.id, id)))
     .limit(1);
 }
 
@@ -648,14 +857,15 @@ function residentDayRange(
 /**
  * §52's "active or archived", which is §47's lifecycle and therefore also the
  * one filter that decides whether soft-deleted rows are in the answer at all
- * (#79).
+ * (#79) — and, since #91, the one place §44's merged records are excluded from
+ * the registry.
  *
  * Three answers, and the absent filter is not the same as either choice:
  *
- * - **Absent** is the registry in circulation, and is exactly what every read
- *   in this file did before this ticket: `deleted_at is null`. It stays the
- *   default because it is what a person opening the registry means, and
- *   because a filter nobody set must not start disclosing archived records.
+ * - **Absent** is the registry in circulation: `deleted_at is null`, and the
+ *   states the registry circulates. It stays the default because it is what a
+ *   person opening the registry means, and because a filter nobody set must not
+ *   start disclosing archived records.
  * - **`ACTIVE`** is the status *and* the soft-delete exclusion. Both, because
  *   they are written together or not at all (§47, CODING_STANDARDS 4.5) and a
  *   row carrying one without the other is a repair job rather than an active
@@ -668,27 +878,90 @@ function residentDayRange(
  *   the archive and restore operations, and an actor who may read a resident
  *   may read that a resident was archived.
  *
- * **`findResident` still excludes the soft-deleted, and the asymmetry is
- * deliberate rather than an oversight.** This list can name an archived
- * resident; `/residents/<id>` answers one with §85's `NOT_FOUND`, because the
- * record's own page, its restoration and who may do it are Phase 7's. Reading
- * *that a record was archived* off a list is not the same disclosure as
- * reading the record, and until Phase 7 the set is empty anyway. §50's table
- * renders such a row's name without a link for that reason (`ResidentTable`),
- * so nothing on screen offers a page that is not there.
+ * **Why the absent arm needed `MERGED` saying out loud** (#91, §44). §47's
+ * archived record is soft-deleted, so `deleted_at is null` removes it; §44's
+ * *merged* one is deliberately not — the absorbed record stays whole and
+ * traceable, with `deleted_at` still null — so that clause alone went on
+ * counting, listing and searching a record a duplicate review had already
+ * resolved into another. The exclusion is `residentInCirculation`'s, built from
+ * the status column's own closed set rather than spelled `<> 'MERGED'` here, so
+ * a fourth state added to the enum is a compile error in `@/db/schema` rather
+ * than a state this arm silently admits.
+ *
+ * The two named arms need no such clause and deliberately do not carry one:
+ * each names a circulating status by equality, and the line above is what keeps
+ * that true — a filter value that stopped circulating would stop compiling.
+ * Adding a redundant `not in ('MERGED')` beside `status = 'ACTIVE'` would be a
+ * second, weaker spelling of the same guarantee and a clause the planner has to
+ * carry.
+ *
+ * **The index moves with this function.** The absent arm is what §50's list
+ * total is counted under, and
+ * `residents_municipality_id_barangay_id_in_circulation_idx` is partial on
+ * exactly this predicate — built by the same `residentInCirculation` call, so
+ * the two match by construction and the planner can prove the clauses away and
+ * answer the count from the index alone. A clause here the index's `WHERE`
+ * does not cover leaves the index usable and stops it being index-*only*:
+ * every entry it finds then needs a heap visit to test the clause, which the
+ * planner prices above reading the table — so the count becomes #80's
+ * sequential scan of the whole table again, with nothing in the gate failing.
+ * `pnpm test:scale` and `docs/runbooks/scale-proof.md` are where that is
+ * measured.
+ *
+ * **`findResident` no longer excludes the soft-deleted, and #97 is where the
+ * asymmetry #79 recorded was closed.** It was deliberate rather than an
+ * oversight: this list could name an archived resident while
+ * `/residents/<id>` answered one with §85's `NOT_FOUND`, because the record's
+ * own page, its restoration and who may do it were Phase 7's. The reasoning
+ * still stands and is what bounded the change — reading *that a record was
+ * archived* off a list is a smaller disclosure than reading the record, so the
+ * page opens to exactly the readers who could already list it and to nobody
+ * wider. §50's table links such a row's name again for that reason
+ * (`ResidentTable`).
  *
  * Total over the contract's closed set, and the values are compared against
  * the column's own enum, so a state added to §52's filter that `resident_status`
  * does not hold is a compile error here.
  */
-function residentLifecycle(status: ResidentListStatus | undefined): SQL | undefined {
+function residentLifecycle(
+  /*
+    §52's value set, narrowed to the states the registry circulates (#91).
+
+    The intersection is the coupling and not decoration: `RESIDENT_LIST_STATUSES`
+    is declared in `list-contract.ts`, which is the client-reachable half of
+    this module and has no business importing the database schema, so the check
+    that its values are ones the reads below actually answer with has to happen
+    here. Adding `"MERGED"` to that tuple would drop it from this intersection
+    and stop `residentFilters` compiling — rather than shipping a filter that is
+    applied in SQL, matches exactly the rows the absent arm has just removed,
+    and answers with an empty page nobody can explain from the address.
+  */
+  status: (ResidentListStatus & ResidentCirculatingStatus) | undefined,
+): SQL | undefined {
   switch (status) {
     case undefined:
-      return isNull(residents.deletedAt);
+      return and(
+        isNull(residents.deletedAt),
+        residentInCirculation(residents.status),
+      );
     case "ACTIVE":
       return and(eq(residents.status, "ACTIVE"), isNull(residents.deletedAt));
     case "ARCHIVED":
       return eq(residents.status, "ARCHIVED");
+    default: {
+      /*
+        The switch is total or this does not compile. The return type admits
+        `undefined` — an absent filter is a real answer here — so a state added
+        to §52's value set would otherwise fall through it silently as "no
+        lifecycle predicate at all", which is the whole registry including the
+        soft-deleted. The `never` binding is what makes the omission an error
+        instead, and the throw is what a value that reached here at runtime
+        anyway gets: louder than returning a bare string into a `where`.
+      */
+      const unclassified: never = status;
+
+      throw new Error(`unclassified resident lifecycle filter: ${String(unclassified)}`);
+    }
   }
 }
 
@@ -986,8 +1259,9 @@ export async function insertResident(
  * record's own barangay (§14, §22.1, CODING_STANDARDS 1.1). A record cannot be
  * moved to another municipality or another barangay through this surface,
  * because the surface has no such move in it. `status` and `deletedAt` are
- * absent for a different reason: §47's archival is Phase 7's, and an edit is
- * not the place a resident becomes `ARCHIVED`.
+ * absent for a different reason: §47's archival is `markResidentArchived`'s
+ * and its own permission's, and an edit is not the place a resident becomes
+ * `ARCHIVED` (#97).
  *
  * The normalized columns are rewritten from the *merged* record rather than
  * from the patch, and only when the fields behind them moved. A patch that
@@ -1037,11 +1311,12 @@ export async function updateResident(
         context,
         residents,
         eq(residents.id, current.id),
-        // The lock's predicate, written out again rather than narrowed to the
-        // id: the update must reach exactly the row the lock reached and no
-        // other, and a predicate that agreed only by argument is the one that
-        // stops agreeing when Phase 7 gives `deleted_at` a second writer
-        // (§47, §61, CODING_STANDARDS 1.2).
+        // The lifecycle condition the lock no longer carries, kept here on
+        // purpose: `lockResident` reaches an archived record now (#97), and
+        // this statement must not. `editResident` refuses one before reaching
+        // this line and says why; this is the second answer, so an edit that
+        // arrived by some later road still cannot rewrite a record §47 has
+        // taken out of circulation (§47, §61, CODING_STANDARDS 1.2).
         isNull(residents.deletedAt),
       ),
     );
@@ -1083,4 +1358,218 @@ function renormalized(
       ? {}
       : { normalizedPhone: normalizePhone(patch.mobileNumber) }),
   };
+}
+
+/**
+ * Takes one of the tenant's residents out of circulation — §47's soft delete,
+ * as the one statement it has to be (§47, CODING_STANDARDS 4.5; #97).
+ *
+ * **The four columns are set together in one `set` clause**, which is what
+ * makes "written together or not at all" structural rather than a rule to
+ * remember: there is no intermediate statement in which `status` is `ARCHIVED`
+ * and `deleted_at` is null, and no way to reach this function with a reason
+ * the boundary has not already refused as blank.
+ *
+ * `deleted_by` is the mirrored actor (§16.2) and is taken from the context
+ * rather than from an argument, exactly as `insertResident` takes
+ * `created_by`: who archived a record is who made the request, and a parameter
+ * for it would be a way to attribute an archive to somebody else.
+ *
+ * `updated_by` moves too, and `updated_at` moves on its own through the
+ * column's `$onUpdate`. An archive *is* a change to the record, and a row
+ * whose "last changed by" still named the last person to correct a street
+ * would be the registry's own summary disagreeing with its trail (§39's
+ * system data).
+ *
+ * `current` is the row the caller locked, and the `where` is `actorScoped`
+ * again rather than the id alone: the update must reach exactly the row the
+ * lock reached (§61, CODING_STANDARDS 1.2). `isNull(deletedAt)` is on it for
+ * `updateResident`'s reason — the lock reaches an archived record, this
+ * statement must not, and `archiveResident` has already refused one with a
+ * message that says so. Which makes "no row matched" a state worth raising
+ * rather than reading past; see `refuseUnwrittenLifecycle`.
+ */
+export async function markResidentArchived(
+  context: ScopedRequestContext,
+  tx: SchemaDatabase,
+  current: ResidentRecord,
+  reason: string,
+): Promise<ResidentRecord> {
+  const written = await tx
+    .update(residents)
+    .set({
+      status: "ARCHIVED",
+      deletedAt: new Date(),
+      deletedBy: context.actorId,
+      deletionReason: reason,
+      updatedBy: context.actorId,
+    })
+    .where(
+      actorScoped(
+        context,
+        residents,
+        eq(residents.id, current.id),
+        isNull(residents.deletedAt),
+      ),
+    )
+    .returning({ id: residents.id });
+
+  refuseUnwrittenLifecycle(written, current.id, "archive");
+
+  // Read back through the scoped read, as every other write in this file does,
+  // so the caller is handed the record that same caller could fetch by id a
+  // moment later — including the archiver's identifier, which is the left
+  // join's and is the thing the archived record's page reports.
+  const archived = await findResident(context, tx, current.id);
+
+  return archived!;
+}
+
+/**
+ * Puts an archived record back into circulation (§47; #97).
+ *
+ * The mirror image of the archive and written as one: all three of §47's
+ * columns are cleared in the same statement that returns the status to
+ * `ACTIVE`, because a row left carrying a reason it is no longer archived for
+ * is the half-written state the pairing exists to rule out. It is not an edit
+ * that happens to blank a column — the permission, the route and the audit
+ * event are all its own.
+ *
+ * `deletion_reason` is cleared rather than kept. §46's trail is where the
+ * history lives: the restore's own audit row records the reason the archive
+ * gave as the previous value, so nothing is lost by the column stating the
+ * record's *current* condition, which is that it is in circulation.
+ *
+ * `isNotNull(deletedAt)` is the counterpart of the archive's predicate, and it
+ * is why restoring twice concurrently restores once: the second statement
+ * matches no row. `restoreResident` refuses a record that is not archived
+ * before reaching here, under the lock, and says so.
+ */
+export async function markResidentRestored(
+  context: ScopedRequestContext,
+  tx: SchemaDatabase,
+  current: ResidentRecord,
+): Promise<ResidentRecord> {
+  const written = await tx
+    .update(residents)
+    .set({
+      status: "ACTIVE",
+      deletedAt: null,
+      deletedBy: null,
+      deletionReason: null,
+      updatedBy: context.actorId,
+    })
+    .where(
+      actorScoped(
+        context,
+        residents,
+        eq(residents.id, current.id),
+        isNotNull(residents.deletedAt),
+      ),
+    )
+    .returning({ id: residents.id });
+
+  refuseUnwrittenLifecycle(written, current.id, "restore");
+
+  const restored = await findResident(context, tx, current.id);
+
+  return restored!;
+}
+
+/**
+ * Withdraws a record from the registry into the one it was consolidated with —
+ * §44's merge, as the one statement it has to be (§44, §53; ADR-0006;
+ * CODING_STANDARDS 4.5; #96).
+ *
+ * **Nothing is deleted and nothing is blanked.** The row keeps its own
+ * `resident_code`, its own barangay, its own field values and every audit
+ * entry ever written against it. What changes is two columns: the status the
+ * registry's reads exclude (`residentInCirculation`) and the pointer that
+ * makes the withdrawal resolvable rather than final (`findResidentOrSurvivor`).
+ * A merge that overwrote the absorbed record's values with the survivor's
+ * would destroy the very thing an auditor asks for six months later — what
+ * the other record actually said.
+ *
+ * **The two are set in one `set` clause**, which is what makes the column's
+ * check constraint satisfiable at all and "written together or not at all"
+ * structural rather than a rule to remember: there is no intermediate
+ * statement in which the status is `MERGED` and the pointer is null.
+ *
+ * It is deliberately **not** a soft delete. §47's three columns stay untouched
+ * and `deleted_at` stays null, because a merged record was not removed by
+ * anybody for a reason — it was consolidated, and §46's entry the merge writes
+ * is where that is explained. Writing `deleted_at` here would make the record
+ * answer §52's archived filter, which is the one place the registry would then
+ * show it (`residentLifecycle`).
+ *
+ * `updated_by` moves and `updated_at` moves on its own through the column's
+ * `$onUpdate`, as they do on an archive: the merge *is* a change to this row,
+ * and a "last changed by" still naming the clerk who corrected a street would
+ * be the row disagreeing with its own trail.
+ *
+ * The predicate is `actorScoped` plus the two conditions that say the record
+ * is still in circulation, for `markResidentArchived`'s reason: the update must
+ * reach exactly the row the lock reached, and a record that left circulation
+ * between the lock and this statement must match nothing rather than be merged
+ * twice. `mergeDuplicateCandidate` refuses both cases under the lock and says
+ * which; this is the statement's own answer.
+ */
+export async function markResidentMerged(
+  context: ScopedRequestContext,
+  tx: SchemaDatabase,
+  current: ResidentRecord,
+  survivorId: string,
+): Promise<ResidentRecord> {
+  const written = await tx
+    .update(residents)
+    .set({
+      status: "MERGED",
+      mergedIntoId: survivorId,
+      updatedBy: context.actorId,
+    })
+    .where(
+      actorScoped(
+        context,
+        residents,
+        eq(residents.id, current.id),
+        eq(residents.status, "ACTIVE"),
+        isNull(residents.deletedAt),
+      ),
+    )
+    .returning({ id: residents.id });
+
+  refuseUnwrittenLifecycle(written, current.id, "merge");
+
+  const merged = await findResident(context, tx, current.id);
+
+  return merged!;
+}
+
+/**
+ * Fails the transaction when §47's write matched no row.
+ *
+ * Both statements above carry a lifecycle condition beside the id, so a row
+ * whose `deleted_at` moved between the lock and the update matches nothing —
+ * and the read-back that follows would then hand the caller the *unchanged*
+ * record, which `archiveResident` and `restoreResident` would go on to append
+ * an audit entry for. §46's trail claiming a transition that did not happen is
+ * the one failure §84's transaction exists to make impossible, so the absence
+ * of a returned row is raised rather than asserted away.
+ *
+ * It is unreachable while the caller holds the row's write lock, which both do
+ * — but "unreachable" is an argument about the callers and this is the
+ * statement's own answer. A bare `Error` and not an `AppError`: there is no
+ * contract failure to report, because a caller did nothing wrong, so it is
+ * §85's `INTERNAL_ERROR` and the transaction rolls back with nothing written.
+ */
+function refuseUnwrittenLifecycle(
+  written: readonly { id: string }[],
+  id: string,
+  action: string,
+): void {
+  if (written.length === 0) {
+    throw new Error(
+      `The ${action} matched no resident: ${id} left the state its lock was taken in`,
+    );
+  }
 }

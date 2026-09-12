@@ -54,6 +54,10 @@ const RESIDENT: ResidentPayload = {
   status: "ACTIVE",
   createdAt: "2026-01-01T00:00:00.000Z",
   updatedAt: "2026-01-01T00:00:00.000Z",
+  /** §47's archival, absent — and deliberately not one of the form's fields:
+   * `ResidentFormValues` is keyed by `ResidentField`, so there is nowhere for
+   * it to go and no patch that could reach it (#97). */
+  archived: null,
   classification: {
     age: 36,
     ageGroup: "ADULT",

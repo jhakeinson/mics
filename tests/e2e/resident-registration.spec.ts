@@ -1,13 +1,15 @@
-import type { Browser, BrowserContext, Page } from "@playwright/test";
+import { randomBytes } from "node:crypto";
+
+import type { Page } from "@playwright/test";
 
 import { RESIDENT_REGISTRY_FLAG } from "../../src/modules/residents/capability";
 
 import { expect, test } from "./fixtures/tenant";
-import { platformHostname, tenantBaseUrl, withPlatformPort } from "./fixtures/base-url";
 import {
   clerkSessionConfig,
-  platformReadUrl,
-  signIn,
+  municipalityIdFor,
+  signedInAt,
+  signedInAtPlatform,
   writeMunicipalityFlag,
 } from "./fixtures/clerk-session";
 
@@ -49,9 +51,10 @@ import {
  * the Neon **dev** branch (`playwright.config.ts` reads `.env`). That is
  * accepted rather than cleaned up: §47 makes a resident soft-deleted and never
  * removed, so a "tidy up" step would be the suite exercising an archive
- * operation this phase does not have. Every record the run creates carries the
- * surname `Playwright-<timestamp>`, so they are findable and distinguishable
- * from a municipality's real data.
+ * operation this phase does not have. Every record the run creates carries a
+ * random surname no municipality uses, so they are findable and
+ * distinguishable from a municipality's real data — and from the previous
+ * run's, which is what `SURNAME` is about.
  *
  * ## What it needs, and why the nightly run does not have it
  *
@@ -113,13 +116,26 @@ const config = clerkSessionConfig(process.env);
 const employee = barangayEmployee(process.env);
 
 /**
- * A surname nobody in a municipality has, carrying the moment the run made it.
+ * A surname nobody in a municipality has — random letters, and per run rather
+ * than per test.
  *
- * Per run rather than per test, and unique rather than fixed: the dev branch
- * accumulates these, and a fixed name would make "did this run write a row"
- * unanswerable after the second run.
+ * Unique rather than fixed, because the branch accumulates these and a fixed
+ * name would make "did this run write a row" unanswerable after the second
+ * run.
+ *
+ * **Random rather than timestamped**, which it was until #93. Two surnames
+ * built from the same word and two nearby timestamps are a trigram match well
+ * over `RESIDENT_NAME_SIMILARITY_THRESHOLD`, so once §42's detection is
+ * switched on for this municipality — which `duplicate-dialog.spec.ts` does,
+ * in parallel — this journey's registration is warned about *the previous
+ * run's* resident and never reaches the record page. The dialog would be
+ * right; the surname was the problem.
  */
-const SURNAME = `Playwright-${Date.now()}`;
+const SURNAME = randomBytes(12)
+  .toString("base64url")
+  .replace(/[^A-Za-z]/g, "")
+  .padEnd(10, "x")
+  .slice(0, 10);
 
 test.describe("registering a resident", () => {
   test.skip(
@@ -140,62 +156,6 @@ test.describe("registering a resident", () => {
   /** Narrowed for the tests below; `test.skip` above is what makes them safe. */
   const session = config!;
   const employeeActor = employee!;
-
-  /** A signed-in browser on one tenant's origin. Closed by the caller. */
-  async function signedInAt(
-    browser: Browser,
-    hostname: string,
-    actor: string,
-  ): Promise<BrowserContext> {
-    const context = await browser.newContext({
-      baseURL: tenantBaseUrl(withPlatformPort(hostname, process.env)),
-    });
-    const page = await context.newPage();
-
-    await signIn(page, actor);
-    await page.close();
-
-    return context;
-  }
-
-  /** The platform's own hostname, which already carries the run's port (§8.1). */
-  async function signedInAtPlatform(browser: Browser): Promise<BrowserContext> {
-    const context = await browser.newContext({
-      baseURL: tenantBaseUrl(platformHostname(process.env)),
-    });
-    const page = await context.newPage();
-
-    await signIn(page, session.actor);
-    await page.close();
-
-    return context;
-  }
-
-  /**
-   * The tenant's id, read through the platform's own API rather than out of
-   * the database — the same reason `feature-flag-gating.spec.ts` gives: the
-   * administration surface is what governs the rollout, and reaching into a
-   * table for the id it governs would be a different test.
-   */
-  async function enabledMunicipalityId(platform: BrowserContext): Promise<string> {
-    const response = await platform.request.get(platformReadUrl("/api/municipalities"));
-
-    expect(
-      response.ok(),
-      `the platform register refused the super administrator: ${response.status()}`,
-    ).toBe(true);
-
-    const { data } = (await response.json()) as {
-      data: { domains: { municipalityId: string; hostname: string }[] };
-    };
-    const domain = data.domains.find(
-      (entry) => entry.hostname === session.enabledHostname,
-    );
-
-    expect(domain, `no municipality serves ${session.enabledHostname}`).toBeTruthy();
-
-    return domain!.municipalityId;
-  }
 
   /**
    * Picks a value out of one of the form's two selects.
@@ -245,7 +205,7 @@ test.describe("registering a resident", () => {
   test("fills the form, saves, and searches the registry for the resident", async ({
     browser,
   }) => {
-    const platform = await signedInAtPlatform(browser);
+    const platform = await signedInAtPlatform(browser, session.actor);
 
     try {
       // Switched on deliberately rather than assumed: the flag defaults off
@@ -253,7 +213,7 @@ test.describe("registering a resident", () => {
       // established (CODING_STANDARDS 5.2, §36).
       await writeMunicipalityFlag(platform, {
         key: CAPABILITY,
-        municipalityId: await enabledMunicipalityId(platform),
+        municipalityId: await municipalityIdFor(platform, session.enabledHostname),
         environment: session.environment,
         enabled: true,
       });
@@ -591,12 +551,12 @@ test.describe("registering a resident", () => {
   test("offers §52's barangay filter to a municipality-wide reader and to no barangay one", async ({
     browser,
   }) => {
-    const platform = await signedInAtPlatform(browser);
+    const platform = await signedInAtPlatform(browser, session.actor);
 
     try {
       await writeMunicipalityFlag(platform, {
         key: CAPABILITY,
-        municipalityId: await enabledMunicipalityId(platform),
+        municipalityId: await municipalityIdFor(platform, session.enabledHostname),
         environment: session.environment,
         enabled: true,
       });

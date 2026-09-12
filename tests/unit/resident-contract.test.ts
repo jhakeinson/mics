@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { residentPayload } from "@/app/api/residents/payload";
 import {
+  archiveResidentInput,
   isResidentField,
+  MAX_DELETION_REASON_LENGTH,
   registerResidentInput,
   RESIDENT_FIELDS,
   RESIDENT_NAME_FIELDS,
@@ -309,6 +311,10 @@ const RECORD: ResidentRecord = {
   status: "ACTIVE",
   createdAt: new Date("2026-01-02T03:04:05.000Z"),
   updatedAt: new Date("2026-01-02T03:04:05.000Z"),
+  /** §47's archival, absent: this record is in circulation (#97). */
+  archived: null,
+  /** §44's merge, absent: nothing has absorbed this record (#96). */
+  mergedIntoId: null,
 };
 
 /**
@@ -375,6 +381,36 @@ describe("the resident payload (§51, §73)", () => {
     expect(payload).not.toHaveProperty("normalizedPhone");
   });
 
+  it("carries §47's archival as null for a record in circulation (#97)", () => {
+    const payload = residentPayload(RECORD, visibility(true));
+
+    // `null` and not an object of nulls, and present rather than omitted: it
+    // is a fact about the record, unlike the withheld mobile number.
+    expect("archived" in payload).toBe(true);
+    expect(payload.archived).toBeNull();
+  });
+
+  it("serializes the archival's instant, and passes the reason and the archiver through", () => {
+    const payload = residentPayload(
+      {
+        ...RECORD,
+        status: "ARCHIVED",
+        archived: {
+          at: new Date("2026-03-04T05:06:07.000Z"),
+          by: "user_2barangay_one_admin",
+          reason: "Moved to Cebu City in March.",
+        },
+      },
+      visibility(true),
+    );
+
+    expect(payload.archived).toEqual({
+      at: "2026-03-04T05:06:07.000Z",
+      by: "user_2barangay_one_admin",
+      reason: "Moved to Cebu City in March.",
+    });
+  });
+
   it("serializes the timestamps, and leaves the birthday a calendar date", () => {
     const payload = residentPayload(RECORD, visibility(true));
 
@@ -383,5 +419,67 @@ describe("the resident payload (§51, §73)", () => {
     // Not an instant: a birthday with a time on it would make "who turns 18
     // today" depend on the reader's timezone (§40).
     expect(payload.dateOfBirth).toBe("1990-01-15");
+  });
+});
+
+/**
+ * §47's archive contract, which is one field and one rule (#97).
+ *
+ * The rule is the whole value of a soft delete: a record archived with a blank
+ * reason is a row nobody can later explain, which is the state §47 archives
+ * *instead of* deleting to avoid. Tested here rather than only through the
+ * route because the browser parses this same object before it sends anything,
+ * so a regression would move the refusal from the textarea to a round trip
+ * (§85, CODING_STANDARDS 1.6, 2.4).
+ */
+describe("§47's reason for archiving (#97)", () => {
+  it("accepts a reason and trims it, as every other free-text detail is trimmed", () => {
+    const parsed = archiveResidentInput.parse({ reason: "  Moved to Cebu.  " });
+
+    expect(parsed.reason).toBe("Moved to Cebu.");
+  });
+
+  const blank: [string, unknown][] = [
+    ["an empty string", ""],
+    ["whitespace only", "   \n\t "],
+    ["a missing key", undefined],
+    ["null", null],
+    ["a number", 4],
+  ];
+
+  it.each(blank)("refuses %s, and blames the field", (_label, reason) => {
+    const result = archiveResidentInput.safeParse(
+      reason === undefined ? {} : { reason },
+    );
+
+    expect(result.success).toBe(false);
+    // The field is named, which is what makes the refusal a correction a clerk
+    // can act on rather than a generic 400: `fieldMessages` puts it on the
+    // textarea and the route's log records it as an invalid path (§85).
+    expect(result.error?.issues.map((issue) => issue.path[0])).toEqual(["reason"]);
+  });
+
+  it("bounds the reason, so a pasted case file is refused rather than stored", () => {
+    const tooLong = "x".repeat(MAX_DELETION_REASON_LENGTH + 1);
+
+    expect(archiveResidentInput.safeParse({ reason: tooLong }).success).toBe(false);
+    expect(
+      archiveResidentInput.safeParse({ reason: "x".repeat(MAX_DELETION_REASON_LENGTH) })
+        .success,
+    ).toBe(true);
+  });
+
+  it("has no field for anything but the reason", () => {
+    const parsed = archiveResidentInput.parse({
+      reason: "Moved away",
+      // Stripped, like the three the edit contract strips: the record is named
+      // by the path and its municipality and barangay are not a caller's to
+      // supply (§14, §22.1, CODING_STANDARDS 1.1).
+      municipalityId: "0192f0e1-4c2a-7f3b-8a11-00000000000c",
+      status: "MERGED",
+      deletedAt: "2026-01-01T00:00:00.000Z",
+    });
+
+    expect(Object.keys(parsed)).toEqual(["reason"]);
   });
 });

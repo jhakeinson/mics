@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 
 import type { SchemaDatabase } from "@/db/client";
 import { residentCodeCounters, residents } from "@/db/schema";
+import { uuidV7 } from "@/lib/utils/uuid";
 import { formatResidentCode } from "@/modules/residents/resident-code";
 import {
   normalizePhone,
@@ -256,11 +257,43 @@ export async function populateRegistry(
   }
 
   const random = generator(seed);
+  /*
+    §44's merged flag is drawn from its own stream, and that is not a style
+    choice (#91).
+
+    Every field below comes off `random()` in a fixed order, so one extra draw
+    per row inside that loop shifts the whole sequence and re-rolls the entire
+    population — different names, different addresses, different barangays, a
+    different set of rows for §51's term to match. The plans measured here would
+    then differ from the recorded ones for a reason that has nothing to do with
+    any query. A second generator, seeded off the first, leaves the population
+    exactly the population #80 and #81 measured and only re-labels a few of its
+    rows.
+  */
+  const mergedRandom = generator(seed ^ 0x9e3779b9);
   const today = Math.floor(Date.parse(`${SCALE_AS_OF}T00:00:00Z`) / 86_400_000);
   const oldest = Math.floor(
     Date.parse(`${OLDEST_BIRTH_YEAR}-01-01T00:00:00Z`) / 86_400_000,
   );
   const span = today - oldest;
+
+  /*
+    The survivor a merged row points at (#96).
+
+    `residents_merged_into_id_status` makes the pointer and the status one
+    fact, so a merged row written with a null pointer is a row the table
+    refuses — the population cannot label a row `MERGED` without saying what it
+    was merged into. This carries the most recent **active** row, which is a
+    resident of the same municipality and therefore satisfies the composite
+    reference, and which is in an earlier batch or earlier in the same
+    statement: PostgreSQL checks a foreign key at the end of the statement that
+    wrote the row, so a reference to a row of the same `INSERT` is satisfied.
+
+    It is `null` only before the first active row exists, which suppresses the
+    merged label for those few rows rather than skipping them — the population
+    is the one #80 and #81 measured and nothing here re-rolls it.
+  */
+  let lastActiveId: string | null = null;
 
   for (let written = 0; written < count; written += BATCH_SIZE) {
     const rows = [];
@@ -287,6 +320,21 @@ export async function populateRegistry(
       */
       const archived = random() < 0.03;
       /*
+        §44's merged minority — smaller still, and drawn from what is left after
+        the archived, because the two states are exclusive (#91).
+
+        Its job here is the same as the archived rows' and is not interchangeable
+        with them: an archived row is soft-deleted, so it is excluded by
+        `deleted_at is null` whatever the status says, and a population of only
+        those would let a lifecycle predicate that had quietly lost its §44
+        clause produce the same counts and the same plans. These rows are the
+        ones **only** the status test removes, so they are what makes
+        `residents_municipality_id_barangay_id_in_circulation_idx` a partial
+        index that excludes something — and what would show #91's exclusion
+        coming back out.
+      */
+      const merged = !archived && mergedRandom() < 0.01 && lastActiveId !== null;
+      /*
         Registration and update instants spread over three years, so §52's date
         ranges narrow to something. `updatedAt` is at or after `createdAt`,
         which is the only ordering the columns can actually be in.
@@ -299,7 +347,21 @@ export async function populateRegistry(
         createdAt.getTime() + Math.floor(random() * 200) * 86_400_000,
       );
 
+      /*
+        Generated here rather than left to the column's `$defaultFn`, because a
+        merged row has to be able to name one: the pointer is a row that
+        already exists, so the ids have to be known before the batch is sent.
+        The same `uuidV7` the column would have used, so nothing about the rows
+        or their ordering changes.
+      */
+      const id = uuidV7();
+
+      if (!archived && !merged) {
+        lastActiveId = id;
+      }
+
       rows.push({
+        id,
         municipalityId,
         barangayId: pick(random, barangayIds),
         residentCode: formatResidentCode(n + 1),
@@ -324,11 +386,29 @@ export async function populateRegistry(
           suffix,
         }),
         normalizedPhone: normalizePhone(mobileNumber),
-        status: archived ? ("ARCHIVED" as const) : ("ACTIVE" as const),
+        status: archived
+          ? ("ARCHIVED" as const)
+          : merged
+            ? ("MERGED" as const)
+            : ("ACTIVE" as const),
         createdAt,
         updatedAt,
+        /*
+          Only the archived carry them, and that is the case #91 is about rather
+          than an omission: §44's merge leaves the absorbed record whole and
+          traceable, so a merged row's `deleted_at` is null and the soft-delete
+          exclusion does not touch it (`residentInCirculation`).
+        */
         deletedAt: archived ? updatedAt : null,
         deletionReason: archived ? "Moved out of the barangay" : null,
+        /*
+          §44's survivor, written with the status and never without it (#96).
+          Which record it is does not matter to a plan — no query here reads
+          this column — but that a merged row *has* one is the table's own rule,
+          and a fixture that could not satisfy it would be a fixture that had
+          stopped describing the registry.
+        */
+        mergedIntoId: merged ? lastActiveId : null,
       });
     }
 
