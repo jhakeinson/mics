@@ -25,7 +25,7 @@ const pageSchema = z.object({
 });
 
 export const GET = apiRoute(async (context, request) => {
-  const scoped = await requireAuditReader(context);
+  const scoped = requireAuditReader(context);
 
   // Unknown parameters are dropped rather than rejected — zod strips what the
   // schema does not name. A `municipalityId` a caller appends is one of them.

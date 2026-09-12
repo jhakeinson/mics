@@ -6,7 +6,6 @@ import type { SchemaDatabase } from "@/db/client";
 import {
   auditLogs,
   barangays,
-  featureFlags,
   municipalities,
   systemSettings,
   users,
@@ -96,7 +95,6 @@ vi.mock("@clerk/nextjs/server", async (importOriginal) => {
 const { db: appDb, closeClient } = await import("@/db/client");
 const { seed, DEMO_MUNICIPALITIES } = await import("@/db/seed");
 const { writeAuditLog, findAuditLog, listAuditLogs } = await import("@/modules/audit");
-const { AUDIT_HISTORY_FLAG } = await import("@/modules/reports");
 const { trustedRequestHeaders } = await import("@/proxy");
 const { currentScopeKey } = await import("@/lib/api/server-fetch");
 const { SCOPE_KEY_PARAM, computeScopeKey } = await import("@/lib/api/scope-key");
@@ -296,17 +294,6 @@ beforeAll(async () => {
     sql`truncate table ${municipalities}, ${auditLogs}, ${systemSettings} cascade`,
   );
   await seed(db);
-
-  // The audit trail is gated on a capability from #54, and the seed leaves
-  // every flag off (CODING_STANDARDS 5.2). This suite is about *tenancy* — who
-  // reaches whose rows — so the capability is switched on platform-wide for
-  // both municipalities and every refusal below is one the flag did not lift.
-  // That the gate itself refuses is
-  // `tests/integration/feature-flag-gating.test.ts`.
-  await db
-    .update(featureFlags)
-    .set({ enabled: true })
-    .where(eq(featureFlags.key, AUDIT_HISTORY_FLAG));
 
   const psgcCodes = DEMO_MUNICIPALITIES.map((demo) => demo.municipality.psgcCode);
 

@@ -1,6 +1,6 @@
 import type { Browser, BrowserContext } from "@playwright/test";
 
-import { AUDIT_HISTORY_FLAG } from "../../src/modules/reports/capability";
+import { ADVANCED_REPORTS_FLAG } from "../../src/modules/reports/capability";
 
 import { expect, test } from "./fixtures/tenant";
 import { platformHostname, tenantBaseUrl, withPlatformPort } from "./fixtures/base-url";
@@ -62,7 +62,7 @@ import {
  * which would pull the database client into the harness (CODING_STANDARDS 6.6
  * is about the browser bundle; the reason is the same one).
  */
-const CAPABILITY = AUDIT_HISTORY_FLAG;
+const CAPABILITY = ADVANCED_REPORTS_FLAG;
 
 /** The gated surface, and the panel it renders only when the capability is on. */
 const SURFACE = "/reports";

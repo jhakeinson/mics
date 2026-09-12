@@ -64,6 +64,13 @@ at the same two functions, and when Phase 8 builds the audit history view and
 Phase 10 the reports, the gate moves to whichever key §88 gives them. The seam
 does not move.
 
+(Phase 8 took the gate off the audit trail rather than moving it — ADR-0023, and
+the accepted consequence in the paragraph above no longer holds: §46's trail is
+ungated and answers to `org:audit:read` and the actor's scope alone. Nothing else
+in this decision changed. `advanced_reports` still gates `/reports` and its
+panel, and the route-handler demonstration moved to `duplicate_detection` and the
+duplicate queue, which is still gated end to end.)
+
 The gated read is not cached. ADR-0004's scope key covers the tenant, the
 actor's role, their permissions and their scope — not the capability's state —
 so an entry written while the flag was on would outlive the write that turned it

@@ -27,7 +27,7 @@ const idSchema = z.uuid();
 
 export const GET = apiRoute(
   async (context, _request, routeContext: RouteContext<"/api/audit-logs/[id]">) => {
-    const scoped = await requireAuditReader(context);
+    const scoped = requireAuditReader(context);
 
     const id = idSchema.parse((await routeContext.params).id);
     const entry = await findAuditLog(scoped, db, id);

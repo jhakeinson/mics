@@ -5,7 +5,6 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import {
   auditLogs,
   barangays,
-  featureFlags,
   municipalities,
   systemSettings,
   users,
@@ -183,7 +182,6 @@ type MaybeScope = import("@/lib/auth/scope").MaybeScope;
 type ScopedRequestContext = import("@/lib/auth/tenant-request-context").ScopedRequestContext;
 type TenantRequestContext = import("@/lib/auth/tenant-request-context").TenantRequestContext;
 const { writeAuditLog } = await import("@/modules/audit");
-const { AUDIT_HISTORY_FLAG } = await import("@/modules/reports");
 const { uuidV7 } = await import("@/lib/utils/uuid");
 const { GET: AUDIT_LIST } = await import("@/app/api/audit-logs/route");
 const { GET: AUDIT_READ } = await import("@/app/api/audit-logs/[id]/route");
@@ -891,16 +889,6 @@ beforeAll(async () => {
       return row!.id;
     }),
   );
-
-  // The audit trail is gated on §54's capability, and the seed leaves every
-  // flag off (CODING_STANDARDS 5.2). This file is about *authorization*, so the
-  // capability is switched on platform-wide and every refusal below is one the
-  // flag did not lift — that the gate itself refuses is
-  // `tests/integration/feature-flag-gating.test.ts`.
-  await db
-    .update(featureFlags)
-    .set({ enabled: true })
-    .where(eq(featureFlags.key, AUDIT_HISTORY_FLAG));
 });
 
 beforeEach(async () => {
