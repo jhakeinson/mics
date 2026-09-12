@@ -36,10 +36,13 @@ export {
 } from "./contract";
 export { writeAuditLog, type AuditEvent } from "./writer";
 export {
+  auditTrailConditions,
   findAuditLog,
+  listAuditActors,
   listAuditLogs,
   listEntityAuditLogs,
   type AuditActor,
+  type AuditActorOption,
   type AuditEntityHistory,
   type AuditEntry,
   type AuditLogPage,

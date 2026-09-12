@@ -1,5 +1,5 @@
 import { hasPermission } from "@/lib/authorization/permissions";
-import type { AuditEntry } from "@/modules/audit";
+import type { AuditActorOption, AuditEntry } from "@/modules/audit";
 // The narrow file rather than the barrel: the rendering is pure, and reaching
 // it through `@/modules/audit` would pull the repository and the database
 // client into a module whose whole job is to be a pure mapper.
@@ -111,4 +111,45 @@ export type AuditTrailPayload = {
   total: number;
   limit: number;
   offset: number;
+  /**
+   * §46's actor filter's value set — who appears in *this* reader's trail
+   * (#107).
+   *
+   * Answered by the endpoint rather than read from a roster route, for the
+   * reason `listAuditActors` gives: §21.3 grants `org:audit:read` to an actor
+   * who may hold no `org:user:read`, so the staff list is not theirs to see and
+   * the people who acted in their own scoped trail are. Sending it beside the
+   * page is what keeps the two answers to "who is in this trail" from
+   * disagreeing — the options come from the same predicate the entries did.
+   */
+  actors: AuditActorOptionPayload[];
+  /**
+   * §46's barangay filter's options — this municipality's units, and empty for
+   * a reader whose scope is already one of them.
+   *
+   * Empty rather than absent, and empty for a barangay-scoped reader on the
+   * *screen's* account rather than the repository's: `auditBarangayFilter`
+   * `and`s the filter on for everybody, so naming another unit is answered with
+   * no entries whoever asks. Withholding the options is the UX half of that —
+   * a control whose every value but one answers with nothing is not a control
+   * (CODING_STANDARDS 1.6).
+   */
+  barangays: AuditFilterBarangayPayload[];
+};
+
+/**
+ * One option of §46's actor filter, on the wire (#107).
+ *
+ * `AuditActorOption`'s two kinds, unchanged: the screen turns each into the
+ * tagged value the address carries (`auditActorFilterValue`) rather than
+ * receiving a pre-built string, so the payload says what an option *is* and the
+ * contract stays the one place that knows how it is spelled.
+ */
+export type AuditActorOptionPayload = AuditActorOption;
+
+/** One option of §46's barangay filter: the id the address carries and the
+ * name a person reads. */
+export type AuditFilterBarangayPayload = {
+  id: string;
+  name: string;
 };

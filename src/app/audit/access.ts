@@ -24,12 +24,40 @@ import { resolveRequestContext } from "@/modules/auth";
  * anything about a municipality from which page they were served (§15,
  * CODING_STANDARDS 7.2), so both collapse into the same answer.
  */
-export async function auditViewerAccess(): Promise<{ readable: boolean } | null> {
+export async function auditViewerAccess(): Promise<AuditViewerAccess | null> {
   const resolution = await resolveRequestContext();
 
   if (resolution.kind !== "RESOLVED" || !isTenantRequestContext(resolution.context)) {
     return null;
   }
 
-  return { readable: mayReadAuditHistory(resolution.context) };
+  return {
+    readable: mayReadAuditHistory(resolution.context),
+    municipalityWide: resolution.context.scope?.kind === "MUNICIPALITY",
+  };
 }
+
+export type AuditViewerAccess = {
+  /** Whether §21.3's grant and §22.1's scope are both there — the pairing the
+   * route behind the page requires of the same reader. */
+  readonly readable: boolean;
+  /**
+   * Whether their scope is the whole municipality, and therefore whether §46's
+   * barangay filter is a control that means anything to them (§22.1, §61;
+   * #107).
+   *
+   * Not a permission and not paired with one, which is why it sits apart from
+   * `readable`: it is the *scope* half of authorization on its own
+   * (CODING_STANDARDS 1.3), and what it decides is whether a selector is
+   * rendered. A barangay-scoped reader would be offered a control whose every
+   * value but one answers with nothing, because `auditBarangayFilter` `and`s
+   * the filter on top of their scope rather than replacing it — which is the
+   * enforcement, here as everywhere (CODING_STANDARDS 1.6).
+   *
+   * `?.` because a context with no scope at all is possible in the type and is
+   * already `readable: false` by `mayReadAuditHistory`'s own second clause;
+   * spelling it here keeps the two answers from depending on each other's
+   * order.
+   */
+  readonly municipalityWide: boolean;
+};
