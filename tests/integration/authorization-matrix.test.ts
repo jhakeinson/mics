@@ -812,7 +812,12 @@ async function rebuildBarangays(): Promise<void> {
 
 /** Audit rows written through the real writer, so the denials run on real rows. */
 async function rebuildAuditTrail(): Promise<void> {
-  await db.delete(auditLogs);
+  // `truncate` rather than `delete`: the trail is append-only in the database
+  // as well as in the code, and a `delete` is refused by the trigger
+  // `0018_audit_logs_append_only.sql` puts on the table (#109,
+  // CODING_STANDARDS 4.6). Resetting a fixture is the one thing `TRUNCATE` is
+  // deliberately still allowed to do.
+  await db.execute(sql`truncate table ${auditLogs} cascade`);
 
   const write = (municipalityId: string, action: string, barangayId: string | null) =>
     writeAuditLog(

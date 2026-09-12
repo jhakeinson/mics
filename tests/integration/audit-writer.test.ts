@@ -1,6 +1,3 @@
-import { readdir, readFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
-
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 
@@ -156,6 +153,12 @@ describe("writeAuditLog", () => {
   });
 });
 
+/**
+ * The reader's half of append-only: a correction is a further row. That no
+ * *path* exists to write anything else is `tests/unit/audit-append-only-
+ * contract.test.ts`, and that the database refuses one anyway is
+ * `tests/integration/audit-append-only.test.ts` (#109).
+ */
 describe("the audit trail is append-only (CODING_STANDARDS 4.6, §46)", () => {
   it("appends a correction as a further row, leaving the first one untouched", async () => {
     const municipality = await insertMunicipality();
@@ -181,15 +184,6 @@ describe("the audit trail is append-only (CODING_STANDARDS 4.6, §46)", () => {
     expect(rows.find((row) => row.id === first.id)).toEqual(first);
   });
 
-  it("has no application path that updates or deletes an existing row", async () => {
-    const offenders = await sourceFilesMatching(
-      /\.(?:update|delete)\s*\(\s*auditLogs\b/,
-      /\b(?:update|delete)\s+(?:from\s+)?"?audit_logs"?/i,
-    );
-
-    expect(offenders).toEqual([]);
-  });
-
   it("refuses to let a tenant's removal take its audit rows with it", async () => {
     const municipality = await insertMunicipality();
 
@@ -210,28 +204,3 @@ describe("the audit trail is append-only (CODING_STANDARDS 4.6, §46)", () => {
     expect(await db.select().from(auditLogs)).toHaveLength(1);
   });
 });
-
-const SOURCE_ROOT = fileURLToPath(new URL("../../src", import.meta.url));
-
-/**
- * The append-only rule is about paths that exist, not about one call site, so
- * it is asserted over the whole of `src/` rather than over this module alone.
- * A future ticket that reaches for `db.update(auditLogs)` anywhere fails here.
- */
-async function sourceFilesMatching(...patterns: RegExp[]): Promise<string[]> {
-  const entries = await readdir(SOURCE_ROOT, { recursive: true, withFileTypes: true });
-  const offenders: string[] = [];
-
-  for (const entry of entries) {
-    if (!entry.isFile() || !/\.(ts|tsx|sql)$/.test(entry.name)) continue;
-
-    const path = `${entry.parentPath}/${entry.name}`;
-    const source = await readFile(path, "utf8");
-
-    if (patterns.some((pattern) => pattern.test(source))) {
-      offenders.push(path.slice(SOURCE_ROOT.length + 1));
-    }
-  }
-
-  return offenders.sort();
-}
