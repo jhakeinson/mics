@@ -19,7 +19,7 @@ import { RESIDENT_REGISTRY_FLAG } from "@/modules/residents/capability";
  * already been sent.
  *
  * **The viewer does not manufacture a URL it has not established the reader
- * can follow.** Three things have to be true before one is put on the wire:
+ * can follow.** Four things have to be true before one is put on the wire:
  *
  * 1. There is a surface in this application that shows that record. For most
  *    of §46's eleven entity types there is not, and those entries are
@@ -32,12 +32,12 @@ import { RESIDENT_REGISTRY_FLAG } from "@/modules/residents/capability";
  *    `org:user:read`, so a `user.assigned` entry offers them no link where it
  *    offers a municipal administrator one — which is §21.3 showing through
  *    rather than a rule invented here.
- * 3. The municipality *has* that surface. §33's gate is a separate question
- *    from §21.3's grant and is asked separately (CODING_STANDARDS 1.5): a
- *    tenant without `resident_registry` has no `/residents/[id]` at all, for
- *    anybody, and the trail still holds the `resident.*` entries written while
- *    it did — so without this check the viewer would offer a page of links
- *    that every one of them 404s.
+ * 3. That surface is *there* for them. §33's gate is a separate question from
+ *    §21.3's grant and is asked separately (CODING_STANDARDS 1.5): a tenant
+ *    without `resident_registry` has no `/residents/[id]` at all, and the
+ *    trail still holds the `resident.*` entries written while it did. Without
+ *    this the viewer would offer such a municipality a page of links every one
+ *    of which answers 404.
  * 4. The subject is still there, where the surface would be showing that
  *    particular record. A name that did not resolve means the row is gone, or
  *    belongs to another tenant, or is outside this reader's scope, and all
@@ -52,7 +52,7 @@ import { RESIDENT_REGISTRY_FLAG } from "@/modules/residents/capability";
 
 /**
  * Who the entry is being serialised for, as the two questions a link asks
- * about them: what they hold, and what their municipality has.
+ * about them: what they hold, and what is there for them to open.
  *
  * One object rather than two arguments because both are facts about the
  * request that are resolved *once* and then used per entry — the capabilities
@@ -63,8 +63,11 @@ export type AuditReader = {
   /** The reader's own context, for §21.3's grants and §22's scope. */
   readonly context: RequestContext;
   /**
-   * The §33 capabilities this municipality has, of the ones a link depends on
-   * — `AUDIT_LINK_CAPABILITIES` below, and nothing wider.
+   * The §33 capabilities available *to this reader* — their municipality's,
+   * narrowed by §27's role targeting, which is part of the evaluation. Only
+   * the ones a link depends on (`AUDIT_LINK_CAPABILITIES` below) and nothing
+   * wider, and per request rather than per tenant; `./reader.ts` says why that
+   * distinction is load-bearing.
    */
   readonly capabilities: ReadonlySet<FeatureFlagKey>;
 };

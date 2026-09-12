@@ -132,16 +132,20 @@ const ENVIRONMENT = "test";
  * municipality with a registry is a state a case has to ask for — and a
  * municipality without one is the state a case gets for free.
  */
-function capability(municipalityId: string, enabled: boolean) {
-  featureFlagRowCache.clear();
-
-  return db
+async function capability(municipalityId: string, enabled: boolean): Promise<void> {
+  await db
     .insert(featureFlags)
     .values({ key: RESIDENT_REGISTRY_FLAG, municipalityId, environment: ENVIRONMENT, enabled })
     .onConflictDoUpdate({
       target: [featureFlags.key, featureFlags.municipalityId, featureFlags.environment],
       set: { enabled },
     });
+
+  // *After* the write has landed, and that order is the whole of it: the cache
+  // is a process-wide read-through, so clearing it first leaves a window in
+  // which anything reading a flag repopulates it from the pre-write state and
+  // keeps that answer for the rest of the file.
+  featureFlagRowCache.clear();
 }
 
 const READER_CLERK_ID = "user_2reader";

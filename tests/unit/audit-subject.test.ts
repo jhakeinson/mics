@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { auditSubjectPayload, type AuditReader } from "@/app/api/audit-logs/subject";
 import type { RequestContext } from "@/lib/auth/request-context";
 import type { MaybeScope } from "@/lib/auth/scope";
+import type { FeatureFlagKey } from "@/lib/feature-flags/registry";
 import { AUDIT_ENTITY_TYPES } from "@/modules/audit/contract";
 import { RESIDENT_REGISTRY_FLAG } from "@/modules/residents/capability";
 import { permissionsForRole } from "@/lib/authorization/role-matrix";
@@ -40,7 +41,9 @@ const OWN_BARANGAY: MaybeScope = { kind: "BARANGAY", barangayId: BARANGAY_ID };
  */
 function reader(
   role: "org:municipal_admin" | "org:municipal_employee" | "org:barangay_admin",
-  capabilities: readonly string[] = [RESIDENT_REGISTRY_FLAG],
+  // The registry's own key type, so a misspelling is a compile error rather
+  // than a case that passes by landing in the "capability absent" branch.
+  capabilities: readonly FeatureFlagKey[] = [RESIDENT_REGISTRY_FLAG],
 ): AuditReader {
   const context: RequestContext = {
     municipalityId: MUNICIPALITY_ID,
@@ -55,7 +58,7 @@ function reader(
     userAgent: null,
   };
 
-  return { context, capabilities: new Set(capabilities as never[]) };
+  return { context, capabilities: new Set(capabilities) };
 }
 
 const entry = (entityType: string, entityId: string | null = null) => ({

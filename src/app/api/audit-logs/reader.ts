@@ -9,10 +9,18 @@ import { AUDIT_LINK_CAPABILITIES, type AuditReader } from "./subject";
  * once (ticket 106).
  *
  * The grants are already on the context; the capabilities are not, and reading
- * them is an `await`. That is the whole reason this exists: a link's
- * §33 question — *does this municipality have that page at all* — would
- * otherwise be asked inside the `map` that serialises a page, once per entry,
- * for an answer that is the same for all of them.
+ * them is an `await`. That is the whole reason this exists: a link's §33
+ * question — *is that page there, for this reader* — would otherwise be asked
+ * inside the `map` that serialises a page, once per entry, for an answer that
+ * is the same for all of them.
+ *
+ * **The answer is the reader's and not the municipality's**, and the
+ * difference matters to anyone tempted to cache it. §27's role targeting is
+ * part of the evaluation (`resolveFeatureFlag`), so a flag targeted at some
+ * roles is enabled for one member of a municipality and not for another. An
+ * `AuditReader` is therefore built per request, from the request's own
+ * context, and must never be hoisted to something keyed by the tenant —
+ * which would hand a link to a role the capability is not targeted at.
  *
  * It asks about `AUDIT_LINK_CAPABILITIES` and nothing wider, which is derived
  * from the link map rather than listed here: a capability nothing links
