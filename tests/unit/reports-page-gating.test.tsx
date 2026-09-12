@@ -101,7 +101,8 @@ const ENTRY: AuditEntryPayload = {
   entityType: "municipality",
   entityId: SAN_ROQUE_ID,
   action: "municipality.updated",
-  actorId: null,
+  // A Phase 3 entry's shape: a role, and no user row to resolve (#103).
+  actor: { kind: "ROLE_ONLY" },
   actorRole: "org:municipal_admin",
   barangayId: null,
   correlationId: "3f2504e0-4f89-41d3-9a0c-0305e82c3339",

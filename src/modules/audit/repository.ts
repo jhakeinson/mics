@@ -1,9 +1,12 @@
-import { desc, eq } from "drizzle-orm";
+import { desc, eq, type SQL } from "drizzle-orm";
 
 import type { SchemaDatabase } from "@/db/client";
-import { auditLogs } from "@/db/schema";
-import { actorScoped } from "@/db/tenant-scope";
-import type { ScopedRequestContext } from "@/lib/auth/tenant-request-context";
+import { auditLogs, users, type UserStatus } from "@/db/schema";
+import { actorScoped, tenantOwned } from "@/db/tenant-scope";
+import type {
+  ScopedRequestContext,
+  TenantRequestContext,
+} from "@/lib/auth/tenant-request-context";
 
 /**
  * Reading the tenant's audit trail (PRD §46).
@@ -29,36 +32,190 @@ import type { ScopedRequestContext } from "@/lib/auth/tenant-request-context";
  */
 
 /**
+ * Who acted, as far as this tenant can honestly say (§46, #103).
+ *
+ * Three cases and no fourth, because `audit_logs.actor_id` answers three
+ * different questions with a nullable uuid and a reader has to tell them
+ * apart. A discriminated union rather than a nullable identifier: a renderer
+ * that forgets a case is a compile error, and there is no shape in which an
+ * unresolved actor can be printed as an empty name.
+ *
+ * `USER` carries `clerkUserId` and not a name, which is the whole of what the
+ * mirror knows. §16.2 mirrors Clerk's assertions about a *membership*; the
+ * person's name and email are Clerk's own user record and this table has never
+ * held them, which is why §56's staff list shows the same identifier and says
+ * so at `src/app/settings/users/user-table.tsx`. Resolving a name here would
+ * mean a Clerk API call per page of history, and the entry would still be
+ * unattributable for anyone Clerk has since deleted.
+ *
+ * `status` and `barangayId` come from the mirror row as it stands *now* —
+ * unlike `AuditEntry.actorRole`, which is the row's own snapshot. That is the
+ * correct reading of each: the role is what §46 asks to be preserved, while
+ * "this account has since been deactivated" is a fact about the account today
+ * and is exactly what a reader of an old entry wants to be told (§56.2).
+ */
+export type AuditActor =
+  /** The row named a user, and this tenant's mirror has them. */
+  | {
+      readonly kind: "USER";
+      readonly id: string;
+      readonly clerkUserId: string;
+      readonly barangayId: string | null;
+      readonly status: UserStatus;
+    }
+  /**
+   * A person acted and the row records only the role they held.
+   *
+   * Two populations arrive here and the reader is told the same thing about
+   * both, because it is the same thing. Every writer before Phase 5 left
+   * `actor_id` null — Phase 3's `branding.updated` rows are a real population
+   * of that shape — and they cannot be backfilled, because the Clerk id was
+   * never recorded on the row. And an `actor_id` that resolves to nothing in
+   * *this* tenant lands here too: the column carries no foreign key, so a bad
+   * backfill or a bug elsewhere could name another municipality's user, and
+   * the resolution below is inside the tenant predicate precisely so that such
+   * an id yields no one rather than a stranger (§15, §79,
+   * CODING_STANDARDS 7.2).
+   *
+   * The role itself is on the entry, not here: it is recorded whether or not
+   * an actor resolved, so duplicating it into one branch of this union would
+   * be the copy that drifts.
+   */
+  | { readonly kind: "ROLE_ONLY" }
+  /**
+   * Nobody acted — a webhook, a job, the system itself (§37). The row has
+   * neither an actor nor a role, so there is nothing to attribute and the
+   * reader says so rather than reporting an unknown user.
+   */
+  | { readonly kind: "SYSTEM" };
+
+/**
  * One audit event, as this phase reports it.
  *
  * `previousValues` and `newValues` are deliberately not projected. §46's diff
  * of a resident *is* resident data (§73), and how it is shown belongs to
  * Phase 8's history view; the columns are written and none of this phase's
  * callers has a reason to read them.
+ *
+ * `actorRole` is the row's own column and is never looked up. §46 wants the
+ * role the actor held *at the time*, which is why `audit_logs.actor_role` is
+ * text rather than a reference to a mutable role — see that column's comment.
+ * Reading it off `users.role` through the join below would silently rewrite
+ * every old entry each time somebody is promoted, which is the bug the column
+ * exists to prevent (#103).
  */
 export type AuditEntry = {
   id: string;
   entityType: string;
   entityId: string | null;
   action: string;
-  actorId: string | null;
+  actor: AuditActor;
   actorRole: string | null;
   barangayId: string | null;
   correlationId: string | null;
   createdAt: Date;
 };
 
+/**
+ * The projection both reads share: the entry's own columns, and the mirror's
+ * answer about its actor.
+ *
+ * `actorId` is not among them. A primary key is what #103 is replacing — a
+ * reader identifies a person, and a uuid that may name nobody reachable is not
+ * one. The union above is built from whether the join matched, so the raw
+ * column has no consumer left.
+ */
 const ENTRY_COLUMNS = {
   id: auditLogs.id,
   entityType: auditLogs.entityType,
   entityId: auditLogs.entityId,
   action: auditLogs.action,
-  actorId: auditLogs.actorId,
   actorRole: auditLogs.actorRole,
   barangayId: auditLogs.barangayId,
   correlationId: auditLogs.correlationId,
   createdAt: auditLogs.createdAt,
+  actorUserId: users.id,
+  actorClerkUserId: users.clerkUserId,
+  actorBarangayId: users.barangayId,
+  actorStatus: users.status,
 };
+
+/** One row as the join returns it, before the union is derived from it. */
+type EntryRow = Omit<AuditEntry, "actor"> & {
+  actorUserId: string | null;
+  actorClerkUserId: string | null;
+  actorBarangayId: string | null;
+  actorStatus: UserStatus | null;
+};
+
+/**
+ * The join that resolves an entry's actor — the whole of #103's "within the
+ * same tenant predicate that produced the entries".
+ *
+ * `tenantOwned` and never a bare `eq(users.id, …)`, because `audit_logs` has no
+ * foreign key to `users` and so an `actor_id` naming another municipality's
+ * member is a row the database would happily store. Carrying the predicate in
+ * the `on` clause is what makes such an id resolve to nothing instead of to a
+ * stranger, and it is the predicate from `@/db/tenant-scope` rather than one
+ * written here (§61, CODING_STANDARDS 1.2).
+ *
+ * `tenantOwned` and not `actorScoped`, which is the deliberate half. The
+ * *entries* are narrowed by the reader's scope — that is the `where` below.
+ * The actor is a different question: a municipal administrator has no
+ * barangay, so resolving through the reader's barangay predicate would leave
+ * every entry they wrote anonymous to the barangay staff reading their own
+ * records. `listMunicipalityUsers` joins the actor's barangay the same way,
+ * for the same reason.
+ *
+ * A `left` join, so an entry with no actor is reported rather than dropped —
+ * §46's null `actor_id` is the ordinary case, not corruption. `users.id` is
+ * the primary key, so the join matches at most once and cannot multiply a
+ * page's rows.
+ */
+function actorOfEntry(context: TenantRequestContext): SQL {
+  return tenantOwned(context, users, eq(users.id, auditLogs.actorId));
+}
+
+/**
+ * The union, read off whether the join matched and whether the row recorded a
+ * role.
+ *
+ * Pure, and the only place the three cases are decided, so the list route and
+ * the single-entry route cannot answer the same row differently.
+ */
+function actorOf(row: EntryRow): AuditActor {
+  if (row.actorUserId !== null && row.actorClerkUserId !== null && row.actorStatus !== null) {
+    return {
+      kind: "USER",
+      id: row.actorUserId,
+      clerkUserId: row.actorClerkUserId,
+      barangayId: row.actorBarangayId,
+      status: row.actorStatus,
+    };
+  }
+
+  return row.actorRole === null ? { kind: "SYSTEM" } : { kind: "ROLE_ONLY" };
+}
+
+/**
+ * Field by field rather than by spreading the row and dropping the join's
+ * columns: the entry is what a route serializes, so the four columns the
+ * resolution selected must not be able to reach the wire by being forgotten in
+ * a rest pattern.
+ */
+function toEntry(row: EntryRow): AuditEntry {
+  return {
+    id: row.id,
+    entityType: row.entityType,
+    entityId: row.entityId,
+    action: row.action,
+    actor: actorOf(row),
+    actorRole: row.actorRole,
+    barangayId: row.barangayId,
+    correlationId: row.correlationId,
+    createdAt: row.createdAt,
+  };
+}
 
 export const DEFAULT_PAGE_SIZE = 20;
 
@@ -87,9 +244,13 @@ export async function listAuditLogs(
   db: SchemaDatabase,
   page: AuditLogPage,
 ): Promise<AuditEntry[]> {
-  return db
+  const rows = await db
     .select(ENTRY_COLUMNS)
     .from(auditLogs)
+    // Once for the page, not once per entry (#103): the resolution is part of
+    // the statement that produced the rows, so a page of a hundred entries
+    // costs the same one round trip a page of one does.
+    .leftJoin(users, actorOfEntry(context))
     .where(actorScoped(context, auditLogs))
     .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id))
     // Re-applied rather than trusted from the boundary, which is the one place
@@ -98,6 +259,8 @@ export async function listAuditLogs(
     // a report job, a later module — has no zod schema between it and here.
     .limit(Math.min(page.limit, MAX_PAGE_SIZE))
     .offset(page.offset);
+
+  return rows.map(toEntry);
 }
 
 /**
@@ -113,11 +276,12 @@ export async function findAuditLog(
   db: SchemaDatabase,
   id: string,
 ): Promise<AuditEntry | null> {
-  const [entry] = await db
+  const [row] = await db
     .select(ENTRY_COLUMNS)
     .from(auditLogs)
+    .leftJoin(users, actorOfEntry(context))
     .where(actorScoped(context, auditLogs, eq(auditLogs.id, id)))
     .limit(1);
 
-  return entry ?? null;
+  return row ? toEntry(row) : null;
 }

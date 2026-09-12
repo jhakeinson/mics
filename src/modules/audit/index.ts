@@ -12,6 +12,7 @@ export {
   listAuditLogs,
   DEFAULT_PAGE_SIZE,
   MAX_PAGE_SIZE,
+  type AuditActor,
   type AuditEntry,
   type AuditLogPage,
 } from "./repository";
