@@ -4,7 +4,7 @@ import type { AuditEntry } from "@/modules/audit";
 import { renderAuditChanges } from "@/modules/audit/contract";
 
 import type { AuditEntryPayload } from "../../audit-logs/payload";
-import { platformAuditSubjectPayload, type PlatformAuditReader } from "./subject";
+import { platformAuditSubjectPayload } from "./subject";
 
 /**
  * One platform-scoped audit event on the wire (§46, §21.4; #108).
@@ -15,6 +15,12 @@ import { platformAuditSubjectPayload, type PlatformAuditReader } from "./subject
  * and there is no second renderer to say something different about the same
  * kind of row. The two mappers differ only in the two things that genuinely
  * differ — who the reader is, and where a subject's name comes from.
+ *
+ * **There is no reader argument, unlike the tenant mapper's.** What that one
+ * carries — §21.3's grants and §33's capabilities — is what its links turn on,
+ * and a platform link turns on neither: `./subject.ts` argues why at length. So
+ * the only fact about the request this function would have had to be told is the
+ * one below, and it is a constant.
  *
  * **The audience holds nothing, and that is §21.4 rather than an omission.**
  * `renderAuditChanges` withholds a field whose presentation names an
@@ -36,7 +42,6 @@ import { platformAuditSubjectPayload, type PlatformAuditReader } from "./subject
  */
 export function platformAuditEntryPayload(
   entry: AuditEntry,
-  reader: PlatformAuditReader,
   /**
    * The subject's name as `resolvePlatformAuditSubjects` resolved it for the
    * whole page, or null. Passed in rather than looked up, because the lookup is
@@ -49,7 +54,7 @@ export function platformAuditEntryPayload(
   return {
     ...rest,
     createdAt: createdAt.toISOString(),
-    subject: platformAuditSubjectPayload(entry, reader, subjectName),
+    subject: platformAuditSubjectPayload(entry, subjectName),
     changes: renderAuditChanges(
       { entityType: entry.entityType, action: entry.action, previousValues, newValues, changedFields },
       { holds: () => false },

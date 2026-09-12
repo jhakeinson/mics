@@ -4,8 +4,8 @@ import type { SchemaDatabase } from "@/db/client";
 import { featureFlags, municipalities } from "@/db/schema";
 import type { PlatformContext } from "@/lib/api/platform-route";
 
-import { AUDIT_ENTITY_TYPES, type AuditEntityType } from "./contract";
 import type { AuditEntry } from "./repository";
+import { resolveSubjectNames, type AuditSubjectLookups } from "./subject-resolution";
 
 /**
  * What a page of §46's *platform* entries is about, in the record's own words
@@ -23,16 +23,21 @@ import type { AuditEntry } from "./repository";
  * makes that structural — neither file can be handed the other's context, so
  * neither can resolve a name through the other's predicate.
  *
- * The design is otherwise `./subjects.ts`'s and is not re-argued here: **one
- * query per entity type present on the page**, never one per row; a subject that
- * does not resolve is *absent* from the answer and the caller renders the
- * entity's label alone; and the map is total over `AUDIT_ENTITY_TYPES`, so a
- * twelfth entity type is a compile error here rather than a page of bare uuids.
+ * The walk over a page is `./subject-resolution.ts`'s, shared with that file:
+ * one query per entity type present, never one per row, and a subject that does
+ * not resolve is *absent* from the answer rather than null. What lives here is
+ * the only part that differs — the lookups, and the context they cannot be run
+ * without.
  */
 
 /**
  * How one entity type's ids become names on the platform trail, or `null` when
  * the type has no name to resolve *here*.
+ *
+ * Total over `AUDIT_ENTITY_TYPES`, so a twelfth entity type is a compile error
+ * here rather than a page of bare uuids — and `PlatformContext` is what
+ * confines these lookups: only `platformRoute`'s §21.4 check produces one, so
+ * none of them can be run for a tenant request.
  *
  * `null` carries a second meaning in this map that it does not carry in
  * `./subjects.ts`, and the comments below say which is which: a type is either
@@ -42,15 +47,7 @@ import type { AuditEntry } from "./repository";
  * important one to state, because a reader who found a bare uuid there would be
  * looking at a writer that had started filing tenant events against no tenant.
  */
-type PlatformSubjectLookup = (
-  context: PlatformContext,
-  db: SchemaDatabase,
-  ids: readonly string[],
-) => Promise<readonly { readonly id: string; readonly name: string }[]>;
-
-const PLATFORM_SUBJECT_LOOKUPS: Readonly<
-  Record<AuditEntityType, PlatformSubjectLookup | null>
-> = {
+const PLATFORM_SUBJECT_LOOKUPS: AuditSubjectLookups<PlatformContext> = {
   /**
    * §57's register, and the subject of four of this trail's five actions.
    *
@@ -137,54 +134,15 @@ const PLATFORM_SUBJECT_LOOKUPS: Readonly<
   classification_thresholds: null,
 };
 
-function lookupFor(entityType: string): PlatformSubjectLookup | null {
-  // A row written by a newer deployment can name an entity type this build has
-  // never heard of; it simply has no name here (`./contract.ts` and
-  // `./subjects.ts` take the same view).
-  return (AUDIT_ENTITY_TYPES as readonly string[]).includes(entityType)
-    ? PLATFORM_SUBJECT_LOOKUPS[entityType as AuditEntityType]
-    : null;
-}
-
 /**
- * Every name the platform can put to the page's entries, **keyed by the entry**
- * — the shape `resolveAuditSubjects` answers in, so one serialiser can consume
- * either.
+ * Every name the platform can put to the page's entries, in the shape
+ * `resolveAuditSubjects` answers in — so one serialiser could consume either,
+ * and neither can be produced without the context its lookups require.
  */
 export async function resolvePlatformAuditSubjects(
   context: PlatformContext,
   db: SchemaDatabase,
   entries: readonly AuditEntry[],
 ): Promise<ReadonlyMap<string, string>> {
-  const idsByType = new Map<string, Set<string>>();
-
-  for (const entry of entries) {
-    if (entry.entityId === null || lookupFor(entry.entityType) === null) continue;
-
-    const ids = idsByType.get(entry.entityType) ?? new Set<string>();
-
-    ids.add(entry.entityId);
-    idsByType.set(entry.entityType, ids);
-  }
-
-  const named = await Promise.all(
-    [...idsByType].map(async ([entityType, ids]) => {
-      // Non-null: only a type with a lookup was put in the map above.
-      const rows = await lookupFor(entityType)!(context, db, [...ids]);
-
-      return rows.map((row) => [`${entityType}:${row.id}`, row.name] as const);
-    }),
-  );
-
-  const byRow = new Map(named.flat());
-  const byEntry = new Map<string, string>();
-
-  for (const entry of entries) {
-    const name =
-      entry.entityId === null ? undefined : byRow.get(`${entry.entityType}:${entry.entityId}`);
-
-    if (name !== undefined) byEntry.set(entry.id, name);
-  }
-
-  return byEntry;
+  return resolveSubjectNames(context, db, entries, PLATFORM_SUBJECT_LOOKUPS);
 }

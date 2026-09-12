@@ -108,6 +108,7 @@ const { archiveMunicipality, createMunicipality, updateMunicipality } = await im
   "@/modules/municipalities"
 );
 const { assignPlatformSubdomain } = await import("@/modules/domains");
+const { writeAuditLog } = await import("@/modules/audit");
 const { writeFeatureFlag, writeDelegatedFeatureFlag } = await import("@/modules/feature-flags");
 const { featureFlagRowCache } = await import("@/modules/feature-flags/source");
 const { GET: platformTrail } = await import("@/app/api/platform/audit/route");
@@ -404,6 +405,40 @@ describe("what the platform trail holds (§37, §46)", () => {
     expect(entry.changes.hasPrevious).toBe(true);
     expect(entry.changes.fields).toEqual([{ field: "name", label: "Name", previous: { kind: "TEXT", text: "Santa Ana" }, next: { kind: "TEXT", text: "Santa Ana de Batangas" } }]);
     expect(JSON.stringify(entry)).not.toContain("previousValues");
+  });
+
+  it("does not name an actor even on a row that recorded one", async () => {
+    /*
+      No writer produces such a row today — a platform request resolves to no
+      mirror row (§20.2), so `platformAuditContext` writes `actor_id` null — and
+      this pins what happens if one ever does. The only way to put a name to
+      that id is through some municipality's mirror (§16.2), which is the
+      cross-tenant lookup §21.4 exists to prevent, so the honest answer is
+      `ROLE_ONLY`: somebody acted, in the capacity the row recorded, and this
+      surface cannot say who. Never `SYSTEM`, which would claim nobody did.
+    */
+    await asOrganizationMember({ host: SAN_ROQUE_HOST, orgId: SAN_ROQUE_ORG });
+
+    const [mirrored] = await db.select({ id: users.id }).from(users);
+
+    await writeAuditLog(
+      {
+        municipalityId: null,
+        actorId: mirrored!.id,
+        actorRole: SUPER_ADMIN_ROLE,
+        correlationId: CORRELATION_ID,
+      },
+      db,
+      { entityType: "municipality", entityId: sanRoqueId, action: "municipality.updated" },
+    );
+
+    asSuperAdmin();
+
+    const entry = entryFor((await readPlatformTrail()).body, "municipality.updated")!;
+
+    expect(entry.actor).toEqual({ kind: "ROLE_ONLY" });
+    expect(entry.actorRole).toBe(SUPER_ADMIN_ROLE);
+    expect(JSON.stringify(entry)).not.toContain(mirrored!.id);
   });
 
   it("every entry it holds carries no municipality", async () => {

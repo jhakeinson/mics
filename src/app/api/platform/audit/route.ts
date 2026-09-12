@@ -1,29 +1,11 @@
 import { db } from "@/db/client";
 import { platformRoute } from "@/lib/api/platform-route";
 import { apiSuccess } from "@/lib/api/response";
-import { platformPermissionsOf } from "@/lib/auth/platform";
 import { listPlatformAuditLogs, resolvePlatformAuditSubjects } from "@/modules/audit";
 import { auditTrailQuery } from "@/modules/audit/list-contract";
 
 import type { AuditTrailPayload } from "../../audit-logs/payload";
 import { platformAuditEntryPayload } from "./payload";
-
-/**
- * The §21.4 grants a caller who reaches the handler below holds.
- *
- * `true` is the one fact this handler may assume about its actor, and it is not
- * an assumption: `platformRoute` re-read the `super_admin` grant from Clerk on
- * this very call and refused everyone else before the handler ran (§21.1). What
- * that grant *contains* is then read from `platformPermissionsOf` rather than
- * listed here, which is the part that matters — §21.4's grant is all-or-nothing
- * today, and the day a narrower platform role exists, that one function narrows
- * these links without a line changing here.
- *
- * Built at module scope because it depends on nothing about the request, unlike
- * `auditReader` on the tenant side: §33's capabilities are evaluated per reader
- * and per role (§27), and there are none here to evaluate.
- */
-const reader = { permissions: new Set(platformPermissionsOf(true)) };
 
 /**
  * The platform's audit trail: §46's entries that belong to no municipality
@@ -66,7 +48,7 @@ export const GET = platformRoute("platform.audit.read", async (context, request)
 
   return apiSuccess<AuditTrailPayload>({
     entries: page.entries.map((entry) =>
-      platformAuditEntryPayload(entry, reader, subjects.get(entry.id) ?? null),
+      platformAuditEntryPayload(entry, subjects.get(entry.id) ?? null),
     ),
     total: page.total,
     limit: page.limit,

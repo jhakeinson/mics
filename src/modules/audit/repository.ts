@@ -177,8 +177,8 @@ export type AuditEntry = {
 };
 
 /**
- * The projection both reads share: the entry's own columns, and the mirror's
- * answer about its actor.
+ * The entry's own columns — the half of the projection every read shares,
+ * whether or not it has a tenant to resolve an actor in (#108).
  *
  * `actorId` is among them and is deliberately not among `AuditEntry`'s. A
  * primary key is what #103 is replacing — a reader identifies a person, and a
@@ -203,14 +203,14 @@ const ROW_COLUMNS = {
 };
 
 /**
- * The mirror's three, split out from the row's own so that they and the join
- * that fills them travel together.
+ * The mirror's answer about the actor — the half that only exists where
+ * `actorJoin` put `users` in the statement.
  *
- * Split because the platform read below has no join to fill them and drizzle
- * refuses a projection naming a table the query does not include — which is the
- * compiler-adjacent version of the property this file wants anyway: the four
- * `users` values are only ever selected where `actorJoin` put the table in the
- * statement.
+ * Its own constant rather than three more keys above, because the platform read
+ * has no such join: drizzle refuses a projection naming a table the query does
+ * not include, so these three and the join that fills them can only be used
+ * together. That is the property this file wanted anyway, now enforced by the
+ * query builder rather than by remembering.
  */
 const ACTOR_COLUMNS = {
   // Selected to answer "did the join match?", and for nothing else — see the
@@ -220,6 +220,7 @@ const ACTOR_COLUMNS = {
   actorStatus: users.status,
 };
 
+/** Both halves: what a read with the actor join selects. */
 const ENTRY_COLUMNS = { ...ROW_COLUMNS, ...ACTOR_COLUMNS };
 
 type EntryRow = Omit<AuditEntry, "actor"> & {
@@ -258,7 +259,7 @@ function actorJoin(context: TenantRequestContext): SQL {
 }
 
 /**
- * The two reads' common half, so the four `users` columns in the projection
+ * The two reads' common half, so the three `users` columns in the projection
  * and the join that fills them cannot be separated. A third reader chains its
  * own `where` off this rather than assembling a select that compiles happily
  * with the join left out and reports every actor as absent.
@@ -297,7 +298,7 @@ function actorOf(row: EntryRow): AuditActor {
 
 /**
  * Field by field rather than by spreading the row and dropping the join's
- * columns: the entry is what a route serializes, so the four columns the
+ * columns: the entry is what a route serializes, so the three columns the
  * resolution selected must not be able to reach the wire by being forgotten in
  * a rest pattern.
  */
@@ -375,39 +376,19 @@ export type AuditLogPage = {
  * arguments to `actorScoped`, never a replacement for it: the tenant and the
  * actor's barangay are applied first and no filter can remove them (§61,
  * CODING_STANDARDS 1.2).
- */
-/**
- * What the reader asked the trail to be narrowed *by*, as conditions — and
- * never as the predicate (#107's seam, #108's use of it).
  *
- * Empty today, because `AuditTrailQuery` carries a window and no filters yet.
- * It exists as a function rather than as nothing so that the two lists below —
- * the municipality's trail and the platform's — cannot end up filtering
- * differently: a filter added to the query object is written here once and both
- * viewers narrow by it, which is #108's "pages and filters as the municipality
- * viewer does" made structural rather than remembered.
- *
- * **It returns conditions and never a `where`.** Each caller passes the result
- * as further arguments to its own predicate — `actorScoped` for the tenant's
- * trail, the null-municipality predicate for the platform's — so what a reader
- * sends is applied *after* the predicate that decides which rows exist for
- * them, and can only ever subtract from it (§61, CODING_STANDARDS 1.2).
+ * **A filter added here has to be added to `listPlatformAuditLogs` too**, which
+ * takes the same query and must page and narrow alike (#108's sixth criterion).
+ * The two are deliberately not folded into one function: the predicate is the
+ * whole difference between them and sharing a body is how a predicate ends up
+ * as a parameter.
  */
-function trailConditions(query: AuditTrailQuery): SQL[] {
-  // `query` is named rather than omitted because the first filter is a read of
-  // it, and a signature that had to grow to accept one would be a signature
-  // every caller had to be revisited for.
-  void query;
-
-  return [];
-}
-
 export async function listAuditLogs(
   context: ScopedRequestContext,
   db: SchemaDatabase,
   query: AuditTrailQuery,
 ): Promise<AuditLogPage> {
-  const where = actorScoped(context, auditLogs, ...trailConditions(query));
+  const where = actorScoped(context, auditLogs);
   // Re-applied rather than trusted from the boundary, which is the one place
   // this deviates from CODING_STANDARDS 2.4: the ceiling is §82's property of
   // the query, not of the request, and a caller with no request behind it —
@@ -695,17 +676,34 @@ function platformScoped(...conditions: (SQL | undefined)[]): SQL {
  * resolve — not an unknown user, and not `SYSTEM`, which would claim nobody
  * acted.
  *
+ * **A row here that *did* name an actor reads the same way, and on purpose.**
+ * The three `users` values are passed as null because there is no join to fill
+ * them, so such a row is `ROLE_ONLY` rather than named — which is the answer,
+ * not a shortcut: the only way to put a name to that id is through some
+ * municipality's mirror, and reaching into one from a platform read is the
+ * cross-tenant lookup §21.4 exists to prevent. A writer that wants its actor
+ * named on this surface needs a place to resolve them from that is not a tenant,
+ * and there is none yet.
+ *
  * Everything else is `listAuditLogs`': the same order and the same tiebreak
  * (§83, ADR-0003), the same window re-clamped against §82's ceiling, and the
- * count issued over the **same** conditions as the page so the total describes
- * the rows and not something near them (CODING_STANDARDS 4.7).
+ * count issued over the **same** `where` as the page so the total describes the
+ * rows and not something near them (CODING_STANDARDS 4.7).
+ *
+ * **The window is `AuditTrailQuery`, which is `listAuditLogs`' argument too, and
+ * that is the whole of #108's sixth criterion today** — the two viewers page
+ * alike because they parse and re-clamp one contract. #107 adds the first filter
+ * to that contract and owns where its conditions are built; when it lands, they
+ * belong on *both* `where`s. A filter that reached only one of these lists would
+ * be this criterion silently broken, and nothing here can catch that on #107's
+ * behalf.
  */
 export async function listPlatformAuditLogs(
   context: PlatformContext,
   db: SchemaDatabase,
   query: AuditTrailQuery,
 ): Promise<AuditLogPage> {
-  const where = platformScoped(...trailConditions(query));
+  const where = platformScoped();
   // Re-applied rather than trusted from the boundary, for the reason
   // `listAuditLogs` gives: §82's ceiling is a property of the query and not of
   // the request.
@@ -727,9 +725,11 @@ export async function listPlatformAuditLogs(
   return {
     // `toEntry` and `actorOf` unchanged, so a platform entry is built by the
     // same code as a tenant one and the two cannot describe a row differently.
-    // The four `users` columns are null on every row here — there is no join to
+    // `ACTOR_COLUMNS`' three are null on every row here — there is no join to
     // fill them — which is what `actorOf` reads as an unresolved actor.
-    entries: rows.map((row) => toEntry({ ...row, actorUserId: null, actorClerkUserId: null, actorStatus: null })),
+    entries: rows.map((row) =>
+      toEntry({ ...row, actorUserId: null, actorClerkUserId: null, actorStatus: null }),
+    ),
     total: Number(counted?.total ?? 0),
     limit,
     offset: query.offset,

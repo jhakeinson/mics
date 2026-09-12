@@ -1,13 +1,12 @@
 import { describe, expect, it } from "vitest";
 
 import { platformAuditEntryPayload } from "@/app/api/platform/audit/payload";
-import type { PlatformAuditReader } from "@/app/api/platform/audit/subject";
-import { PLATFORM_PERMISSIONS, type PlatformPermission } from "@/lib/auth/platform";
+import { PLATFORM_PERMISSIONS } from "@/lib/auth/platform";
 import type { AuditEntry } from "@/modules/audit";
 
 /**
  * Ticket #108's serialisation seam: a platform entry is the same payload a
- * tenant entry is, built for a reader who holds §21.4's grants and none of
+ * tenant entry is, built for a reader who holds §21.4's grant and none of
  * §21.3's.
  *
  * Pure, and deliberately so (CODING_STANDARDS 8.1): what the *route* answers
@@ -16,16 +15,6 @@ import type { AuditEntry } from "@/modules/audit";
  * the payload's shape, the audience it renders the diff for, and which links
  * it is willing to spell.
  */
-
-const SUPER_ADMIN: PlatformAuditReader = { permissions: new Set(PLATFORM_PERMISSIONS) };
-
-/**
- * A platform reader with a *narrower* grant than today's, which §21.4 allows
- * for and `platformPermissionsOf` is the one place that would produce.
- * `platform.audit.read` alone is what a role that could read the trail and
- * nothing else would hold.
- */
-const AUDIT_ONLY: PlatformAuditReader = { permissions: new Set(["platform.audit.read"] as const) };
 
 const CORRELATION_ID = "3f2504e0-4f89-41d3-9a0c-0305e82c3339";
 const MUNICIPALITY_ID = "0192f0e1-4c2a-7f3b-8a11-000000000001";
@@ -56,7 +45,7 @@ function entry(over: Partial<AuditEntry> = {}): AuditEntry {
 
 describe("platformAuditEntryPayload", () => {
   it("answers in the tenant trail's own payload shape, so one component renders both", () => {
-    const payload = platformAuditEntryPayload(entry(), SUPER_ADMIN, "San Roque de Ayala");
+    const payload = platformAuditEntryPayload(entry(), "San Roque de Ayala");
 
     // The three raw diff columns do not travel — the property #104 made
     // structural, and a second mapper is a second chance to lose it.
@@ -69,7 +58,7 @@ describe("platformAuditEntryPayload", () => {
   });
 
   it("labels the diff exactly as a tenant entry's is (the fifth criterion)", () => {
-    const payload = platformAuditEntryPayload(entry(), SUPER_ADMIN, "San Roque de Ayala");
+    const payload = platformAuditEntryPayload(entry(), "San Roque de Ayala");
 
     expect(payload.changes.hasPrevious).toBe(true);
     expect(payload.changes.fields).toEqual([
@@ -90,7 +79,6 @@ describe("platformAuditEntryPayload", () => {
         newValues: { name: "San Roque", province: "Batangas" },
         changedFields: ["name", "province"],
       }),
-      SUPER_ADMIN,
       "San Roque",
     );
 
@@ -116,7 +104,6 @@ describe("platformAuditEntryPayload", () => {
         newValues: { emailAddress: "clerk@example.gov.ph", role: "org:barangay_employee" },
         changedFields: ["emailAddress", "role"],
       }),
-      SUPER_ADMIN,
       null,
     );
 
@@ -126,7 +113,7 @@ describe("platformAuditEntryPayload", () => {
 
 describe("the subject a platform entry offers", () => {
   it("names the municipality and links to the register", () => {
-    const payload = platformAuditEntryPayload(entry(), SUPER_ADMIN, "San Roque");
+    const payload = platformAuditEntryPayload(entry(), "San Roque");
 
     expect(payload.subject).toEqual({
       kind: "Municipality",
@@ -138,7 +125,6 @@ describe("the subject a platform entry offers", () => {
   it("names the flag by its key and links to that key's rollout page", () => {
     const payload = platformAuditEntryPayload(
       entry({ entityType: "feature_flag", entityId: FLAG_ID, action: "feature_flag.enabled" }),
-      SUPER_ADMIN,
       "advanced_reports",
     );
 
@@ -155,7 +141,6 @@ describe("the subject a platform entry offers", () => {
     // reader learns the trail's links are broken.
     const payload = platformAuditEntryPayload(
       entry({ entityType: "feature_flag", entityId: FLAG_ID, action: "feature_flag.disabled" }),
-      SUPER_ADMIN,
       "a_capability_since_withdrawn",
     );
 
@@ -164,23 +149,9 @@ describe("the subject a platform entry offers", () => {
   });
 
   it("offers no link when the subject did not resolve, and still says what kind it was", () => {
-    const payload = platformAuditEntryPayload(entry(), SUPER_ADMIN, null);
+    const payload = platformAuditEntryPayload(entry(), null);
 
     expect(payload.subject).toEqual({ kind: "Municipality", name: null, href: null });
-  });
-
-  it("withholds a link the reader's platform grant does not cover (CODING_STANDARDS 1.3)", () => {
-    const municipality = platformAuditEntryPayload(entry(), AUDIT_ONLY, "San Roque");
-    const flag = platformAuditEntryPayload(
-      entry({ entityType: "feature_flag", entityId: FLAG_ID, action: "feature_flag.enabled" }),
-      AUDIT_ONLY,
-      "advanced_reports",
-    );
-
-    // Both still name their subject: reading the trail is what the grant is
-    // for, and the name is on the entry rather than behind the destination.
-    expect(municipality.subject).toEqual({ kind: "Municipality", name: "San Roque", href: null });
-    expect(flag.subject).toEqual({ kind: "Feature flag", name: "advanced_reports", href: null });
   });
 
   it("offers no link for an entity type that has no platform surface", () => {
@@ -196,7 +167,6 @@ describe("the subject a platform entry offers", () => {
         entityId: "0192f0e1-4c2a-7f3b-8a11-000000000003",
         action: "municipality_domain.assigned",
       }),
-      SUPER_ADMIN,
       "sanroque.localhost",
     );
 
@@ -208,7 +178,6 @@ describe("the subject a platform entry offers", () => {
     // not corruption and must not be a failed read.
     const payload = platformAuditEntryPayload(
       entry({ entityType: "something_later", action: "something_later.happened" }),
-      SUPER_ADMIN,
       null,
     );
 
@@ -217,15 +186,11 @@ describe("the subject a platform entry offers", () => {
   });
 });
 
-describe("the platform reader", () => {
-  it("carries §21.4 permissions and cannot be handed an organization one", () => {
-    const permissions: readonly PlatformPermission[] = [...PLATFORM_PERMISSIONS];
-
-    expect(permissions).toContain("platform.audit.read");
-    // @ts-expect-error — §21.3's grants are a different namespace, and a link
-    // in this map cannot be gated on one.
-    const organizationGrant: PlatformPermission = "org:audit:read";
-
-    expect(organizationGrant).toBe("org:audit:read");
+describe("the surface's own grant", () => {
+  it("is one §21.4 declares, and is not an organization permission", () => {
+    // The route declares `platform.audit.read`; §21.3's `org:audit:read` is a
+    // different namespace and a member's grant over their own tenant's trail.
+    expect([...PLATFORM_PERMISSIONS]).toContain("platform.audit.read");
+    expect(PLATFORM_PERMISSIONS.some((permission) => permission.startsWith("org:"))).toBe(false);
   });
 });

@@ -60,6 +60,17 @@ const TRAIL_PATH = "/platform/audit";
  * paging (4.7), and the parse cannot fail — every field carries its own fallback
  * — so a stale link yields the first page rather than an error boundary (2.1).
  *
+ * **The markup below is not shared with `/audit`, and that was weighed.** The
+ * two bodies have the same shape — entries or an empty state, then the pager —
+ * and every sentence in them differs, because what "nothing yet" means differs:
+ * a municipality that has recorded nothing is not a platform with no
+ * municipalities on it. Extracting the shape would buy one deduplication and pay
+ * for it in a prop per sentence, which is the trade
+ * `src/app/audit/trail-pagination.tsx` already declines against §44's queue.
+ * What is shared is what a reader sees of an *entry* (`@/components/audit`) and
+ * the address a window is spelled at (`@/app/audit/query`) — the two places the
+ * two trails must not be allowed to drift.
+ *
  * There is no navigation shell yet (ticket 45), so this page is reached by its address
  * like every other one here.
  */
