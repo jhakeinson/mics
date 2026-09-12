@@ -4,7 +4,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { auditLogs, barangays, municipalities, systemSettings, users } from "@/db/schema";
 import { CORRELATION_HEADER } from "@/lib/logging/correlation";
-import type { AuditActor } from "@/modules/audit";
+import type { AuditActor, RenderedAuditDiff } from "@/modules/audit";
 import type { ScopedRequestContext } from "@/lib/auth/tenant-request-context";
 
 /**
@@ -148,6 +148,8 @@ type EntryPayload = {
   actor: AuditActor;
   actorRole: string | null;
   correlationId: string | null;
+  /** #104's rendered diff, which is what the wire carries instead of the columns. */
+  changes: RenderedAuditDiff;
 };
 
 type ListBody = { data?: { entries: EntryPayload[] }; error?: { code: string } };
@@ -345,6 +347,45 @@ describe("an entry a signed-in administrator wrote", () => {
     });
     expect(entry!.actorRole).toBe(MUNICIPAL_ADMIN);
     expect(entry!.correlationId).toBe(correlationId);
+  });
+
+  it("says what changed, in the reader's words and with no column name (#104)", async () => {
+    await signIn();
+
+    const mutation = await PATCH_BRANDING(
+      new Request(await urlFor("/api/branding"), {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        // Two fields, one of them cleared, so the entry has both a value that
+        // moved and a value that went away (§46).
+        body: JSON.stringify({ appName: "San Roque Portal", headerText: null }),
+      }),
+    );
+
+    expect(mutation.status).toBe(200);
+
+    const entry = entryFor(await (await readTrail()).json(), "branding.updated");
+
+    expect(entry).toBeDefined();
+    // An edit, so there is a before side to show.
+    expect(entry!.changes.hasPrevious).toBe(true);
+
+    const appName = entry!.changes.fields.find((field) => field.field === "appName");
+
+    expect(appName?.label).toBe("Application name");
+    expect(appName?.next).toEqual({ kind: "TEXT", text: "San Roque Portal" });
+
+    // A cleared value is a case of its own, not a blank string.
+    const headerText = entry!.changes.fields.find((field) => field.field === "headerText");
+
+    expect(headerText?.label).toBe("Header text");
+    expect(headerText?.next).toEqual({ kind: "NONE" });
+
+    // The three columns themselves do not travel: the diff is rendered at
+    // serialisation and there is no raw copy beside it (§73).
+    expect(entry).not.toHaveProperty("previousValues");
+    expect(entry).not.toHaveProperty("newValues");
+    expect(entry).not.toHaveProperty("changedFields");
   });
 
   it("resolves the same actor when the entry is fetched on its own", async () => {

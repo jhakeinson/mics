@@ -117,10 +117,18 @@ export type AuditActor =
 /**
  * One audit event, as this phase reports it.
  *
- * `previousValues` and `newValues` are deliberately not projected. §46's diff
- * of a resident *is* resident data (§73), and how it is shown belongs to
- * Phase 8's history view; the columns are written and none of this phase's
- * callers has a reason to read them.
+ * The three diff columns are projected here and are **raw** — the keys and
+ * values the writing module put in them, in the database's vocabulary. That is
+ * deliberate and is where the labelling is *not*: turning `dateOfBirth` into
+ * "Date of birth" and deciding which fields a given reader may be served needs
+ * the reader, and a repository has none (#104). `renderAuditChanges` in
+ * `./contract.ts` does both, at serialisation, and
+ * `src/app/api/audit-logs/payload.ts` is the only caller — so no route can put
+ * these three on the wire by forgetting to render them.
+ *
+ * They are a diff and never a snapshot: `buildAuditDiff` writes only the keys
+ * that moved (`./diff.ts`), so an entry carries its changed fields and not a
+ * copy of the record (§46).
  *
  * `actorRole` is the row's own column and is never looked up. §46 wants the
  * role the actor held *at the time*, which is why `audit_logs.actor_role` is
@@ -139,6 +147,21 @@ export type AuditEntry = {
   barangayId: string | null;
   correlationId: string | null;
   createdAt: Date;
+  /**
+   * The two jsonb columns as they were stored, and `unknown` rather than a
+   * record type: nothing checks what a jsonb column holds, so claiming a shape
+   * here would be a cast dressed as a projection. The renderer narrows it
+   * once, where the values are read.
+   */
+  previousValues: unknown;
+  newValues: unknown;
+  /**
+   * The row's own statement of what moved, and the key list the renderer
+   * iterates. Null for an event that changed no field — `writeAuditLog`
+   * accepts a null diff, because §46 records that an actor invoked a mutation
+   * even when the mutation moved nothing.
+   */
+  changedFields: string[] | null;
 };
 
 /**
@@ -162,6 +185,9 @@ const ENTRY_COLUMNS = {
   barangayId: auditLogs.barangayId,
   correlationId: auditLogs.correlationId,
   createdAt: auditLogs.createdAt,
+  previousValues: auditLogs.previousValues,
+  newValues: auditLogs.newValues,
+  changedFields: auditLogs.changedFields,
   // Selected to answer "did the join match?", and for nothing else — see the
   // `USER` case's comment.
   actorUserId: users.id,
@@ -259,6 +285,9 @@ function toEntry(row: EntryRow): AuditEntry {
     barangayId: row.barangayId,
     correlationId: row.correlationId,
     createdAt: row.createdAt,
+    previousValues: row.previousValues,
+    newValues: row.newValues,
+    changedFields: row.changedFields,
   };
 }
 

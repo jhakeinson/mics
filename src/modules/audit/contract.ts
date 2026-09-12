@@ -1,0 +1,1101 @@
+import type { OrganizationRole } from "@/lib/auth/scope";
+import type { OrganizationPermission } from "@/lib/authorization/permissions";
+import { DUPLICATE_SIGNALS } from "@/modules/duplicates/contract";
+import type { ResidentField } from "@/modules/residents/contract";
+
+/**
+ * What an audit row's diff says, in the words the reader of the trail uses
+ * (PRD §46, §73; #104).
+ *
+ * `previous_values`, `new_values` and `changed_fields` are written by eleven
+ * modules in the database's vocabulary — `dateOfBirth`, `psgcCode`,
+ * `mobileNumberRecorded` — because that is what a diff of a record is. This
+ * file is the one place that vocabulary is translated, and it is the only
+ * thing between those columns and a screen: a reader is never shown a column
+ * name, and a value is never shown in the shape jsonb happened to store it.
+ *
+ * **A contract file, deliberately** (CODING_STANDARDS 6.6). §46's history
+ * view, its filters and its entry detail (#105–#108) are `"use client"` code
+ * that has to name these shapes, and `@/modules/audit` re-exports the
+ * repository and the database with it. Nothing here imports drizzle, the
+ * schema or the database client; the two module imports below are other
+ * modules' `contract.ts` files, which are pure for the same reason.
+ *
+ * **The map is closed and total.** `AUDIT_ENTITY_TYPES` and `AUDIT_ACTIONS`
+ * are tuples, and the two maps below are indexed by them — the pattern
+ * `FEATURE_FLAG_KEYS` uses in `@/lib/feature-flags/registry` — so an entity or
+ * an action named in a tuple with no presentation fails to compile and vice
+ * versa. What the compiler cannot see is a *twelfth* module starting to write
+ * a type nobody added to the tuple, so
+ * `tests/unit/audit-presentation-coverage.test.ts` reads the constants the
+ * modules actually declare and fails when one of them has no label here. The
+ * two together are §104's "adding one without a label fails a test rather than
+ * reaching a reader".
+ */
+
+/* -------------------------------------------------------------------------
+ * The closed sets
+ * ---------------------------------------------------------------------- */
+
+/**
+ * Every entity type §46's writers file an event against, in the PRD's
+ * vocabulary (CODING_STANDARDS 9.3).
+ *
+ * The tuple is what closes the set; `AUDIT_ENTITIES` below is indexed by it.
+ * Each member is the value of an exported `*_ENTITY_TYPE` constant in the
+ * module that writes it — the coverage test is what pins that correspondence,
+ * because the constants live in eleven modules and importing them here would
+ * pull eleven repositories into a file the browser reads.
+ */
+export const AUDIT_ENTITY_TYPES = [
+  "resident",
+  "barangay",
+  "user",
+  "user_invitation",
+  "branding",
+  "municipality_domain",
+  "feature_flag",
+  "municipality",
+  "duplicate_candidate",
+  "duplicate_scoring",
+  "classification_thresholds",
+] as const;
+
+export type AuditEntityType = (typeof AUDIT_ENTITY_TYPES)[number];
+
+/**
+ * Every §37 event the application appends, likewise.
+ *
+ * The names are `<subject>.<verb>` and the subject is *usually* the entity
+ * type, but not always, which is why the two sets are separate tuples rather
+ * than one derived from the other: `user.invited` is filed against
+ * `user_invitation`, because the invitation is what exists at that moment and
+ * the user does not. Each action's own entity type is on its presentation
+ * below, so a filter can offer the right actions for a chosen entity without
+ * parsing the string (#107).
+ */
+export const AUDIT_ACTIONS = [
+  "resident.created",
+  "resident.updated",
+  "resident.archived",
+  "resident.restored",
+  "resident.merged",
+  "barangay.created",
+  "barangay.updated",
+  "barangay.deactivated",
+  "barangay.reactivated",
+  "user.assigned",
+  "user.deactivated",
+  "user.reactivated",
+  "user.invited",
+  "user_invitation.scope_dropped",
+  "branding.updated",
+  "municipality_domain.assigned",
+  "feature_flag.created",
+  "feature_flag.updated",
+  "feature_flag.enabled",
+  "feature_flag.disabled",
+  "municipality.created",
+  "municipality.activated",
+  "municipality.updated",
+  "municipality.archived",
+  "duplicate_candidate.reviewed",
+  "duplicate_scoring.updated",
+  "classification_thresholds.updated",
+] as const;
+
+export type AuditAction = (typeof AUDIT_ACTIONS)[number];
+
+/* -------------------------------------------------------------------------
+ * What a field declares about itself
+ * ---------------------------------------------------------------------- */
+
+/**
+ * How a stored value is turned into something a person reads.
+ *
+ * Declared by the field rather than sniffed from the value, and that is the
+ * decision §104 asks for. The values come back out of `jsonb`, where a `date`
+ * column is the string `"1990-04-02"`, a boolean is `true` and an enumeration
+ * is `"CONFIRMED_DUPLICATE"` — three things a renderer guessing from the
+ * runtime type would show as themselves. Guessing would also be unstable:
+ * `"ACTIVE"` and `"Quezon"` are both strings, and only the field knows which
+ * one has a vocabulary behind it.
+ */
+export type AuditFieldKind =
+  /** Free text a person typed: a name, a street, a reason. */
+  | { readonly kind: "TEXT" }
+  /** A number that means a quantity — an age threshold, a weight. */
+  | { readonly kind: "NUMBER" }
+  /**
+   * A code or a key rather than a sentence: a uuid, a PSGC code, a Clerk id.
+   * Separate from `TEXT` so a surface can set it in a monospace face and not
+   * try to wrap it mid-token.
+   */
+  | { readonly kind: "IDENTIFIER" }
+  /** A calendar day, stored as `YYYY-MM-DD` and read as a date (§39, #75). */
+  | { readonly kind: "DATE" }
+  /**
+   * A flag, with the words each side of it means. "true"/"false" is the
+   * column's vocabulary; "On file"/"None on file" is the reader's.
+   */
+  | { readonly kind: "BOOLEAN"; readonly whenTrue: string; readonly whenFalse: string }
+  /** A closed value set, with a word for each member. */
+  | { readonly kind: "ENUM"; readonly values: Readonly<Record<string, string>> }
+  /** An array, with an optional vocabulary for its members (§27's roles). */
+  | { readonly kind: "LIST"; readonly values?: Readonly<Record<string, string>> }
+  /**
+   * A nested object with no fixed shape — a flag's parameters, a merge's
+   * field-by-field choices — rendered as its own labelled entries.
+   */
+  | { readonly kind: "DETAILS"; readonly keys?: Readonly<Record<string, string>> }
+  /**
+   * A field whose name travels and whose value does not (§73).
+   *
+   * Phase 6 settled the convention this renders: the field name is not the
+   * secret, the value is, so a contact number replaced by another is a
+   * *genuine change to a named field* rather than a no-op to filter out — see
+   * `CONTACT_VALUE_WITHHELD` in `@/modules/residents/auditable`, which writes
+   * the marker on both sides precisely so the change is not lost.
+   *
+   * Unconditional, and stronger than reading that marker back: the renderer
+   * discloses nothing for this field whatever the row holds. That matters
+   * because one writer does store a real one — §53's merge records the
+   * survivor's whole §39 record, mobile number included (#96) — and an audit
+   * reader holding only `org:audit:read` is explicitly not entitled to it.
+   * `null` still renders as "there was none", because *whether* a number is on
+   * file is the derived fact §46 records on purpose.
+   */
+  | { readonly kind: "WITHHELD" };
+
+export type AuditFieldPresentation = {
+  /** What the field is called on screen. */
+  readonly label: string;
+  readonly kind: AuditFieldKind;
+  /**
+   * A grant the reader must hold for this field to be served to them at all
+   * (§73, §21.3).
+   *
+   * Absent from almost every field, and that is the honest state of §21.3
+   * rather than an omission. The three roles holding `org:audit:read` —
+   * municipal administrator, municipal employee, barangay administrator — all
+   * hold `org:resident:read`, so a resident's identity and address in the
+   * trail are no more than each of them is served on the resident's own page;
+   * and the one resident value that *is* restricted, the mobile number, is
+   * withheld from everybody by `WITHHELD` above rather than shown to some,
+   * because the row usually holds a marker rather than a number and printing
+   * the marker to a privileged reader would tell them nothing.
+   *
+   * What remains is the invitee's email address, and it is a real case: the
+   * only surface that puts one on the wire is `POST /api/users/invitations`,
+   * which requires `org:user:invite` — a grant a municipal employee and a
+   * barangay administrator do not hold. Serving it through the trail would
+   * hand them a personal contact detail the application refuses them
+   * everywhere else, which is the side door `@/modules/residents/auditable`
+   * argues about the mobile number.
+   *
+   * The check is made where the entry is serialised (`renderAuditChanges`) and
+   * nowhere else, so a component cannot be the thing that remembers to hide
+   * it: the field is absent from the payload the reader is served.
+   */
+  readonly restrictedTo?: OrganizationPermission;
+};
+
+export type AuditEntityPresentation<K extends AuditEntityType = AuditEntityType> = {
+  readonly entityType: K;
+  /** What the entity is called on screen — "Resident", "Feature flag". */
+  readonly label: string;
+  /**
+   * Every key this entity's writers can put in `changed_fields`.
+   *
+   * A record rather than a tuple, because the key set is the union of what
+   * several writers record about one entity — a resident's registration, its
+   * edit, its archival and §53's merge all file against `resident` — and no
+   * single type in the codebase spans them.
+   */
+  readonly fields: Readonly<Record<string, AuditFieldPresentation>>;
+};
+
+export type AuditActionPresentation<A extends AuditAction = AuditAction> = {
+  readonly action: A;
+  /** The entity type this action is filed against — see `AUDIT_ACTIONS`. */
+  readonly entityType: AuditEntityType;
+  /** A column's worth: "Registered", "Archived". */
+  readonly label: string;
+  /** A line of the reader's own language, for the entry's own page. */
+  readonly summary: string;
+  /**
+   * Whether the event brought the record into existence.
+   *
+   * The diff cannot answer this on its own. `buildAuditDiff(null, …)` records
+   * `null` as the previous value of every key, so a creation and an edit that
+   * cleared everything are the same three columns; the action is what tells
+   * them apart. §104 asks a creation to render with *no before side*, and this
+   * is what decides that (`RenderedAuditDiff.hasPrevious`).
+   */
+  readonly creation: boolean;
+};
+
+/* -------------------------------------------------------------------------
+ * What a rendered diff is
+ * ---------------------------------------------------------------------- */
+
+/**
+ * One side of one changed field, already in the reader's words.
+ *
+ * A closed union rather than a string, because three of the cases are not
+ * text and must not be rendered as if they were: an absent value has to read
+ * as *cleared* rather than as a blank cell, a withheld one has to say so
+ * rather than print a marker, and a list or a nested object has its own
+ * layout. A component that forgets a case is a compile error.
+ */
+export type RenderedValue =
+  /**
+   * There is no value on this side.
+   *
+   * On the *after* side of an edit this is a clearing and must be given a
+   * word — "Cleared", "None" — never an empty cell, which is what §104's
+   * "renders as cleared, not as blank" asks for. On the *before* side it is
+   * "there was none". A field that was not part of the change is not here at
+   * all: it is absent from `fields`.
+   */
+  | { readonly kind: "NONE" }
+  /** There is a value and this reader is not shown it (§73). */
+  | { readonly kind: "WITHHELD" }
+  | { readonly kind: "TEXT"; readonly text: string }
+  | { readonly kind: "LIST"; readonly items: readonly string[] }
+  | {
+      readonly kind: "DETAILS";
+      readonly entries: readonly { readonly label: string; readonly text: string }[];
+    };
+
+export type RenderedAuditField = {
+  /** The stored key, for a React key and for a test to assert on. */
+  readonly field: string;
+  /** What the reader is shown instead of the key. */
+  readonly label: string;
+  /** Null exactly when the diff's `hasPrevious` is false — a creation. */
+  readonly previous: RenderedValue | null;
+  readonly next: RenderedValue;
+};
+
+export type RenderedAuditDiff = {
+  /**
+   * Whether there is a before side to show at all. False for a creation, so a
+   * table renders one column instead of two rather than a column of "None".
+   */
+  readonly hasPrevious: boolean;
+  /**
+   * The changed fields, in the order `changed_fields` states them, minus any
+   * this reader may not see.
+   *
+   * Never an unchanged field: `buildAuditDiff` drops a key whose value did not
+   * move before the row is written, and nothing here adds one back. Nothing
+   * here drops one either — a field whose two sides *render* alike is still a
+   * change, which is exactly the contact number replaced by another (§73).
+   */
+  readonly fields: readonly RenderedAuditField[];
+};
+
+/* -------------------------------------------------------------------------
+ * Vocabularies shared by more than one entity
+ * ---------------------------------------------------------------------- */
+
+/**
+ * §56's words for a role, and §56.2's for an account's state.
+ *
+ * Restated here rather than imported from `src/app/settings/users/labels.ts`:
+ * a module may not import from the application layer, and the trail's
+ * vocabulary is its own — it names what an entry *changed*, which is a
+ * different sentence from the staff table's column heading even when the two
+ * happen to agree today.
+ *
+ * Total over the closed role set, so a fifth role added to §21.2 is a compile
+ * error here rather than a raw Clerk key in a history entry.
+ */
+const ROLE_VALUES: Readonly<Record<OrganizationRole, string>> = {
+  "org:municipal_admin": "Municipal Admin",
+  "org:municipal_employee": "Municipal Employee",
+  "org:barangay_admin": "Barangay Admin",
+  "org:barangay_employee": "Barangay Employee",
+};
+
+/** §56.2's and §55's two states, which `users` and `barangays` both spell. */
+const ACTIVATION_VALUES = {
+  ACTIVE: "Active",
+  INACTIVE: "Inactive",
+} as const satisfies Record<string, string>;
+
+/** §47's lifecycle for a resident's record. */
+const RESIDENT_STATUS_VALUES = {
+  ACTIVE: "Active",
+  ARCHIVED: "Archived",
+  MERGED: "Merged",
+} as const satisfies Record<string, string>;
+
+/** ADR-0005's three tenant states. */
+const MUNICIPALITY_STATUS_VALUES = {
+  PROVISIONING: "Being provisioned",
+  ACTIVE: "Active",
+  ARCHIVED: "Archived",
+} as const satisfies Record<string, string>;
+
+/** §44's four verdicts on a pair. */
+const DUPLICATE_CANDIDATE_STATUS_VALUES = {
+  PENDING: "Pending review",
+  CONFIRMED_DUPLICATE: "Confirmed duplicate",
+  NOT_DUPLICATE: "Not a duplicate",
+  MERGED: "Merged",
+} as const satisfies Record<string, string>;
+
+/** §18's two kinds of hostname. */
+const DOMAIN_TYPE_VALUES = {
+  PLATFORM_SUBDOMAIN: "Platform subdomain",
+  CUSTOM_DOMAIN: "Custom domain",
+} as const satisfies Record<string, string>;
+
+/** Why an invitation's chosen barangay was not applied on acceptance (§56.1). */
+const SCOPE_DROP_REASON_VALUES = {
+  BARANGAY_INACTIVE: "The chosen barangay was no longer active",
+} as const satisfies Record<string, string>;
+
+/**
+ * §39's fields as a person reads them.
+ *
+ * Total over the contract's own field list, so a field added to §39 is a
+ * compile error here rather than an unlabelled row in somebody's history. A
+ * type-only import, so this file stays free of zod and of the residents
+ * module's dependencies.
+ *
+ * Used three times over: as the resident entity's own field labels, as the
+ * vocabulary of §53's `agreedFields` list, and as the keys of its `chosenFrom`
+ * object — so "Purok / Sitio" cannot be spelled one way where it changed and
+ * another way where a merge chose between two of them.
+ */
+const RESIDENT_FIELD_VALUES: Readonly<Record<ResidentField, string>> = {
+  firstName: "First name",
+  middleName: "Middle name",
+  lastName: "Last name",
+  suffix: "Suffix",
+  dateOfBirth: "Date of birth",
+  sex: "Sex",
+  civilStatus: "Civil status",
+  citizenship: "Citizenship",
+  purokSitio: "Purok / Sitio",
+  houseNumber: "House number",
+  street: "Street",
+  additionalAddress: "Additional address information",
+  mobileNumber: "Mobile number",
+  email: "Email",
+};
+
+/** §39's two value sets, in the words the registration form offers them in. */
+const SEX_VALUES = {
+  MALE: "Male",
+  FEMALE: "Female",
+} as const satisfies Record<string, string>;
+
+const CIVIL_STATUS_VALUES = {
+  SINGLE: "Single",
+  MARRIED: "Married",
+  WIDOWED: "Widowed",
+  SEPARATED: "Separated",
+  ANNULLED: "Annulled",
+  DIVORCED: "Divorced",
+} as const satisfies Record<string, string>;
+
+/** §42's signals, for the weight each one carries (§42's tuning, #98). */
+const DUPLICATE_SIGNAL_VALUES = {
+  NAME_EXACT: "identical names",
+  NAME_SIMILAR: "very similar names",
+  DATE_OF_BIRTH_EXACT: "same date of birth",
+  DATE_OF_BIRTH_TRANSPOSED: "date of birth with two digits swapped",
+  BARANGAY: "same barangay",
+  SEX: "same sex",
+  ADDRESS: "same address",
+  HOUSE_NUMBER: "same house number",
+  PUROK_SITIO: "same purok or sitio",
+  MOBILE_NUMBER: "same mobile number",
+  MIDDLE_NAME: "same middle name",
+} as const satisfies Record<(typeof DUPLICATE_SIGNALS)[number], string>;
+
+/* -------------------------------------------------------------------------
+ * Field kinds, as short constructors so the maps below stay readable
+ * ---------------------------------------------------------------------- */
+
+const TEXT = { kind: "TEXT" } as const satisfies AuditFieldKind;
+const NUMBER = { kind: "NUMBER" } as const satisfies AuditFieldKind;
+const IDENTIFIER = { kind: "IDENTIFIER" } as const satisfies AuditFieldKind;
+const DATE = { kind: "DATE" } as const satisfies AuditFieldKind;
+const WITHHELD = { kind: "WITHHELD" } as const satisfies AuditFieldKind;
+
+const booleanField = (whenTrue: string, whenFalse: string): AuditFieldKind => ({
+  kind: "BOOLEAN",
+  whenTrue,
+  whenFalse,
+});
+
+const enumField = (values: Readonly<Record<string, string>>): AuditFieldKind => ({
+  kind: "ENUM",
+  values,
+});
+
+const listField = (values?: Readonly<Record<string, string>>): AuditFieldKind => ({
+  kind: "LIST",
+  values,
+});
+
+const detailsField = (keys?: Readonly<Record<string, string>>): AuditFieldKind => ({
+  kind: "DETAILS",
+  keys,
+});
+
+/**
+ * §42's weights, which are the one field set built rather than written: the
+ * key is `weight.<signal>` (see `auditableScoring` in
+ * `@/modules/duplicates/scoring-administration`), so a twelfth signal would
+ * otherwise arrive as an unlabelled key naming itself.
+ */
+const DUPLICATE_WEIGHT_FIELDS: Readonly<Record<string, AuditFieldPresentation>> =
+  Object.fromEntries(
+    DUPLICATE_SIGNALS.map((signal) => [
+      `weight.${signal}`,
+      { label: `Weight for ${DUPLICATE_SIGNAL_VALUES[signal]}`, kind: NUMBER },
+    ]),
+  );
+
+/* -------------------------------------------------------------------------
+ * The presentation maps
+ * ---------------------------------------------------------------------- */
+
+/**
+ * Every audited entity type, its name and its fields.
+ *
+ * Indexed by `AuditEntityType`, so a member of the tuple with no entry here —
+ * or an entry here for something not in the tuple — fails to compile.
+ */
+export const AUDIT_ENTITIES: {
+  readonly [K in AuditEntityType]: AuditEntityPresentation<K>;
+} = {
+  /**
+   * Four writers file against `resident`: the registration (§45), the edit
+   * (§49), the archival and restoration (§47) and §53's merge. The field set
+   * is their union, which is why it is wider than §39.
+   */
+  resident: {
+    entityType: "resident",
+    label: "Resident",
+    fields: {
+      ...Object.fromEntries(
+        Object.entries(RESIDENT_FIELD_VALUES).map(([field, label]) => [
+          field,
+          { label, kind: TEXT },
+        ]),
+      ),
+      dateOfBirth: { label: RESIDENT_FIELD_VALUES.dateOfBirth, kind: DATE },
+      sex: { label: RESIDENT_FIELD_VALUES.sex, kind: enumField(SEX_VALUES) },
+      civilStatus: {
+        label: RESIDENT_FIELD_VALUES.civilStatus,
+        kind: enumField(CIVIL_STATUS_VALUES),
+      },
+      // Never disclosed, whatever the row holds — see `WITHHELD`'s own note.
+      mobileNumber: { label: RESIDENT_FIELD_VALUES.mobileNumber, kind: WITHHELD },
+      /**
+       * The derived fact the registration records in the number's place: that
+       * there is one, and not which. `auditableResident` explains why it is a
+       * projection rather than the column.
+       */
+      mobileNumberRecorded: {
+        label: "Mobile number on file",
+        kind: booleanField("On file", "None on file"),
+      },
+      residentCode: { label: "Resident code", kind: IDENTIFIER },
+      status: { label: "Record status", kind: enumField(RESIDENT_STATUS_VALUES) },
+      deletionReason: { label: "Reason for archiving", kind: TEXT },
+      // §53's merge, which files against the survivor and names the other
+      // record in the diff rather than writing a second entry (#96).
+      mergedResidentId: { label: "Absorbed record", kind: IDENTIFIER },
+      mergedResidentCode: { label: "Absorbed resident code", kind: IDENTIFIER },
+      duplicateCandidateId: { label: "Duplicate pair", kind: IDENTIFIER },
+      chosenFrom: {
+        label: "Values taken from",
+        kind: detailsField(RESIDENT_FIELD_VALUES),
+      },
+      agreedFields: {
+        label: "Fields both records already agreed on",
+        kind: listField(RESIDENT_FIELD_VALUES),
+      },
+      resolvedCandidateIds: {
+        label: "Other duplicate pairs this closed",
+        kind: listField(),
+      },
+    },
+  },
+  barangay: {
+    entityType: "barangay",
+    label: "Barangay",
+    fields: {
+      name: { label: "Name", kind: TEXT },
+      psgcCode: { label: "PSGC code", kind: IDENTIFIER },
+      status: { label: "Status", kind: enumField(ACTIVATION_VALUES) },
+      address: { label: "Address", kind: TEXT },
+      contactInformation: { label: "Contact information", kind: TEXT },
+    },
+  },
+  user: {
+    entityType: "user",
+    label: "Staff account",
+    fields: {
+      role: { label: "Role", kind: enumField(ROLE_VALUES) },
+      barangayId: { label: "Barangay", kind: IDENTIFIER },
+      status: { label: "Account status", kind: enumField(ACTIVATION_VALUES) },
+    },
+  },
+  user_invitation: {
+    entityType: "user_invitation",
+    label: "Invitation",
+    fields: {
+      // The one restricted field in the map — see `restrictedTo`'s note.
+      emailAddress: {
+        label: "Email address",
+        kind: TEXT,
+        restrictedTo: "org:user:invite",
+      },
+      role: { label: "Role", kind: enumField(ROLE_VALUES) },
+      barangayId: { label: "Barangay", kind: IDENTIFIER },
+      clerkInvitationId: { label: "Invitation", kind: IDENTIFIER },
+      invitedByPlatformActor: {
+        label: "Invited by platform administrator",
+        kind: IDENTIFIER,
+      },
+      droppedReason: {
+        label: "Why the barangay was not applied",
+        kind: enumField(SCOPE_DROP_REASON_VALUES),
+      },
+    },
+  },
+  branding: {
+    entityType: "branding",
+    label: "Branding",
+    fields: {
+      appName: { label: "Application name", kind: TEXT },
+      headerText: { label: "Header text", kind: TEXT },
+      footerText: { label: "Footer text", kind: TEXT },
+      primaryColor: { label: "Primary colour", kind: TEXT },
+      secondaryColor: { label: "Secondary colour", kind: TEXT },
+      accentColor: { label: "Accent colour", kind: TEXT },
+      logoUrl: { label: "Logo", kind: TEXT },
+      faviconUrl: { label: "Favicon", kind: TEXT },
+    },
+  },
+  municipality_domain: {
+    entityType: "municipality_domain",
+    label: "Domain",
+    fields: {
+      municipalityId: { label: "Municipality", kind: IDENTIFIER },
+      hostname: { label: "Hostname", kind: TEXT },
+      domainType: { label: "Kind", kind: enumField(DOMAIN_TYPE_VALUES) },
+      isPrimary: {
+        label: "Primary hostname",
+        kind: booleanField("Primary", "Not the primary"),
+      },
+      isVerified: { label: "Verified", kind: booleanField("Verified", "Not verified") },
+      isActive: { label: "Serving", kind: booleanField("Serving", "Not serving") },
+    },
+  },
+  feature_flag: {
+    entityType: "feature_flag",
+    label: "Feature flag",
+    fields: {
+      enabled: { label: "State", kind: booleanField("Enabled", "Disabled") },
+      /**
+       * The flag's own parameters, with §27's targeting deliberately taken out
+       * of them (ADR-0009) — `roles` below is the other half.
+       */
+      config: { label: "Parameters", kind: detailsField() },
+      /**
+       * §104's "a changed field naming a dimension rather than a column".
+       * `config` and `roles` share one jsonb column, and
+       * `@/modules/feature-flags/administration` diffs over the three
+       * dimensions a super administrator writes rather than over §28's two
+       * columns (ADR-0011) — so `changed_fields` says `roles`, and this is
+       * what the administrator changed rather than what the database stored.
+       */
+      roles: { label: "Role targeting", kind: listField(ROLE_VALUES) },
+    },
+  },
+  municipality: {
+    entityType: "municipality",
+    label: "Municipality",
+    fields: {
+      name: { label: "Name", kind: TEXT },
+      province: { label: "Province", kind: TEXT },
+      region: { label: "Region", kind: TEXT },
+      psgcCode: { label: "PSGC code", kind: IDENTIFIER },
+      status: { label: "Status", kind: enumField(MUNICIPALITY_STATUS_VALUES) },
+      clerkOrgId: { label: "Clerk organization", kind: IDENTIFIER },
+    },
+  },
+  duplicate_candidate: {
+    entityType: "duplicate_candidate",
+    label: "Possible duplicate",
+    fields: {
+      status: {
+        label: "Decision",
+        kind: enumField(DUPLICATE_CANDIDATE_STATUS_VALUES),
+      },
+    },
+  },
+  duplicate_scoring: {
+    entityType: "duplicate_scoring",
+    label: "Duplicate detection settings",
+    fields: {
+      threshold: { label: "Score at which a pair is raised", kind: NUMBER },
+      nameSimilarityFloor: { label: "Name similarity floor", kind: NUMBER },
+      ...DUPLICATE_WEIGHT_FIELDS,
+    },
+  },
+  /**
+   * §40's thresholds: a municipality-wide settings change with no resident
+   * behind it, and the entry that answers "why did this resident become a
+   * senior citizen with nobody editing them" (ADR-0020, ADR-0021). Nothing
+   * about a classification is stored, so this row is the only record that the
+   * definition moved.
+   */
+  classification_thresholds: {
+    entityType: "classification_thresholds",
+    label: "Resident classification thresholds",
+    fields: {
+      minorMaxAge: { label: "Oldest age still a minor", kind: NUMBER },
+      seniorMinAge: { label: "Youngest age classified a senior citizen", kind: NUMBER },
+    },
+  },
+};
+
+/**
+ * Every audited action, its words and whether it created the record.
+ *
+ * Indexed by `AuditAction` for the same reason `AUDIT_ENTITIES` is indexed by
+ * `AuditEntityType`: the tuple and the map cannot drift.
+ */
+export const AUDIT_ACTION_PRESENTATIONS: {
+  readonly [A in AuditAction]: AuditActionPresentation<A>;
+} = {
+  "resident.created": {
+    action: "resident.created",
+    entityType: "resident",
+    label: "Registered",
+    summary: "A resident was registered.",
+    creation: true,
+  },
+  "resident.updated": {
+    action: "resident.updated",
+    entityType: "resident",
+    label: "Details corrected",
+    summary: "A resident's details were corrected.",
+    creation: false,
+  },
+  "resident.archived": {
+    action: "resident.archived",
+    entityType: "resident",
+    label: "Archived",
+    summary: "A resident's record was archived, with a reason.",
+    creation: false,
+  },
+  "resident.restored": {
+    action: "resident.restored",
+    entityType: "resident",
+    label: "Restored",
+    summary: "An archived resident's record was brought back.",
+    creation: false,
+  },
+  "resident.merged": {
+    action: "resident.merged",
+    entityType: "resident",
+    label: "Merged",
+    summary: "Two records of the same resident were consolidated into this one.",
+    creation: false,
+  },
+  "barangay.created": {
+    action: "barangay.created",
+    entityType: "barangay",
+    label: "Added",
+    summary: "A barangay was added to the municipality.",
+    creation: true,
+  },
+  "barangay.updated": {
+    action: "barangay.updated",
+    entityType: "barangay",
+    label: "Details corrected",
+    summary: "A barangay's details were corrected.",
+    creation: false,
+  },
+  "barangay.deactivated": {
+    action: "barangay.deactivated",
+    entityType: "barangay",
+    label: "Deactivated",
+    summary: "A barangay stopped accepting new records.",
+    creation: false,
+  },
+  "barangay.reactivated": {
+    action: "barangay.reactivated",
+    entityType: "barangay",
+    label: "Reactivated",
+    summary: "A barangay was brought back into use.",
+    creation: false,
+  },
+  "user.assigned": {
+    action: "user.assigned",
+    entityType: "user",
+    label: "Role or barangay changed",
+    summary: "A staff account's role or barangay was changed.",
+    creation: false,
+  },
+  "user.deactivated": {
+    action: "user.deactivated",
+    entityType: "user",
+    label: "Deactivated",
+    summary: "A staff account was closed and may no longer act.",
+    creation: false,
+  },
+  "user.reactivated": {
+    action: "user.reactivated",
+    entityType: "user",
+    label: "Reactivated",
+    summary: "A closed staff account was allowed to act again.",
+    creation: false,
+  },
+  /**
+   * Filed against `user_invitation` rather than `user`, which is why the two
+   * tuples are separate: at this moment the invitation exists and the user
+   * does not.
+   */
+  "user.invited": {
+    action: "user.invited",
+    entityType: "user_invitation",
+    label: "Invited",
+    summary: "Somebody was invited to join the municipality's staff.",
+    creation: true,
+  },
+  "user_invitation.scope_dropped": {
+    action: "user_invitation.scope_dropped",
+    entityType: "user_invitation",
+    label: "Chosen barangay not applied",
+    summary:
+      "An invitation was accepted and the barangay chosen for it could not be applied, so the account arrived with no access.",
+    creation: false,
+  },
+  "branding.updated": {
+    action: "branding.updated",
+    entityType: "branding",
+    label: "Changed",
+    summary: "The municipality's branding was changed.",
+    creation: false,
+  },
+  "municipality_domain.assigned": {
+    action: "municipality_domain.assigned",
+    entityType: "municipality_domain",
+    label: "Assigned",
+    summary: "A hostname was assigned to the municipality.",
+    creation: true,
+  },
+  "feature_flag.created": {
+    action: "feature_flag.created",
+    entityType: "feature_flag",
+    label: "First set",
+    summary: "A feature flag was given a value for the first time.",
+    creation: true,
+  },
+  "feature_flag.updated": {
+    action: "feature_flag.updated",
+    entityType: "feature_flag",
+    label: "Changed",
+    summary: "A feature flag's configuration or targeting was changed.",
+    creation: false,
+  },
+  "feature_flag.enabled": {
+    action: "feature_flag.enabled",
+    entityType: "feature_flag",
+    label: "Enabled",
+    summary: "A feature was turned on.",
+    creation: false,
+  },
+  "feature_flag.disabled": {
+    action: "feature_flag.disabled",
+    entityType: "feature_flag",
+    label: "Disabled",
+    summary: "A feature was turned off.",
+    creation: false,
+  },
+  "municipality.created": {
+    action: "municipality.created",
+    entityType: "municipality",
+    label: "Created",
+    summary: "The municipality was created and began provisioning.",
+    creation: true,
+  },
+  "municipality.activated": {
+    action: "municipality.activated",
+    entityType: "municipality",
+    label: "Activated",
+    summary: "The municipality finished provisioning and went live.",
+    creation: false,
+  },
+  "municipality.updated": {
+    action: "municipality.updated",
+    entityType: "municipality",
+    label: "Details corrected",
+    summary: "The municipality's own details were corrected.",
+    creation: false,
+  },
+  "municipality.archived": {
+    action: "municipality.archived",
+    entityType: "municipality",
+    label: "Archived",
+    summary: "The municipality was archived.",
+    creation: false,
+  },
+  "duplicate_candidate.reviewed": {
+    action: "duplicate_candidate.reviewed",
+    entityType: "duplicate_candidate",
+    label: "Decided",
+    summary: "A possible duplicate pair was decided.",
+    creation: false,
+  },
+  "duplicate_scoring.updated": {
+    action: "duplicate_scoring.updated",
+    entityType: "duplicate_scoring",
+    label: "Tuning changed",
+    summary:
+      "The municipality's duplicate detection was retuned, so every warning raised afterwards was decided by different numbers.",
+    creation: false,
+  },
+  "classification_thresholds.updated": {
+    action: "classification_thresholds.updated",
+    entityType: "classification_thresholds",
+    label: "Thresholds changed",
+    summary:
+      "The ages at which a resident counts as a minor or a senior citizen were changed, so residents' classifications moved without anybody editing their records.",
+    creation: false,
+  },
+};
+
+/* -------------------------------------------------------------------------
+ * Lookups, with the fallback a text column needs
+ * ---------------------------------------------------------------------- */
+
+/**
+ * `entity_type` and `action` are `text` columns, not enumerations, so a row
+ * written by a newer deployment can name something this build has never heard
+ * of. That is not corruption and must not be a 500 on a read surface, so every
+ * lookup below answers `null` and the callers degrade rather than throw.
+ */
+function entityPresentation(entityType: string): AuditEntityPresentation | null {
+  return Object.hasOwn(AUDIT_ENTITIES, entityType)
+    ? AUDIT_ENTITIES[entityType as AuditEntityType]
+    : null;
+}
+
+function actionPresentation(action: string): AuditActionPresentation | null {
+  return Object.hasOwn(AUDIT_ACTION_PRESENTATIONS, action)
+    ? AUDIT_ACTION_PRESENTATIONS[action as AuditAction]
+    : null;
+}
+
+/** What an entity type is called, or the stored value when it is unknown. */
+export function auditEntityLabel(entityType: string): string {
+  return entityPresentation(entityType)?.label ?? entityType;
+}
+
+/** What an action is called, or the stored value when it is unknown. */
+export function auditActionLabel(action: string): string {
+  return actionPresentation(action)?.label ?? action;
+}
+
+/** The action's sentence, or null when this build has no words for it. */
+export function auditActionSummary(action: string): string | null {
+  return actionPresentation(action)?.summary ?? null;
+}
+
+/* -------------------------------------------------------------------------
+ * Rendering
+ * ---------------------------------------------------------------------- */
+
+/**
+ * The three diff columns as the repository reads them, which is all the
+ * renderer needs and deliberately not the whole entry: nothing about who acted
+ * or when changes how a field is labelled.
+ */
+export type AuditChangeSource = {
+  readonly entityType: string;
+  readonly action: string;
+  readonly previousValues: unknown;
+  readonly newValues: unknown;
+  readonly changedFields: readonly string[] | null;
+};
+
+/**
+ * Who the entry is being serialised for, as the one question the rendering
+ * asks about them.
+ *
+ * A predicate rather than a `RequestContext`, so this file stays free of the
+ * request: `hasPermission` lives in `@/lib/authorization/permissions` and the
+ * caller composes the two (`src/app/api/audit-logs/payload.ts`).
+ */
+export type AuditAudience = {
+  readonly holds: (permission: OrganizationPermission) => boolean;
+};
+
+/**
+ * The entry's diff, labelled, typed, and no more revealing than this reader is
+ * already entitled to (§46, §73; #104).
+ *
+ * The key list is `changed_fields` and nothing else — the row's own statement
+ * of what moved — so the entry carries the changed keys and never a copy of
+ * the record. A key the presentation map does not know is dropped rather than
+ * rendered under its own name, because §104's whole requirement is that a
+ * reader is never shown a column name; the coverage test is what keeps that
+ * unreachable for the types this build writes.
+ */
+export function renderAuditChanges(
+  entry: AuditChangeSource,
+  audience: AuditAudience,
+): RenderedAuditDiff {
+  const entity = entityPresentation(entry.entityType);
+  const hasPrevious = !(actionPresentation(entry.action)?.creation ?? false);
+
+  if (entity === null || entry.changedFields === null) {
+    return { hasPrevious, fields: [] };
+  }
+
+  const previousValues = asRecord(entry.previousValues);
+  const newValues = asRecord(entry.newValues);
+
+  const fields: RenderedAuditField[] = [];
+
+  for (const field of entry.changedFields) {
+    const presentation = entity.fields[field];
+
+    if (presentation === undefined) continue;
+
+    // The restriction is decided here, at serialisation, and the field is left
+    // out of the payload entirely rather than blanked — a reader who may not
+    // see it is not told that there is something not to see (§73).
+    if (presentation.restrictedTo !== undefined && !audience.holds(presentation.restrictedTo)) {
+      continue;
+    }
+
+    fields.push({
+      field,
+      label: presentation.label,
+      previous: hasPrevious ? renderValue(presentation.kind, previousValues[field]) : null,
+      next: renderValue(presentation.kind, newValues[field]),
+    });
+  }
+
+  return { hasPrevious, fields };
+}
+
+/** A jsonb column as the flat bag of keys the diff wrote, or nothing. */
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+/**
+ * One stored value in the reader's words.
+ *
+ * `WITHHELD` is tested before the null check and before everything else: it is
+ * the only kind whose answer does not depend on what the row holds, and
+ * ordering it first is what makes that true for a row that holds a real value
+ * as well as for one holding §73's marker.
+ */
+function renderValue(kind: AuditFieldKind, value: unknown): RenderedValue {
+  if (kind.kind === "WITHHELD") {
+    // `null` is still reported, because "there is no number on file" is not a
+    // disclosure and is the fact §46 is recording.
+    return value === null || value === undefined ? { kind: "NONE" } : { kind: "WITHHELD" };
+  }
+
+  if (value === null || value === undefined) {
+    return { kind: "NONE" };
+  }
+
+  switch (kind.kind) {
+    case "BOOLEAN":
+      return { kind: "TEXT", text: value === true ? kind.whenTrue : kind.whenFalse };
+
+    case "ENUM":
+      return { kind: "TEXT", text: kind.values[String(value)] ?? String(value) };
+
+    case "DATE":
+      return { kind: "TEXT", text: calendarDayText(value) };
+
+    case "LIST":
+      return Array.isArray(value)
+        ? {
+            kind: "LIST",
+            items: value.map((item) => kind.values?.[String(item)] ?? stringify(item)),
+          }
+        : { kind: "TEXT", text: stringify(value) };
+
+    case "DETAILS": {
+      const entries = Object.entries(asRecord(value));
+
+      return entries.length === 0
+        ? { kind: "TEXT", text: stringify(value) }
+        : {
+            kind: "DETAILS",
+            entries: entries.map(([key, nested]) => ({
+              label: kind.keys?.[key] ?? key,
+              text: stringify(nested),
+            })),
+          };
+    }
+
+    default:
+      return { kind: "TEXT", text: stringify(value) };
+  }
+}
+
+/**
+ * A calendar day as a person writes it.
+ *
+ * Built once, and over the day rather than an instant: `date_of_birth` is a
+ * `date` column and arrives out of jsonb as `YYYY-MM-DD`, so it is read at UTC
+ * midnight and printed without a timezone — the conversion §39's calendar
+ * spends once already happened when the day was stored
+ * (`@/modules/residents/calendar`). Anything that is not a calendar day is
+ * left as it was stored rather than guessed at.
+ */
+const CALENDAR_DAY_TEXT = new Intl.DateTimeFormat("en-PH", {
+  timeZone: "UTC",
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+});
+
+const CALENDAR_DAY_PATTERN = /^(\d{4}-\d{2}-\d{2})/;
+
+function calendarDayText(value: unknown): string {
+  const raw = stringify(value);
+  const day = CALENDAR_DAY_PATTERN.exec(raw)?.[1];
+
+  if (day === undefined) return raw;
+
+  const at = new Date(`${day}T00:00:00Z`);
+
+  return Number.isNaN(at.getTime()) ? raw : CALENDAR_DAY_TEXT.format(at);
+}
+
+/**
+ * A stored value as text, for the kinds that have no vocabulary of their own.
+ *
+ * `JSON.stringify` for objects and arrays rather than `String`, which would
+ * render every one of them as `[object Object]` — a nested value under
+ * `DETAILS` is the flag parameter an administrator typed, and showing it is
+ * better than showing that there was one (CODING_STANDARDS 2.1).
+ */
+function stringify(value: unknown): string {
+  return typeof value === "object" && value !== null ? JSON.stringify(value) : String(value);
+}

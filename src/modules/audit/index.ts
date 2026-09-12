@@ -6,6 +6,33 @@
 export type { AuditRequestContext } from "./context";
 export { platformAuditContext } from "./platform-context";
 export { buildAuditDiff, type AuditDiff, type AuditRecord } from "./diff";
+/**
+ * The presentation layer, re-exported for server callers only. A `"use client"`
+ * component must import `@/modules/audit/contract` directly — this barrel
+ * re-exports the repository and the database with it (CODING_STANDARDS 6.6,
+ * `tests/unit/client-server-boundary.test.ts`).
+ */
+export {
+  renderAuditChanges,
+  auditActionLabel,
+  auditActionSummary,
+  auditEntityLabel,
+  AUDIT_ACTIONS,
+  AUDIT_ACTION_PRESENTATIONS,
+  AUDIT_ENTITIES,
+  AUDIT_ENTITY_TYPES,
+  type AuditAction,
+  type AuditActionPresentation,
+  type AuditAudience,
+  type AuditChangeSource,
+  type AuditEntityPresentation,
+  type AuditEntityType,
+  type AuditFieldKind,
+  type AuditFieldPresentation,
+  type RenderedAuditDiff,
+  type RenderedAuditField,
+  type RenderedValue,
+} from "./contract";
 export { writeAuditLog, type AuditEvent } from "./writer";
 export {
   findAuditLog,

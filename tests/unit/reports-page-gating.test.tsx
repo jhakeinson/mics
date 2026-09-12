@@ -107,6 +107,19 @@ const ENTRY: AuditEntryPayload = {
   barangayId: null,
   correlationId: "3f2504e0-4f89-41d3-9a0c-0305e82c3339",
   createdAt: "2026-01-01T00:00:00.000Z",
+  // Already rendered, because the payload carries no raw diff: the three
+  // columns are labelled and filtered at serialisation (#104).
+  changes: {
+    hasPrevious: true,
+    fields: [
+      {
+        field: "name",
+        label: "Name",
+        previous: { kind: "TEXT", text: "San Roque" },
+        next: { kind: "TEXT", text: "City of San Roque" },
+      },
+    ],
+  },
 };
 
 function signedInWith(

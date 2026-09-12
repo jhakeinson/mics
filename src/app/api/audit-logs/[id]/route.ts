@@ -41,6 +41,6 @@ export const GET = apiRoute(
       });
     }
 
-    return apiSuccess(auditEntryPayload(entry));
+    return apiSuccess(auditEntryPayload(entry, scoped));
   },
 );

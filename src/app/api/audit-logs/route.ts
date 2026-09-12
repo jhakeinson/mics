@@ -33,7 +33,9 @@ export const GET = apiRoute(async (context, request) => {
   const entries = await listAuditLogs(scoped, db, page);
 
   return apiSuccess({
-    entries: entries.map(auditEntryPayload),
+    // The reader's own context, so §73's restriction is decided per request
+    // and not once per process (#104).
+    entries: entries.map((entry) => auditEntryPayload(entry, scoped)),
     limit: page.limit,
     offset: page.offset,
   });
