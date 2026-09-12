@@ -48,11 +48,18 @@ import type {
  * mean a Clerk API call per page of history, and the entry would still be
  * unattributable for anyone Clerk has since deleted.
  *
- * `status` and `barangayId` come from the mirror row as it stands *now* —
- * unlike `AuditEntry.actorRole`, which is the row's own snapshot. That is the
- * correct reading of each: the role is what §46 asks to be preserved, while
- * "this account has since been deactivated" is a fact about the account today
- * and is exactly what a reader of an old entry wants to be told (§56.2).
+ * `status` comes from the mirror row as it stands *now* — unlike
+ * `AuditEntry.actorRole`, which is the row's own snapshot. That is the correct
+ * reading of each: the role is what §46 asks to be preserved, while "this
+ * account has since been deactivated" is a fact about the account today and is
+ * exactly what a reader of an old entry wants to be told (§56.2).
+ *
+ * The actor's *barangay* is deliberately not here. It had no reader, and the
+ * entry already carries `barangayId` — the barangay the event belongs to,
+ * which is the one a reader of this trail is asking about. Publishing where
+ * the actor is posted as well would be a second fact nobody requested, on a
+ * surface §73 asks to be minimal. A later ticket that needs it should add it
+ * back with the reader that wants it.
  */
 export type AuditActor =
   /**
@@ -65,7 +72,6 @@ export type AuditActor =
   | {
       readonly kind: "USER";
       readonly clerkUserId: string;
-      readonly barangayId: string | null;
       readonly status: UserStatus;
     }
   /**
@@ -160,7 +166,6 @@ const ENTRY_COLUMNS = {
   // `USER` case's comment.
   actorUserId: users.id,
   actorClerkUserId: users.clerkUserId,
-  actorBarangayId: users.barangayId,
   actorStatus: users.status,
 };
 
@@ -168,7 +173,6 @@ type EntryRow = Omit<AuditEntry, "actor"> & {
   actorId: string | null;
   actorUserId: string | null;
   actorClerkUserId: string | null;
-  actorBarangayId: string | null;
   actorStatus: UserStatus | null;
 };
 
@@ -229,7 +233,6 @@ function actorOf(row: EntryRow): AuditActor {
     return {
       kind: "USER",
       clerkUserId: row.actorClerkUserId,
-      barangayId: row.actorBarangayId,
       status: row.actorStatus,
     };
   }

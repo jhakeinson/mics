@@ -341,7 +341,6 @@ describe("an entry a signed-in administrator wrote", () => {
     expect(entry!.actor).toEqual({
       kind: "USER",
       clerkUserId: READER_CLERK_ID,
-      barangayId: null,
       status: "ACTIVE",
     });
     expect(entry!.actorRole).toBe(MUNICIPAL_ADMIN);
@@ -362,7 +361,6 @@ describe("an entry a signed-in administrator wrote", () => {
     expect(body.data?.actor).toEqual({
       kind: "USER",
       clerkUserId: SUBJECT_CLERK_ID,
-      barangayId: barangayOne,
       status: "ACTIVE",
     });
   });
@@ -425,7 +423,6 @@ describe("a barangay-scoped reader", () => {
     expect(entry!.actor).toEqual({
       kind: "USER",
       clerkUserId: READER_CLERK_ID,
-      barangayId: null,
       status: "ACTIVE",
     });
     expect(entry!.actorRole).toBe(MUNICIPAL_ADMIN);
@@ -471,7 +468,6 @@ describe("a staff member who has since been deactivated", () => {
     expect(entry!.actor).toEqual({
       kind: "USER",
       clerkUserId: SUBJECT_CLERK_ID,
-      barangayId: barangayOne,
       status: "INACTIVE",
     });
   });
