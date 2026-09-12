@@ -936,6 +936,38 @@ export function auditActionSummary(action: string): string | null {
   return actionPresentation(action)?.summary ?? null;
 }
 
+/**
+ * `audit_logs.actor_role`'s platform value, restated rather than imported
+ * (§21.1).
+ *
+ * `SUPER_ADMIN_ROLE` lives in `@/modules/auth/super-admin`, which imports
+ * Clerk's *server* SDK — reaching it from here would put that SDK behind every
+ * client component this file exists to serve (CODING_STANDARDS 6.6). It is a
+ * string constant either way, and `platformAuditContext` is the one writer of
+ * it.
+ */
+const PLATFORM_ACTOR_ROLE = "super_admin";
+
+/**
+ * The capacity an entry recorded, in the reader's words (§46, §21.1, §21.2).
+ *
+ * The column is `text` and holds a snapshot rather than a reference (#103), so
+ * this is a lookup over two closed sets with a fallback and not a mapped type:
+ * a role Clerk carried before §21.2 named it can be on an old row, and showing
+ * the key is more use than showing nothing (CODING_STANDARDS 2.1).
+ *
+ * The platform role is one of the two sets and is not optional. §21.4's writes
+ * land in a municipality's own trail — a flag override is about San Roque, and
+ * §56.1's dropped scope is filed against the municipality that invited — so a
+ * tenant's reader meets `super_admin` on an ordinary entry and must be told
+ * what it means rather than shown the key.
+ */
+export function auditActorRoleLabel(role: string): string {
+  if (role === PLATFORM_ACTOR_ROLE) return "Platform Administrator";
+
+  return Object.hasOwn(ROLE_VALUES, role) ? ROLE_VALUES[role as OrganizationRole] : role;
+}
+
 /* -------------------------------------------------------------------------
  * Rendering
  * ---------------------------------------------------------------------- */

@@ -16,6 +16,7 @@ export {
   renderAuditChanges,
   auditActionLabel,
   auditActionSummary,
+  auditActorRoleLabel,
   auditEntityLabel,
   AUDIT_ACTIONS,
   AUDIT_ACTION_PRESENTATIONS,
@@ -37,9 +38,19 @@ export { writeAuditLog, type AuditEvent } from "./writer";
 export {
   findAuditLog,
   listAuditLogs,
-  DEFAULT_PAGE_SIZE,
-  MAX_PAGE_SIZE,
   type AuditActor,
   type AuditEntry,
   type AuditLogPage,
 } from "./repository";
+export { resolveAuditSubjects } from "./subjects";
+/**
+ * The window's schema, re-exported for server callers only, for the reason
+ * above: a `"use client"` pager must import `@/modules/audit/list-contract`
+ * directly.
+ */
+export {
+  auditTrailQuery,
+  DEFAULT_PAGE_SIZE,
+  MAX_PAGE_SIZE,
+  type AuditTrailQuery,
+} from "./list-contract";

@@ -419,7 +419,8 @@ describe("the role an entry reports", () => {
     // administrator now, and the mirror is updated to match.
     await db.update(users).set({ role: MUNICIPAL_ADMIN }).where(eq(users.id, subjectId));
 
-    const [entry] = await listAuditLogs(contextFor(sanRoqueId), db, { limit: 20, offset: 0 });
+    const { entries } = await listAuditLogs(contextFor(sanRoqueId), db, { limit: 20, offset: 0 });
+    const [entry] = entries;
 
     expect(entry!.actorRole).toBe(BARANGAY_ADMIN);
     // Still the same person, read through the mirror as it stands now.
@@ -459,7 +460,8 @@ describe("a barangay-scoped reader", () => {
       scope: { kind: "BARANGAY", barangayId: barangayOne },
     };
 
-    const [entry] = await listAuditLogs(scoped, db, { limit: 20, offset: 0 });
+    const { entries } = await listAuditLogs(scoped, db, { limit: 20, offset: 0 });
+    const [entry] = entries;
 
     expect(entry!.actor).toEqual({
       kind: "USER",
@@ -476,7 +478,7 @@ describe("an entry with no actor to resolve", () => {
     // webhook still does: a role, a correlation id, and no user row to join.
     await write({ actorId: null, actorRole: MUNICIPAL_ADMIN, action: "branding.updated" });
 
-    const entries = await listAuditLogs(contextFor(sanRoqueId), db, { limit: 20, offset: 0 });
+    const { entries } = await listAuditLogs(contextFor(sanRoqueId), db, { limit: 20, offset: 0 });
 
     expect(entries).toHaveLength(1);
     expect(entries[0]!.actor).toEqual({ kind: "ROLE_ONLY" });
@@ -486,7 +488,8 @@ describe("an entry with no actor to resolve", () => {
   it("reads as the system when the row records no role either", async () => {
     await write({ actorId: null, actorRole: null, action: "feature_flag.updated" });
 
-    const [entry] = await listAuditLogs(contextFor(sanRoqueId), db, { limit: 20, offset: 0 });
+    const { entries } = await listAuditLogs(contextFor(sanRoqueId), db, { limit: 20, offset: 0 });
+    const [entry] = entries;
 
     expect(entry!.actor).toEqual({ kind: "SYSTEM" });
     expect(entry!.actorRole).toBeNull();
@@ -504,7 +507,8 @@ describe("a staff member who has since been deactivated", () => {
     // §56.2's deactivation keeps the row; the resolution must not filter on it.
     await db.update(users).set({ status: "INACTIVE" }).where(eq(users.id, subjectId));
 
-    const [entry] = await listAuditLogs(contextFor(sanRoqueId), db, { limit: 20, offset: 0 });
+    const { entries } = await listAuditLogs(contextFor(sanRoqueId), db, { limit: 20, offset: 0 });
+    const [entry] = entries;
 
     expect(entry!.actor).toEqual({
       kind: "USER",
@@ -543,7 +547,8 @@ describe("an actor_id naming another municipality's member", () => {
     // would be a false statement rather than a missing one.
     await write({ actorId: outsiderId, actorRole: null, action: "municipality.updated" });
 
-    const [entry] = await listAuditLogs(contextFor(sanRoqueId), db, { limit: 20, offset: 0 });
+    const { entries } = await listAuditLogs(contextFor(sanRoqueId), db, { limit: 20, offset: 0 });
+    const [entry] = entries;
 
     expect(entry!.actor).toEqual({ kind: "ROLE_ONLY" });
     expect(entry!.actorRole).toBeNull();
@@ -592,14 +597,16 @@ describe("a page of entries", () => {
 
     query.mockRestore();
 
-    expect(one).toHaveLength(1);
-    expect(many).toHaveLength(25);
-    expect(statementsForOne).toBe(1);
+    expect(one.entries).toHaveLength(1);
+    expect(many.entries).toHaveLength(25);
+    // Two, not one, since #106: the page and the count that pages it, issued
+    // together. What is under test is that neither grows with the page.
+    expect(statementsForOne).toBe(2);
     // The property, rather than the number: resolution is part of the statement
     // that produced the rows, so the cost of a page does not grow with it.
     expect(statementsForMany).toBe(statementsForOne);
 
-    expect(many.filter((entry) => entry.actor.kind === "USER")).toHaveLength(17);
-    expect(many.filter((entry) => entry.actor.kind === "SYSTEM")).toHaveLength(8);
+    expect(many.entries.filter((entry) => entry.actor.kind === "USER")).toHaveLength(17);
+    expect(many.entries.filter((entry) => entry.actor.kind === "SYSTEM")).toHaveLength(8);
   });
 });

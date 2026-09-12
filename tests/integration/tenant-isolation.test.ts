@@ -529,7 +529,7 @@ describe("a municipality id the client supplies (§14, §80, CODING_STANDARDS 1.
 
 describe("the tenant predicate, applied inside the repository (§61, CODING_STANDARDS 1.2)", () => {
   it("returns only the context's own municipality, with no predicate from the caller", async () => {
-    const entries = await listAuditLogs(contextFor(sanRoqueId, { kind: "MUNICIPALITY" }), db, {
+    const { entries } = await listAuditLogs(contextFor(sanRoqueId, { kind: "MUNICIPALITY" }), db, {
       limit: 50,
       offset: 0,
     });
@@ -554,7 +554,7 @@ describe("the tenant predicate, applied inside the repository (§61, CODING_STAN
 
     // Its own barangay's row, and not the municipality-level row: a null
     // `barangay_id` is not everybody's row (CODING_STANDARDS 1.4).
-    expect(inBarangayOne.map((entry) => entry.id)).toEqual([rows.sanRoqueBarangayOne]);
+    expect(inBarangayOne.entries.map((entry) => entry.id)).toEqual([rows.sanRoqueBarangayOne]);
 
     const inBarangayTwo = await listAuditLogs(
       contextFor(sanRoqueId, { kind: "BARANGAY", barangayId: barangayTwo }),
@@ -562,7 +562,7 @@ describe("the tenant predicate, applied inside the repository (§61, CODING_STAN
       { limit: 50, offset: 0 },
     );
 
-    expect(inBarangayTwo.map((entry) => entry.id)).toEqual([rows.sanRoqueBarangayTwo]);
+    expect(inBarangayTwo.entries.map((entry) => entry.id)).toEqual([rows.sanRoqueBarangayTwo]);
   });
 
   it("does not reach another municipality's row through a barangay scope either", async () => {
@@ -574,11 +574,15 @@ describe("the tenant predicate, applied inside the repository (§61, CODING_STAN
 
   it("paginates in the database rather than in memory (CODING_STANDARDS 4.7)", async () => {
     const context = contextFor(sanRoqueId, { kind: "MUNICIPALITY" });
-    const [first] = await listAuditLogs(context, db, { limit: 1, offset: 0 });
-    const [second] = await listAuditLogs(context, db, { limit: 1, offset: 1 });
+    const first = await listAuditLogs(context, db, { limit: 1, offset: 0 });
+    const second = await listAuditLogs(context, db, { limit: 1, offset: 1 });
 
-    expect(first?.id).not.toBe(second?.id);
-    expect(second).toBeDefined();
+    expect(first.entries[0]?.id).not.toBe(second.entries[0]?.id);
+    expect(second.entries[0]).toBeDefined();
+    // The same total behind both windows, counted over the same predicate the
+    // page used: the window moves, the row set does not (#106).
+    expect(first.total).toBe(3);
+    expect(second.total).toBe(first.total);
   });
 });
 

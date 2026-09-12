@@ -1,4 +1,4 @@
-import { desc, eq, type SQL } from "drizzle-orm";
+import { count, desc, eq, type SQL } from "drizzle-orm";
 
 import type { SchemaDatabase } from "@/db/client";
 import { auditLogs, users, type UserStatus } from "@/db/schema";
@@ -7,6 +7,8 @@ import type {
   ScopedRequestContext,
   TenantRequestContext,
 } from "@/lib/auth/tenant-request-context";
+
+import { MAX_PAGE_SIZE, type AuditTrailQuery } from "./list-contract";
 
 /**
  * Reading the tenant's audit trail (PRD §46).
@@ -291,16 +293,22 @@ function toEntry(row: EntryRow): AuditEntry {
   };
 }
 
-export const DEFAULT_PAGE_SIZE = 20;
-
 /**
- * §82's ceiling on one page. The window is applied in the database rather than
- * by slicing rows in memory (CODING_STANDARDS 4.7): the discarded rows would
- * be rows the caller may not be entitled to hold.
+ * One page of the trail, and how much trail there is behind it (§46, §82).
+ *
+ * The window is reported back rather than left implicit, for the reason
+ * `UserListPayload` gives: §82's ceiling is re-applied here, so the values the
+ * caller sent may not be the values the query used, and the pager has to
+ * describe the page that was *served*.
+ *
+ * `total` is counted in the database beside the window rather than derived
+ * from the page, because a page cannot know whether there is another one —
+ * and an investigation that cannot tell a trail of thirty events from one of
+ * thirty thousand is not much of an investigation.
  */
-export const MAX_PAGE_SIZE = 100;
-
 export type AuditLogPage = {
+  entries: AuditEntry[];
+  total: number;
   limit: number;
   offset: number;
 };
@@ -312,26 +320,70 @@ export type AuditLogPage = {
  * The tiebreak is the id, which is UUID v7 and so orders by mint time
  * (ADR-0003): two rows written in the same transaction share a timestamp, and
  * a page boundary that fell between them would otherwise repeat or drop one.
+ *
+ * **The count is the same `where` as the page**, built once and used twice, so
+ * the two cannot describe different row sets — a total computed over a wider
+ * predicate than the rows would tell a barangay administrator how much of the
+ * municipality's trail they are not being shown (§22.1, CODING_STANDARDS 7.2).
+ *
+ * **What the count costs, measured rather than assumed** (#80, #81's finding,
+ * and `docs/runbooks/scale-proof.md`'s method). A total over a table that only
+ * grows is exactly the shape that turned out to be a sequential scan for §50's
+ * registry, so this one was read off `EXPLAIN` against 200,000 rows before it
+ * was written. A municipality-wide reader's count *can* be served by
+ * `audit_logs_municipality_id_created_at_idx` as an index-only scan with no
+ * heap fetches — the index leads with `municipality_id`, so the predicate is
+ * the whole of its condition — and the planner takes it once the table is
+ * large enough for that to be the cheaper plan. Below that it prefers a
+ * parallel sequential scan, which is the planner being right about a table
+ * that fits in shared buffers rather than an index that is missing. Either way
+ * the cost is the tenant's own entries and never the platform's, which is the
+ * property that matters and the one #81 had to add an index to obtain.
+ *
+ * A barangay-scoped reader's count adds `barangay_id`, which no index covers —
+ * it is a filter on the same scan. #105 and #107 are the tickets that index
+ * what they narrow by; nothing here should be read as that work already done.
+ *
+ * The query carries the window and, from #107, the filters. It is one
+ * argument rather than several so that a filter added to `AuditTrailQuery`
+ * reaches here by being declared — and the conditions it becomes are further
+ * arguments to `actorScoped`, never a replacement for it: the tenant and the
+ * actor's barangay are applied first and no filter can remove them (§61,
+ * CODING_STANDARDS 1.2).
  */
 export async function listAuditLogs(
   context: ScopedRequestContext,
   db: SchemaDatabase,
-  page: AuditLogPage,
-): Promise<AuditEntry[]> {
-  // Once for the page, not once per entry (#103): the resolution is part of
-  // the statement that produced the rows, so a page of a hundred entries costs
-  // the same one round trip a page of one does.
-  const rows = await selectEntries(context, db)
-    .where(actorScoped(context, auditLogs))
-    .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id))
-    // Re-applied rather than trusted from the boundary, which is the one place
-    // this deviates from CODING_STANDARDS 2.4: the ceiling is §82's property of
-    // the query, not of the request, and a caller with no request behind it —
-    // a report job, a later module — has no zod schema between it and here.
-    .limit(Math.min(page.limit, MAX_PAGE_SIZE))
-    .offset(page.offset);
+  query: AuditTrailQuery,
+): Promise<AuditLogPage> {
+  const where = actorScoped(context, auditLogs);
+  // Re-applied rather than trusted from the boundary, which is the one place
+  // this deviates from CODING_STANDARDS 2.4: the ceiling is §82's property of
+  // the query, not of the request, and a caller with no request behind it —
+  // a report job, a later module — has no zod schema between it and here.
+  const limit = Math.min(query.limit, MAX_PAGE_SIZE);
 
-  return rows.map(toEntry);
+  const [rows, [counted]] = await Promise.all([
+    // Once for the page, not once per entry (#103): the actor's resolution is
+    // part of the statement that produced the rows, so a page of a hundred
+    // entries costs the same one round trip a page of one does.
+    selectEntries(context, db)
+      .where(where)
+      .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id))
+      .limit(limit)
+      .offset(query.offset),
+    // No join, deliberately: the actor's resolution is a `left` join on a
+    // primary key and cannot change how many rows there are, so counting
+    // through it would buy nothing and pay for it once per row.
+    db.select({ total: count() }).from(auditLogs).where(where),
+  ]);
+
+  return {
+    entries: rows.map(toEntry),
+    total: Number(counted?.total ?? 0),
+    limit,
+    offset: query.offset,
+  };
 }
 
 /**

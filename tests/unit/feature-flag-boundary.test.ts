@@ -82,6 +82,12 @@ const TABLE_USERS = [
   // §36's writes to the same table (#51). Both sides live in the one file so
   // this list does not grow a second entry every time the table is touched.
   "src/modules/feature-flags/repository.ts",
+  // §46's subject resolution (#106), and it reads one column: the `key` a
+  // `feature_flag.*` entry's `entity_id` names, so the trail can say which
+  // flag was changed instead of printing a uuid. It evaluates nothing and asks
+  // nothing about a flag's state — §29's layering is about *answers*, and a
+  // name is not one.
+  "src/modules/audit/subjects.ts",
 ];
 
 /**

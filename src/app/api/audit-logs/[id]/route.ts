@@ -4,7 +4,7 @@ import { db } from "@/db/client";
 import { apiSuccess } from "@/lib/api/response";
 import { apiRoute } from "@/lib/api/route";
 import { AppError } from "@/lib/errors/app-error";
-import { findAuditLog } from "@/modules/audit";
+import { findAuditLog, resolveAuditSubjects } from "@/modules/audit";
 
 import { requireAuditReader } from "../authorize";
 import { auditEntryPayload } from "../payload";
@@ -41,6 +41,10 @@ export const GET = apiRoute(
       });
     }
 
-    return apiSuccess(auditEntryPayload(entry, scoped));
+    // The same resolution the list uses, over a page of one, so the two
+    // surfaces cannot name — or link — the same row differently (#106).
+    const subjects = await resolveAuditSubjects(scoped, db, [entry]);
+
+    return apiSuccess(auditEntryPayload(entry, scoped, subjects.get(entry.id) ?? null));
   },
 );

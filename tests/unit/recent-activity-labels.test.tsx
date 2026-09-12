@@ -30,6 +30,9 @@ function entry(overrides: Partial<AuditEntryPayload>): AuditEntryPayload {
     correlationId: null,
     createdAt: "2026-01-01T00:00:00.000Z",
     changes: { hasPrevious: false, fields: [] },
+    // #106's subject: what the entry is about, and whether this reader was
+    // served a link to it. The panel shows neither today.
+    subject: { kind: "Resident", name: "Ana Dela Cruz", href: null },
     ...overrides,
   };
 }

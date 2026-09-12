@@ -6,6 +6,8 @@ import type { AuditEntry } from "@/modules/audit";
 // client into a module whose whole job is to be a pure mapper.
 import { renderAuditChanges, type RenderedAuditDiff } from "@/modules/audit/contract";
 
+import { auditSubjectPayload, type AuditSubjectPayload } from "./subject";
+
 /**
  * One audit event on the wire.
  *
@@ -35,6 +37,14 @@ import { renderAuditChanges, type RenderedAuditDiff } from "@/modules/audit/cont
  *    (CODING_STANDARDS 1.6).
  * 2. Both routes go through this one function, so the list and the single
  *    entry cannot answer the same row differently.
+ *
+ * **The subject is resolved and decided here too** (#106), and for the second
+ * of those reasons rather than the first: whether an entry offers a link to
+ * the record it concerns depends on the grants the reader holds, so a
+ * component deciding it would be deciding it after the address had been sent.
+ * `entityType` and `entityId` stay on the payload beside it — the type is what
+ * a filter names (#107) and the id is what a caller correlates by — but
+ * neither is what a reader is shown: `subject` is.
  */
 export type AuditEntryPayload = Omit<
   AuditEntry,
@@ -43,6 +53,8 @@ export type AuditEntryPayload = Omit<
   createdAt: string;
   /** What changed, labelled for this reader — `renderAuditChanges`'s answer. */
   changes: RenderedAuditDiff;
+  /** What the entry is about, and where this reader may go and read it. */
+  subject: AuditSubjectPayload;
 };
 
 /**
@@ -55,12 +67,22 @@ export type AuditEntryPayload = Omit<
 export function auditEntryPayload(
   entry: AuditEntry,
   context: RequestContext,
+  /**
+   * The subject's name, as `resolveAuditSubjects` resolved it for the whole
+   * page — null when this tenant and this reader's scope cannot name it.
+   *
+   * Passed in rather than looked up, because the lookup is one query per
+   * entity type over the *page* and this function is per entry: resolving here
+   * would be the query-per-row #103 refused for the actor.
+   */
+  subjectName: string | null,
 ): AuditEntryPayload {
   const { previousValues, newValues, changedFields, createdAt, ...rest } = entry;
 
   return {
     ...rest,
     createdAt: createdAt.toISOString(),
+    subject: auditSubjectPayload(entry, context, subjectName),
     changes: renderAuditChanges(
       {
         entityType: entry.entityType,
@@ -73,3 +95,19 @@ export function auditEntryPayload(
     ),
   };
 }
+
+/**
+ * What `GET /api/audit-logs` answers with: one page of the trail, and how much
+ * trail there is behind it (§46, §82; #106).
+ *
+ * The window is echoed back rather than left implicit, for `UserListPayload`'s
+ * reason: the values the caller sent may have been clamped — §82's ceiling is
+ * the query's property, not the request's — and the viewer renders its own
+ * pagination from what it was actually served.
+ */
+export type AuditTrailPayload = {
+  entries: AuditEntryPayload[];
+  total: number;
+  limit: number;
+  offset: number;
+};

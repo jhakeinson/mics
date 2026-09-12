@@ -53,7 +53,7 @@ const INVITATION: AuditEntry = {
 
 describe("auditEntryPayload", () => {
   it("puts no raw diff column on the wire", () => {
-    const payload = auditEntryPayload(INVITATION, reader(["org:audit:read", "org:user:invite"]));
+    const payload = auditEntryPayload(INVITATION, reader(["org:audit:read", "org:user:invite"]), null);
 
     expect(payload).not.toHaveProperty("previousValues");
     expect(payload).not.toHaveProperty("newValues");
@@ -65,7 +65,7 @@ describe("auditEntryPayload", () => {
   });
 
   it("serializes the timestamp, so the payload type is what a caller parses", () => {
-    const payload = auditEntryPayload(INVITATION, reader(["org:audit:read"]));
+    const payload = auditEntryPayload(INVITATION, reader(["org:audit:read"]), null);
 
     expect(payload.createdAt).toBe("2026-01-01T00:00:00.000Z");
   });
@@ -73,28 +73,28 @@ describe("auditEntryPayload", () => {
   it("omits a restricted field from the entry a reader without the grant is served", () => {
     // A municipal employee: `org:audit:read` and not `org:user:invite`, which
     // is the only grant the application puts an invitee's address behind.
-    const payload = auditEntryPayload(INVITATION, reader(["org:audit:read"]));
+    const payload = auditEntryPayload(INVITATION, reader(["org:audit:read"]), null);
 
     expect(payload.changes.fields.map((field) => field.field)).toEqual(["role"]);
     expect(JSON.stringify(payload)).not.toContain("example.gov.ph");
   });
 
   it("serves it to a reader who holds the grant", () => {
-    const payload = auditEntryPayload(INVITATION, reader(["org:audit:read", "org:user:invite"]));
+    const payload = auditEntryPayload(INVITATION, reader(["org:audit:read", "org:user:invite"]), null);
 
     expect(JSON.stringify(payload)).toContain("clerk@example.gov.ph");
   });
 
   it("decides it per reader rather than once, so two readers get two answers", () => {
-    const restricted = auditEntryPayload(INVITATION, reader(["org:audit:read"]));
-    const full = auditEntryPayload(INVITATION, reader(["org:audit:read", "org:user:invite"]));
+    const restricted = auditEntryPayload(INVITATION, reader(["org:audit:read"]), null);
+    const full = auditEntryPayload(INVITATION, reader(["org:audit:read", "org:user:invite"]), null);
 
     expect(restricted.changes.fields).toHaveLength(1);
     expect(full.changes.fields).toHaveLength(2);
   });
 
   it("keeps the actor resolution #103 put on the entry", () => {
-    const payload = auditEntryPayload(INVITATION, reader(["org:audit:read"]));
+    const payload = auditEntryPayload(INVITATION, reader(["org:audit:read"]), null);
 
     expect(payload.actor).toEqual({ kind: "ROLE_ONLY" });
     expect(payload.actorRole).toBe("org:municipal_admin");
