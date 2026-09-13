@@ -62,10 +62,61 @@ describe("every chart goes through the primitive and the builder", () => {
     expect(files.length).toBeGreaterThan(0);
   });
 
-  it("names --chart-* in the stylesheet and the builder, and nowhere else", () => {
-    expect(named((source) => /--chart-\d/.test(source)).sort()).toEqual(
-      [STYLESHEET, BUILDER].sort(),
-    );
+  /**
+   * Widened by ticket 118, which drew the first chart, and the widening is the
+   * design rather than a concession to it.
+   *
+   * `buildChartConfig` takes a *token name* — `{ token: "--chart-1" }` — so a
+   * caller naming one is the whole of the intended API, and "nowhere else"
+   * could only have held while nothing drew a chart. What the guard is actually
+   * for is a `--chart-N` reaching a stylesheet, a `style` attribute or a
+   * recharts `fill` without passing the builder, which is the assertion below:
+   * a file may name a token only if it hands it to the builder in the same
+   * file. The builder is what turns the name into the `var(--chart-N)` the
+   * `<style>` element receives, and it is the only thing that can
+   * (`ChartColorReference`).
+   */
+  it("names --chart-* only where a config is built from it", () => {
+    const namesToken = named((source) => /--chart-\d/.test(source));
+
+    expect(namesToken).toContain(STYLESHEET);
+    expect(namesToken).toContain(BUILDER);
+    expect(
+      namesToken
+        .filter((name) => name !== STYLESHEET && name !== BUILDER)
+        .filter((name) => !/\bbuildChartConfig\s*\(/.test(sourceOf(name))),
+    ).toEqual([]);
+  });
+
+  /**
+   * The other half of the same guard, and the one that does not weaken as
+   * charts are added.
+   *
+   * "This file builds a config" is per *file*, so on its own it would let a
+   * component that legitimately builds one also hard-code `var(--chart-2)` into
+   * a recharts `fill` — a prop neither the brand nor the builder sees, which is
+   * exactly the way around the guarded config that the test below this one
+   * closes for `fill: "#..."`.
+   *
+   * `var(--chart-N)` is the form that reaches a paint, and nothing writes one
+   * down: `chartColorReference` builds it from the token name at runtime, so
+   * the literal appears in no TypeScript file at all — not even the builder's.
+   * A component asks for `var(--color-<key>)`, the property `ChartStyle`
+   * declared *from* a built config, and never for a token directly.
+   *
+   * That makes this the tight half of the guard, where the assertion above is
+   * necessarily the loose one: "this file calls `buildChartConfig`" is per
+   * *file*, so on its own it would let a component that legitimately builds one
+   * config also hard-code `fill="var(--chart-2)"` onto a mark — a recharts prop
+   * neither the brand nor the builder sees, and the same way around the
+   * `ChartConfig` type that the `fill: "#..."` assertions below close.
+   *
+   * The stylesheet is the one exception and is not a use: `@theme inline`
+   * aliases each token to a Tailwind colour (`--color-chart-1: var(--chart-1)`),
+   * which is the declaration of the palette, in the file that owns it.
+   */
+  it("writes a var(--chart-N) literal nowhere but the stylesheet", () => {
+    expect(named((source) => /var\(--chart-\d/.test(source))).toEqual([STYLESHEET]);
   });
 
   /**

@@ -35,13 +35,27 @@ export type WidgetFrameProps = {
   readonly title: string;
   /** What the figure counts, in one line. */
   readonly description: string;
+  /**
+   * The grid span this card takes, when it takes one other than the default.
+   *
+   * The span is the *page's* decision and arrives as a prop: a distribution is
+   * a row per entry rather than a number and needs the width, but a widget that
+   * chose its own span would be one that knew what it was rendered beside
+   * (`./widget.tsx`, ticket 118).
+   */
+  readonly className?: string;
   readonly children: ReactNode;
 };
 
 /** The card every state of a widget sits in. */
-export function WidgetFrame({ title, description, children }: WidgetFrameProps) {
+export function WidgetFrame({
+  title,
+  description,
+  className,
+  children,
+}: WidgetFrameProps) {
   return (
-    <Card>
+    <Card className={className}>
       <CardHeader>
         <CardTitle>{title}</CardTitle>
         <CardDescription>{description}</CardDescription>
@@ -62,8 +76,20 @@ export function WidgetFrame({ title, description, children }: WidgetFrameProps) 
  */
 export type WidgetFigureProps = {
   readonly value: number;
-  /** §50's list, showing exactly the records this number counted. */
-  readonly href: string;
+  /**
+   * §50's list, showing exactly the records this number counted — when the
+   * reader may open them.
+   *
+   * **Optional, because not every figure counts rows its reader may open.**
+   * §48's coverage figure counts *barangays*, and the roster that would list
+   * them is behind `org:barangay:read`, which §21.3 gives to neither municipal
+   * nor barangay employees — both of whom hold the `org:report:read` this
+   * dashboard requires (`src/lib/authorization/role-matrix.ts`). A figure
+   * linked at a page its own reader is refused is worse than one linked
+   * nowhere, so the number renders as text and the card stays honest
+   * (ticket 118).
+   */
+  readonly href?: string;
   /** What the number means, for a reader deciding whether to follow it. */
   readonly label: string;
 };
@@ -111,14 +137,29 @@ function formatted(value: number): string {
   return new Intl.NumberFormat().format(value);
 }
 
-/** A widget whose whole aggregate is one number: the figure, and what it opens. */
+/**
+ * A widget whose whole aggregate is one number: the figure, and what it opens.
+ *
+ * Without an `href` the same number renders as text in the same place, so a
+ * figure that leads nowhere is not a link that leads nowhere (ticket 118).
+ */
 export function WidgetFigure({ value, href, label }: WidgetFigureProps) {
-  return (
-    <FigureLink href={href} layout="flex flex-col gap-1">
+  const figure = (
+    <>
       <span className="text-4xl font-semibold tabular-nums tracking-tight group-hover:underline">
         {formatted(value)}
       </span>
       <span className="text-sm text-muted-foreground">{label}</span>
+    </>
+  );
+
+  if (href === undefined) {
+    return <div className="flex flex-col gap-1">{figure}</div>;
+  }
+
+  return (
+    <FigureLink href={href} layout="flex flex-col gap-1">
+      {figure}
     </FigureLink>
   );
 }
@@ -155,7 +196,11 @@ export function WidgetBreakdown({ children }: { readonly children: ReactNode }) 
  * these is a breakdown of a figure, and typographic weight equal to the headline
  * number would make the dashboard read as eleven headline figures.
  */
-export function WidgetBreakdownFigure({ value, href, label }: WidgetFigureProps) {
+export function WidgetBreakdownFigure({
+  value,
+  href,
+  label,
+}: WidgetFigureProps & { readonly href: string }) {
   return (
     <li>
       <FigureLink href={href} layout="flex items-baseline justify-between gap-4">

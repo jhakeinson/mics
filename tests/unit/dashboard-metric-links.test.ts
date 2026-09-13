@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { ageGroupHref, totalResidentsHref } from "@/app/dashboard/metric-links";
+import {
+  ageGroupHref,
+  barangayResidentsHref,
+  totalResidentsHref,
+} from "@/app/dashboard/metric-links";
 import { AGE_GROUPS } from "@/modules/residents/classification";
 import {
   DEFAULT_RESIDENT_PAGE_SIZE,
@@ -12,8 +16,8 @@ import {
 } from "@/modules/residents/list-contract";
 
 /**
- * Tickets #116 and #117 (PRD §40, §48, §50, §50.1, §52): the mapping from a
- * figure to the records it counted.
+ * Tickets #116, #117 and #118 (PRD §40, §48, §50, §50.1, §52): the mapping
+ * from a figure to the records it counted.
  *
  * Pure, so it is proved without a database, a request or a browser
  * (CODING_STANDARDS 8.1). What the integration suite proves is that the *count*
@@ -147,6 +151,44 @@ describe("an age-group figure's address (#117)", () => {
     expect(query.limit).toBe(DEFAULT_RESIDENT_PAGE_SIZE);
     expect(query.offset).toBe(0);
   });
+});
+
+const BARANGAY_ONE = "0192f0e1-4c2a-7f3b-8a11-0000000000b1";
+const POBLACION = "0192f0e1-4c2a-7f3b-8a11-0000000000b2";
+
+describe("a barangay entry's address (#118)", () => {
+  it("opens §50's list filtered to that barangay, and to nothing else", () => {
+    const query = asParsedByTheList(barangayResidentsHref(BARANGAY_ONE));
+
+    // The one filter this entry is a count under, read back through the
+    // schema the list itself parses.
+    expect(query.barangayId).toBe(BARANGAY_ONE);
+
+    for (const field of RESIDENT_FILTER_FIELDS) {
+      if (field === "barangayId") continue;
+
+      expect(query[field], field).toBeUndefined();
+    }
+  });
+
+  it("leaves the lifecycle filter absent, so the list totals what the bar measured", () => {
+    // The same agreement the total-residents link rests on, and the reason it
+    // matters here too: §52's absent lifecycle filter *is*
+    // `residentsInCirculation()`, which is what the grouped aggregate composed
+    // with `actorScoped` on the joined side. `status: "ACTIVE"` would list
+    // fewer rows than the entry counted on any municipality that has archived
+    // a record.
+    expect(asParsedByTheList(barangayResidentsHref(BARANGAY_ONE)).status).toBeUndefined();
+  });
+
+  it("lands on the registry's ordinary first page", () => {
+    const query = asParsedByTheList(barangayResidentsHref(BARANGAY_ONE));
+
+    expect(query.sort).toBe(DEFAULT_RESIDENT_SORT);
+    expect(query.direction).toBe(DEFAULT_RESIDENT_SORT_DIRECTION);
+    expect(query.limit).toBe(DEFAULT_RESIDENT_PAGE_SIZE);
+    expect(query.offset).toBe(0);
+  });
 
   it("gives each group its own address, and the total a different one again", () => {
     const addresses = AGE_GROUPS.map(ageGroupHref);
@@ -166,5 +208,41 @@ describe("an age-group figure's address (#117)", () => {
 
   it("is a function of its argument alone", () => {
     expect(ageGroupHref("MINOR")).toBe(ageGroupHref("MINOR"));
+  });
+
+  it("names a barangay and never a municipality", () => {
+    // The tenant is the hostname's (§14) and the rows are the actor's scope's
+    // (§22.1, §61). An entry carries *which* residents, never *whose* — which
+    // is what lets one address serve the municipal reader who clicked it and
+    // the barangay reader whose own entry it is.
+    expect(barangayResidentsHref(BARANGAY_ONE)).not.toContain("municipality");
+  });
+
+  it("is a function of its barangay and of nothing else", () => {
+    expect(barangayResidentsHref(BARANGAY_ONE)).toBe(barangayResidentsHref(BARANGAY_ONE));
+    expect(barangayResidentsHref(BARANGAY_ONE)).not.toBe(
+      barangayResidentsHref(POBLACION),
+    );
+  });
+
+  it("adds no vocabulary of its own to §52", () => {
+    // Every parameter it writes is one the contract names — so the list needs
+    // no second reading of "which residents", and the two cannot drift apart
+    // (`residentListParams` walks `RESIDENT_FILTER_FIELDS`).
+    const known = new Set<string>([
+      ...RESIDENT_FILTER_FIELDS,
+      "q",
+      "sort",
+      "direction",
+      "limit",
+      "offset",
+    ]);
+
+    for (const [name] of new URL(
+      barangayResidentsHref(BARANGAY_ONE),
+      "http://sanroque.localhost",
+    ).searchParams) {
+      expect(known.has(name), name).toBe(true);
+    }
   });
 });

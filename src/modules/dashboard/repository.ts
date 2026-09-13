@@ -1,8 +1,8 @@
-import { count, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, sql, type SQL } from "drizzle-orm";
 
 import type { SchemaDatabase } from "@/db/client";
-import { residents } from "@/db/schema";
-import { actorScoped } from "@/db/tenant-scope";
+import { barangays, residents } from "@/db/schema";
+import { actorScoped, actorScopedBarangays } from "@/db/tenant-scope";
 import type { ScopedRequestContext } from "@/lib/auth/tenant-request-context";
 import { residentsBornWithin, residentsInCirculation } from "@/modules/residents";
 import {
@@ -202,4 +202,147 @@ function countBornWithin(range: BirthDateRange): SQL<number> {
   return within === undefined
     ? sql<number>`count(*)`.mapWith(Number)
     : sql<number>`count(*) filter (where ${within})`.mapWith(Number);
+}
+
+/**
+ * §48's coverage figure: how many of this caller's barangays are **active**
+ * (PRD §47, §48, §55; #118).
+ *
+ * **An inactive barangay is not coverage.** §47 keeps a deactivated unit's row
+ * and every record already attributed to it, so `barangays` holds the merged
+ * and renamed units alongside the operating ones and a bare `count(*)` would
+ * report a municipality as covering more ground than it does
+ * (`src/db/schema/barangays.ts`). The status is the whole of the difference,
+ * and it is compared against the column's own enum — so a misspelling, or a
+ * state §55 stops declaring, is a compile error here rather than a predicate
+ * that matches nothing. A state §55 *adds* is not, and could not be: `ACTIVE`
+ * is named because coverage is what accepts records, and a third state would be
+ * a decision about whether it does.
+ *
+ * **The scope is the caller's, exactly as every other figure's is**, and it is
+ * `actorScopedBarangays` rather than `actorScoped` because a barangay row is
+ * not attributed to a barangay — it is one (`src/db/tenant-scope.ts`). So a
+ * municipality-wide reader is answered about the municipality and a barangay
+ * reader about their own unit, with no parameter distinguishing them and §49's
+ * barangay dashboard reusing the widget unchanged.
+ *
+ * It reaches `barangays_municipality_id_idx`, which §83 declares for exactly
+ * the predicate every read of this table carries.
+ */
+export async function countActiveBarangays(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+): Promise<number> {
+  const [counted] = await db
+    .select({ total: count() })
+    .from(barangays)
+    .where(actorScopedBarangays(context, eq(barangays.status, "ACTIVE")));
+
+  return Number(counted?.total ?? 0);
+}
+
+/** One barangay's share of the population §48 counts (#118). */
+export type BarangayPopulation = {
+  readonly barangayId: string;
+  readonly name: string;
+  readonly total: number;
+};
+
+/**
+ * §48's distribution: how the register is spread across this caller's
+ * barangays (PRD §22.1, §47, §48, §61, §82; #118).
+ *
+ * **A `LEFT JOIN` from `barangays`, and that is the acceptance criterion
+ * rather than a style choice.** The obvious query is a `GROUP BY
+ * residents.barangay_id`, and it answers with one row per barangay *that has
+ * residents* — so a barangay which has registered nobody is absent from the
+ * chart entirely. That is precisely the entry a consolidator is looking for: a
+ * unit reporting zero is a unit to chase, and a missing row reads as a unit
+ * that does not exist. Driving from `barangays` is what puts it on the chart,
+ * at zero.
+ *
+ * **The residents' predicate is in the `ON` clause and not the `WHERE`, and
+ * moving it would silently undo that.** A `LEFT JOIN` whose right-hand side is
+ * then filtered in the `WHERE` is an inner join written the long way: the
+ * unmatched barangay's row survives the join with nulls and is dropped by the
+ * filter. So the tenant predicate, the actor's scope and §47's lifecycle
+ * exclusion all narrow *which residents join*, while the `WHERE` narrows only
+ * which barangays are listed.
+ *
+ * **Both sides are scoped, and both are the caller's.** `actorScoped` over
+ * `residents` is the same fragment `countResidentsInCirculation` composes, so
+ * the entries sum to §48's total-residents figure by construction rather than
+ * by inspection — one predicate, read from two places. `actorScopedBarangays`
+ * is the same rule over the units, so a barangay reader's chart has their own
+ * barangay on it and not a row per unit of the municipality with everyone
+ * else's population blanked to zero — which would be a worse answer than a
+ * refusal, because it looks like a fact.
+ *
+ * **Every barangay, whatever its status — unlike the coverage figure above.**
+ * The asymmetry is deliberate and load-bearing: §47 leaves a deactivated
+ * unit's residents attributed to it, so excluding `INACTIVE` barangays here
+ * would drop those people from the chart while the total-residents figure went
+ * on counting them, and the two would disagree. An inactive barangay is not
+ * *coverage*; its residents are still the register's.
+ *
+ * `count(residents.id)` and not `count()`: the unmatched row carries a null
+ * resident, which `count(*)` reports as one person and `count(<column>)`
+ * reports as none.
+ *
+ * **What the sum rests on, said out loud.** The entries add up to
+ * `countResidentsInCirculation` only while every resident of the tenant is
+ * attributed to a barangay *of that tenant*: a row pointing at another
+ * municipality's barangay would be counted by the total and joined by nothing
+ * here, and the two figures would disagree with neither being wrong on its own
+ * terms. `residents.barangay_id` is a single-column reference to
+ * `barangays.id` (`src/db/schema/residents.ts`), so the database does not
+ * forbid that row — the *write* does, and structurally: registration has no
+ * barangay field in its body at all and files the record into the actor's own
+ * scope (`src/app/api/residents/authorize.ts`), which the membership webhook
+ * resolved within one municipality. So the assumption holds by construction at
+ * the only place a `barangay_id` is ever set, rather than by a constraint. A
+ * later phase that lets a municipality-wide role choose the barangay is the
+ * change that would need the composite foreign key
+ * `duplicate_candidates` already carries for the same reason.
+ *
+ * Ordered largest first, as §48 reads it, then by name and then by id so the
+ * order is total — two barangays with the same population must not swap places
+ * between two loads of the same page.
+ *
+ * Unpaginated, for `listBarangays`' reason: a Philippine municipality has tens
+ * of barangays and the largest city under two hundred, so the whole roster is
+ * the chart, and every entry is one the actor's scope reaches.
+ *
+ * The join's own predicate is the one
+ * `residents_municipality_id_barangay_id_in_circulation_idx` is partial on,
+ * with both of its columns bound — the tenant to the context and the barangay
+ * to the row being joined — which is the shape #81 built it for (#80, #124).
+ */
+export async function residentsByBarangay(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+): Promise<BarangayPopulation[]> {
+  const population = count(residents.id);
+
+  const rows = await db
+    .select({
+      barangayId: barangays.id,
+      name: barangays.name,
+      total: population,
+    })
+    .from(barangays)
+    .leftJoin(
+      residents,
+      and(
+        eq(residents.barangayId, barangays.id),
+        // In the join and not the `where`: this decides which residents count,
+        // never which barangays are listed. See the docstring.
+        actorScoped(context, residents, residentsInCirculation()),
+      ),
+    )
+    .where(actorScopedBarangays(context))
+    .groupBy(barangays.id, barangays.name)
+    .orderBy(desc(population), asc(barangays.name), asc(barangays.id));
+
+  return rows.map((row) => ({ ...row, total: Number(row.total ?? 0) }));
 }
