@@ -306,7 +306,15 @@ test.describe("the municipality dashboard", () => {
         zero, so both readings are accepted.
       */
       if (counted === 0) {
-        await expect(page.getByText("No residents")).toBeVisible();
+        /*
+          The pagination line, by its exact words and its `status` role rather
+          than by a substring: §50's empty *table* also begins "No residents
+          match these filters", so a loose match here resolves to two elements
+          and fails on precisely the municipality this branch exists for.
+        */
+        await expect(
+          page.getByRole("status").filter({ hasText: /^No residents$/ }),
+        ).toBeVisible();
       } else {
         await expect(
           page.getByText(new RegExp(`of ${counted} residents?\\b`)),
