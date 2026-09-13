@@ -87,6 +87,65 @@ export function WidgetFigure({
 }
 
 /**
+ * A widget whose aggregate is a *breakdown*: several figures that partition one
+ * number, each linked at the records it counts (PRD §48; ticket 117).
+ *
+ * A list and not a second grid, because the rows belong together: §48's age
+ * groups are one row set cut three ways and they sum to the total residents
+ * card beside them, so they read down one card rather than as three cards that
+ * happen to be adjacent.
+ *
+ * The rows are the caller's, in the caller's order. This knows nothing about
+ * what is being broken down — §48's other distributions land in the same
+ * component — which is the same rule `WidgetFrame` follows: the shape is here
+ * and the figure is the endpoint's.
+ */
+export function WidgetBreakdown({ children }: { readonly children: ReactNode }) {
+  return <ul className="flex flex-col gap-3">{children}</ul>;
+}
+
+/**
+ * One row of a breakdown: what it counts, how many, and the list it opens.
+ *
+ * A link over the whole row, for `WidgetFigure`'s reason: the records are an
+ * address (§50.1, CODING_STANDARDS 6.5), so a row can be middle-clicked, copied
+ * and shared. The label and the number are inside one link on purpose — the
+ * accessible name is then "Senior citizens 1,234", which is what a person
+ * clicking it is looking for, rather than a bare number whose meaning is in a
+ * sibling element.
+ *
+ * Smaller than `WidgetFigure` and deliberately so: a card holding three of
+ * these is a breakdown of a figure, and typographic weight equal to the headline
+ * number would make the dashboard read as eleven headline figures.
+ */
+export function WidgetBreakdownFigure({
+  value,
+  href,
+  label,
+}: {
+  readonly value: number;
+  readonly href: string;
+  /** What this share of the total is, as a population — "Senior citizens". */
+  readonly label: string;
+}) {
+  return (
+    <li>
+      <Link
+        href={href}
+        className="group flex items-baseline justify-between gap-4 rounded-sm focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+      >
+        <span className="text-sm text-muted-foreground group-hover:underline">
+          {label}
+        </span>
+        <span className="text-2xl font-semibold tabular-nums tracking-tight">
+          {new Intl.NumberFormat().format(value)}
+        </span>
+      </Link>
+    </li>
+  );
+}
+
+/**
  * What the card holds while the figure is still being counted — the suspense
  * fallback, shaped like the number it will be replaced by so the card does not
  * change height when it arrives.
@@ -96,6 +155,26 @@ export function WidgetSkeleton() {
     <div className="flex flex-col gap-2">
       <Skeleton className="h-10 w-28" />
       <Skeleton className="h-4 w-40" />
+    </div>
+  );
+}
+
+/**
+ * The same fallback for a card that will hold a breakdown — one skeleton row per
+ * figure, so the card is the height it will be once the counts arrive.
+ *
+ * The count of rows is the caller's, because only the caller knows how many
+ * figures its aggregate has. §48's age groups are three.
+ */
+export function WidgetBreakdownSkeleton({ rows }: { readonly rows: number }) {
+  return (
+    <div className="flex flex-col gap-3">
+      {Array.from({ length: rows }, (_unused, row) => (
+        <div key={row} className="flex items-baseline justify-between gap-4">
+          <Skeleton className="h-4 w-24" />
+          <Skeleton className="h-7 w-16" />
+        </div>
+      ))}
     </div>
   );
 }

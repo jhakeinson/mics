@@ -59,6 +59,28 @@ export const AGE_GROUP_LABELS: Readonly<Record<AgeGroup, string>> = {
 };
 
 /**
+ * The same groups named as populations rather than as one person's reading
+ * (#117).
+ *
+ * A cell on a resident's row says what *that* resident is — "Senior citizen" —
+ * and a figure on §48's dashboard says how many there are, which reads as
+ * "Senior citizens" beside a number and as nothing else. Two maps rather than a
+ * pluralizer, because "Senior citizen" is not "Senior citizen" + "s" by any
+ * rule worth writing: it is a phrase whose head is the second word, and English
+ * has enough of those that deriving one from the other would be a rule to
+ * maintain instead of six words to read.
+ *
+ * Here beside the singular so both spellings of the vocabulary are in one file,
+ * which is this file's whole reason: a dashboard that declared its own would be
+ * where "Senior citizen" and "Seniors" start to diverge (CODING_STANDARDS 9.3).
+ */
+export const AGE_GROUP_PLURAL_LABELS: Readonly<Record<AgeGroup, string>> = {
+  MINOR: "Minors",
+  ADULT: "Adults",
+  SENIOR: "Senior citizens",
+};
+
+/**
  * What each of §39's fields is called on screen (#96).
  *
  * Here rather than inside the form's own copy for this file's reason, and one

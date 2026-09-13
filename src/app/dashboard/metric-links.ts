@@ -1,12 +1,13 @@
 import { residentListParams } from "@/app/residents/query";
+import type { AgeGroup } from "@/modules/residents/classification";
 import {
   residentListQuery,
   withoutResidentFilters,
 } from "@/modules/residents/list-contract";
 
 /**
- * Where a figure on §48's dashboard takes you (PRD §48, §50, §50.1, §52;
- * ticket 116).
+ * Where a figure on §48's dashboard takes you (PRD §40, §48, §50, §50.1, §52;
+ * tickets 116, 117).
  *
  * **One mapping, onto the registry's existing URL contract, and no parallel
  * filter language.** A figure is a count of a set of residents, and the only
@@ -32,11 +33,11 @@ import {
  * barangay's rows because the repository narrowed them, not because the address
  * said so.
  *
- * One function, because there is one figure. §48's other metrics arrive with
- * their own tickets and their own filters, and each will be a function here
- * beside this one — an address builder taking an arbitrary bag of filters would
- * be generality this ticket has no caller for, and the wrong shape to guess at
- * before a second figure exists to shape it.
+ * One function per figure, each naming the filters that figure is a count
+ * under. §48's remaining metrics arrive with their own tickets and their own
+ * filters, and each is a function here beside these two — an address builder
+ * taking an arbitrary bag of filters would be generality no caller has, and the
+ * wrong shape to guess at before the figures exist to shape it.
  */
 
 /** §50's list, which every figure here is a count of some slice of. */
@@ -68,4 +69,34 @@ export function totalResidentsHref(): string {
   const unfiltered = withoutResidentFilters(residentListQuery.parse({}));
 
   return `${RESIDENT_LIST_PATH}${residentListParams(unfiltered)}`;
+}
+
+/**
+ * §48's age-group figures: the registry filtered to one of §40's three groups
+ * (§52, #117).
+ *
+ * **`ageGroup` and nothing else**, which is the whole agreement between each
+ * figure and the page it opens. The count is `residentsInCirculation()` under
+ * the caller's scope, narrowed by the dates of birth
+ * `birthDateRangeForAgeGroup` puts in that group; §52's `ageGroup` filter is
+ * that same range over that same fragment
+ * (`residentAgeGroupFilter` in `@/modules/residents/repository`). So the list's
+ * total is the figure, including for a resident whose birthday is today — both
+ * sides ask one function against one municipality's thresholds.
+ *
+ * The *value* travels and the range does not, deliberately: an address carrying
+ * two dates would be a second, frozen copy of §40's arithmetic that stopped
+ * meaning "the senior citizens" the moment a threshold moved or the day turned
+ * over (`list-contract.ts` argues it where the filter is declared). A reader who
+ * shares this link next year shares the group, not last year's boundary.
+ *
+ * Built on the same cleared query as the total's, so a filter §52 grows cannot
+ * start narrowing it unnoticed, and the window and the order are the contract's
+ * defaults — a reader who clicked a number gets the registry's ordinary first
+ * page of that group.
+ */
+export function ageGroupHref(ageGroup: AgeGroup): string {
+  const unfiltered = withoutResidentFilters(residentListQuery.parse({}));
+
+  return `${RESIDENT_LIST_PATH}${residentListParams({ ...unfiltered, ageGroup })}`;
 }

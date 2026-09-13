@@ -6,11 +6,12 @@ import type { MaybeScope } from "@/lib/auth/scope";
 import type { SessionResolution } from "@/modules/auth";
 import type { FeatureFlagEvaluation } from "@/modules/feature-flags";
 import { DASHBOARD_FLAG } from "@/modules/dashboard/capability";
-import { TOTAL_RESIDENTS_PROBE } from "@/app/dashboard/total-residents";
+import { TOTAL_RESIDENTS_PROBE, TOTAL_RESIDENTS_TITLE } from "@/app/dashboard/total-residents";
+import { AGE_GROUPS_PROBE, AGE_GROUPS_TITLE } from "@/app/dashboard/age-groups";
 
 /**
- * Ticket #116 (PRD §32, §33, §48, §63, §81): the server-rendered half of §48's
- * gating seam, and the page's own composition.
+ * Tickets #116 and #117 (PRD §32, §33, §48, §63, §81): the server-rendered half
+ * of §48's gating seam, and the page's own composition.
  *
  * A municipality the rollout has not reached has *no dashboard* — the page
  * renders nothing and calls `notFound`, which is a 404 — rather than a page of
@@ -23,7 +24,10 @@ import { TOTAL_RESIDENTS_PROBE } from "@/app/dashboard/total-residents";
  * The second thing asserted here is the composition: the page awaits no figure
  * of its own and hands each widget to `DashboardWidget`, which is what makes
  * "one slow or failing metric cannot take the page down" a property of the file
- * rather than of how it happens to be behaving today.
+ * rather than of how it happens to be behaving today. Since #117 there are two
+ * widgets, and the claims below are written over *both* rather than over the
+ * first — a probe that failed every slot, or a gate that let one widget render
+ * for a reader the other refused, would pass an assertion made about one.
  *
  * The capability key is imported from `./capability` rather than spelled again,
  * so a page that gated on a different flag than the endpoint fails here.
@@ -75,6 +79,24 @@ vi.mock("@/app/dashboard/total-residents", async (importOriginal) => {
 });
 
 /**
+ * §48's second widget, stubbed for the same two reasons (#117). Every widget
+ * the page composes has to be replaced here: a real async server component
+ * suspends, and React's static renderer cannot resolve one.
+ */
+vi.mock("@/app/dashboard/age-groups", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+
+  return {
+    ...actual,
+    AgeGroupsWidget: (props: Record<string, unknown>) => {
+      widgetProps.calls.push(props);
+
+      return <span>the age groups</span>;
+    },
+  };
+});
+
+/**
  * The slot, replaced so the props the *page* decided are inspectable —
  * `failing` in particular, which is the whole of the probe's reach into this
  * file. The real slot's composition is `tests/unit/dashboard-widget.test.tsx`'s.
@@ -86,6 +108,15 @@ vi.mock("@/app/dashboard/widget", () => ({
     return <>{props.children as ReactNode}</>;
   },
 }));
+
+/** The slot the page gave a named figure, found by the title it rendered it under. */
+function slotFor(title: string): Record<string, unknown> {
+  const slot = slotProps.calls.find((props) => props.title === title);
+
+  expect(slot, title).toBeDefined();
+
+  return slot!;
+}
 
 /**
  * `notFound()` throws in Next and unwinds the render. Replaced with a throw of
@@ -201,14 +232,15 @@ describe("a municipality the dashboard has not been rolled out to", () => {
 });
 
 describe("a municipality that has the dashboard", () => {
-  it("renders the total-residents widget", async () => {
+  it("renders every one of §48's widgets", async () => {
     const markup = await render();
 
     expect(markup).toContain("Dashboard");
-    // The widget is mounted; its own card and heading are its business, and
-    // `tests/unit/dashboard-widget.test.tsx` asserts them.
+    // The widgets are mounted; their own cards and headings are their business,
+    // and `tests/unit/dashboard-widget.test.tsx` asserts them.
     expect(markup).toContain("the figure");
-    expect(widgetProps.calls).toHaveLength(1);
+    expect(markup).toContain("the age groups");
+    expect(widgetProps.calls).toHaveLength(2);
   });
 
   it("awaits no figure of its own", async () => {
@@ -254,8 +286,34 @@ describe("a municipality that has the dashboard", () => {
     // The scope is the repository's, applied in SQL from the resolved context.
     // A widget that had to be told which dashboard it was on would have the
     // seam in the wrong place — so the props carry no scope and no barangay.
-    expect(widgetProps.calls).toHaveLength(1);
-    expect(JSON.stringify(widgetProps.calls[0])).not.toContain(BARANGAY_ONE);
+    expect(widgetProps.calls).toHaveLength(2);
+    expect(JSON.stringify(widgetProps.calls)).not.toContain(BARANGAY_ONE);
+  });
+
+  it("gives every figure its own slot, and none of them a figure of its own", async () => {
+    await render();
+
+    // The page awaits nothing and resolves nothing: each widget is a child of
+    // its own `DashboardWidget`, which is where the suspense and error
+    // boundaries are. A figure added to this page by `Promise.all` would show
+    // up here as a slot without a child, or as fewer slots than widgets.
+    expect(slotProps.calls).toHaveLength(widgetProps.calls.length);
+
+    for (const title of [TOTAL_RESIDENTS_TITLE, AGE_GROUPS_TITLE]) {
+      expect(slotFor(title).children).toBeDefined();
+    }
+
+    // Every widget is handed nothing at all — no scope, no basis, no figure.
+    expect(widgetProps.calls).toEqual([{}, {}]);
+  });
+
+  it("gives the age-group card a fallback shaped like the figures it will hold", async () => {
+    await render();
+
+    // Three skeleton rows and not the single-figure default, so the card does
+    // not change height when its counts arrive (#117).
+    expect(slotFor(AGE_GROUPS_TITLE).fallback).toBeDefined();
+    expect(slotFor(TOTAL_RESIDENTS_TITLE).fallback).toBeUndefined();
   });
 });
 
@@ -267,16 +325,28 @@ describe("the failure probe (§85)", () => {
     // opposite of what it is for: the throw has to happen inside a widget's own
     // boundary, with the rest of the page already rendered.
     expect(markup).toContain("Dashboard");
-    expect(slotProps.calls[0]?.failing).toBe(true);
+    expect(slotFor(TOTAL_RESIDENTS_TITLE).failing).toBe(true);
     // And the widget itself carries no probe at all — which is what keeps the
-    // eight widgets after this one free of it.
+    // widgets after this one free of it.
     expect(widgetProps.calls[0]).toEqual({});
+  });
+
+  it("fails the named widget's slot and no other", async () => {
+    // The claim the probe exists to let a browser make: one card's contents are
+    // replaced while every sibling renders its own figure. A probe that failed
+    // every slot would prove nothing about containment (#117).
+    await render({ fail: AGE_GROUPS_PROBE });
+
+    expect(slotFor(AGE_GROUPS_TITLE).failing).toBe(true);
+    expect(slotFor(TOTAL_RESIDENTS_TITLE).failing).toBe(false);
   });
 
   it("leaves the ordinary address alone", async () => {
     await render();
 
-    expect(slotProps.calls[0]?.failing).toBe(false);
+    for (const slot of slotProps.calls) {
+      expect(slot.failing, String(slot.title)).toBe(false);
+    }
   });
 
   it("ignores an address naming something that is not a widget", async () => {
@@ -284,6 +354,8 @@ describe("the failure probe (§85)", () => {
     // rejected, so a hand-edited or stale address is the ordinary page.
     await render({ fail: "something-else" });
 
-    expect(slotProps.calls[0]?.failing).toBe(false);
+    for (const slot of slotProps.calls) {
+      expect(slot.failing, String(slot.title)).toBe(false);
+    }
   });
 });

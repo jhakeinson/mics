@@ -5,12 +5,20 @@ import { FailureState } from "@/components/failure/failure-state";
 
 import { dashboardAccess } from "./access";
 import {
+  AGE_GROUPS_DESCRIPTION,
+  AGE_GROUPS_FIGURES,
+  AGE_GROUPS_PROBE,
+  AGE_GROUPS_TITLE,
+  AgeGroupsWidget,
+} from "./age-groups";
+import {
   TOTAL_RESIDENTS_DESCRIPTION,
   TOTAL_RESIDENTS_PROBE,
   TOTAL_RESIDENTS_TITLE,
   TotalResidentsWidget,
 } from "./total-residents";
 import { DashboardWidget } from "./widget";
+import { WidgetBreakdownSkeleton } from "./widget-frame";
 
 export const metadata: Metadata = {
   title: "Dashboard",
@@ -96,6 +104,17 @@ export default async function DashboardPage({ searchParams }: PageProps<"/dashbo
           failing={fail === TOTAL_RESIDENTS_PROBE}
         >
           <TotalResidentsWidget />
+        </DashboardWidget>
+
+        <DashboardWidget
+          title={AGE_GROUPS_TITLE}
+          description={AGE_GROUPS_DESCRIPTION}
+          failing={fail === AGE_GROUPS_PROBE}
+          // Three rows rather than one number, so the card does not change
+          // height when its figures arrive.
+          fallback={<WidgetBreakdownSkeleton rows={AGE_GROUPS_FIGURES} />}
+        >
+          <AgeGroupsWidget />
         </DashboardWidget>
       </div>
     </main>

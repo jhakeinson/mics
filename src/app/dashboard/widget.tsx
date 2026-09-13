@@ -38,6 +38,7 @@ export function DashboardWidget({
   title,
   description,
   failing = false,
+  fallback = <WidgetSkeleton />,
   children,
 }: {
   readonly title: string;
@@ -54,6 +55,17 @@ export function DashboardWidget({
    * under test. It writes nothing, reads nothing and discloses nothing.
    */
   readonly failing?: boolean;
+  /**
+   * What the card holds while the figure is still being counted.
+   *
+   * A property of the slot, with the single-figure skeleton as its default, so
+   * a widget whose aggregate is not one number can be the height it will settle
+   * at — three skeleton rows for a breakdown of three figures (ticket 117). The
+   * fallback belongs here rather than inside the widget component for the
+   * reason the card does: it is what the *slot* shows before its child has
+   * rendered at all.
+   */
+  readonly fallback?: ReactNode;
   /** The async server component that resolves this widget's figure. */
   readonly children: ReactNode;
 }) {
@@ -65,7 +77,7 @@ export function DashboardWidget({
         *inside* `Suspense` would be unmounted along with whatever threw.
       */}
       <WidgetErrorBoundary>
-        <Suspense fallback={<WidgetSkeleton />}>
+        <Suspense fallback={fallback}>
           {failing ? <FailingWidget /> : children}
         </Suspense>
       </WidgetErrorBoundary>

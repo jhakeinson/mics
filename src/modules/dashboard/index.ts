@@ -25,4 +25,8 @@
  * (CODING_STANDARDS 6.6).
  */
 export { DASHBOARD_FLAG } from "./capability";
-export { countResidentsInCirculation } from "./repository";
+export {
+  countResidentsByAgeGroup,
+  countResidentsInCirculation,
+  type AgeGroupCounts,
+} from "./repository";
