@@ -89,6 +89,7 @@ export {
   findResident,
   findResidentOrSurvivor,
   listResidents,
+  residentDayRange,
   residentsInCirculation,
   type CivilStatus,
   type ResidentArchival,

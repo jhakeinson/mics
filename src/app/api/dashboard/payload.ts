@@ -19,3 +19,31 @@
 export type DashboardCountPayload = {
   readonly total: number;
 };
+
+/**
+ * A count taken over a period, and the period it was taken over (§48; #120).
+ *
+ * **The window is on the payload rather than recomputed by the reader**, and
+ * that is the whole of how §48's activity figures keep their promise that "the
+ * number and the records behind it describe the same span". The widget writes
+ * the two days it was answered with into the address it links at
+ * (`src/app/dashboard/metric-links.ts`), so a figure counted at 23:59:59 and a
+ * link followed a second later cannot be about two different windows — which is
+ * exactly what a widget that called the clock again for its `href` would
+ * produce.
+ *
+ * It is also what states the window *on the widget*: the days under the number
+ * are the days the count was taken between, rather than a sentence about thirty
+ * days that nothing holds to the query.
+ *
+ * `total` keeps its meaning from `DashboardCountPayload` — the same word §50's
+ * list uses for the same number — and this type extends it rather than
+ * restating it, so a windowed figure is a count that says *when*.
+ */
+export type DashboardWindowedCountPayload = DashboardCountPayload & {
+  /** The inclusive calendar days the count covers, on the registry's calendar. */
+  readonly window: {
+    readonly from: string;
+    readonly to: string;
+  };
+};

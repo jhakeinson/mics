@@ -134,3 +134,25 @@ export function calendarDayStart(day: string): Date {
 export function nextCalendarDayStart(day: string): Date {
   return new Date(calendarDayStart(day).getTime() + DAY_IN_MILLISECONDS);
 }
+
+/**
+ * The calendar day `days` days before `day`, where the resident is (#120).
+ *
+ * §48's "the last 30 days" is a span of calendar days and has to be *named* as
+ * one: both ends travel into §52's `registeredFrom`/`registeredTo` so the
+ * figure and the list it opens describe the same window
+ * (`@/modules/dashboard/recent-activity`). Naming it means shifting a day, and
+ * this file is where a day is arithmetic rather than a `Date`.
+ *
+ * Exact for the reason `nextCalendarDayStart` is exact: with no daylight saving
+ * every Philippine day is 24 hours long, so subtracting whole days from a local
+ * midnight lands on a local midnight and never an hour either side of it. It
+ * rolls months and years without knowing anything about them.
+ *
+ * `days` is a count of days back and may be zero, which is `day` itself.
+ */
+export function calendarDaysBefore(day: string, days: number): string {
+  return calendarDay(
+    new Date(calendarDayStart(day).getTime() - days * DAY_IN_MILLISECONDS),
+  );
+}

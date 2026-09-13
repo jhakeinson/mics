@@ -25,4 +25,13 @@
  * (CODING_STANDARDS 6.6).
  */
 export { DASHBOARD_FLAG } from "./capability";
-export { countResidentsInCirculation } from "./repository";
+export {
+  RECENT_ACTIVITY_DAYS,
+  recentActivityWindow,
+  type RecentActivityWindow,
+} from "./recent-activity";
+export {
+  countResidentsInCirculation,
+  countResidentsRegisteredWithin,
+  countResidentsUpdatedWithin,
+} from "./repository";
