@@ -30,10 +30,8 @@ import type { DashboardCountPayload } from "../payload";
  * soft-deleted: §47's archive *is* the soft delete, so the predicate reaches
  * past `deleted_at` on both sides (`src/modules/residents/repository.ts`).
  *
- * It is deliberately **not** the complement of the total beside it. §44's
- * merged records are out of circulation and are not archived, so the two
- * figures do not add up to the table — see `countArchivedResidents` for why
- * conflating them would send a reader to the wrong screen.
+ * It is deliberately **not** the complement of the total beside it, and
+ * `countArchivedResidents` is where that is argued rather than here.
  */
 export const GET = apiRoute(async (context) => {
   const scoped = await requireDashboardReader(context);

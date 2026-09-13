@@ -46,7 +46,7 @@ export type DashboardAccess = {
    * decided (§63, CODING_STANDARDS 1.6;
    * `src/app/api/dashboard/authorize.ts`'s `requireDashboardDuplicateReader`).
    */
-  readonly duplicates: boolean;
+  readonly hasDuplicateDetection: boolean;
 };
 
 /**
@@ -99,13 +99,22 @@ export async function dashboardAccess(): Promise<DashboardAccess | null> {
   return {
     mayRead: mayReadDashboard(context),
     /*
+      Named after the capability rather than after the widget, because that is
+      what it is: a second boolean beside `mayRead` called `duplicates` would
+      read as a permission, which is the one thing a flag is not (§33,
+      CODING_STANDARDS 1.5).
+
       Evaluated only once the dashboard itself is known to exist, and after the
       early returns above, so a visitor who is not a member of this
       municipality has none of its flags evaluated for them at all
-      (CODING_STANDARDS 7.2). Sequential rather than concurrent with the gate
-      above for that reason; both are memoized per request by the accessor, so
-      the endpoint asking the same two keys costs nothing further.
+      (CODING_STANDARDS 7.2). A *member* who may not read figures does reach
+      this line, and that discloses nothing: `GET /api/feature-flags` publishes
+      every evaluated flag to any member of the tenant without a permission
+      (§32). Sequential rather than concurrent with the gate above; both are
+      memoized per request by the accessor, so the endpoint asking the same two
+      keys costs nothing further.
     */
-    duplicates: (await availableFeature(context, DUPLICATE_DETECTION_FLAG)) !== null,
+    hasDuplicateDetection:
+      (await availableFeature(context, DUPLICATE_DETECTION_FLAG)) !== null,
   };
 }

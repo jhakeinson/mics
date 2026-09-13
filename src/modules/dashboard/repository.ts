@@ -1,4 +1,4 @@
-import { count } from "drizzle-orm";
+import { count, type SQL } from "drizzle-orm";
 
 import type { SchemaDatabase } from "@/db/client";
 import { residents } from "@/db/schema";
@@ -65,24 +65,12 @@ import { residentsArchived, residentsInCirculation } from "@/modules/residents";
  *
  * The figure §48 opens with, and the one §50's list answers with as its total
  * when no filter is set — the same predicate, reached from two places.
- *
- * `count()` returns a `bigint` over the wire, which the driver hands back as a
- * string; `Number` is safe at these magnitudes and is what `listResidents`
- * does with its own total.
  */
 export async function countResidentsInCirculation(
   context: ScopedRequestContext,
   db: SchemaDatabase,
 ): Promise<number> {
-  const [counted] = await db
-    .select({ total: count() })
-    .from(residents)
-    // The tenant and the actor's barangay first, the lifecycle second: a
-    // condition can only narrow inside `actorScoped`'s predicate, never widen
-    // past it (§61, CODING_STANDARDS 1.2).
-    .where(actorScoped(context, residents, residentsInCirculation()));
-
-  return Number(counted?.total ?? 0);
+  return countScopedResidents(context, db, residentsInCirculation());
 }
 
 /**
@@ -98,7 +86,7 @@ export async function countResidentsInCirculation(
  * circulation and are not archived, so the two numbers do not add up to the
  * table's row count — deliberately. A record somebody filed away and a record a
  * duplicate review absorbed are different events with different remedies (§47's
- * restore, §53's merge), and a figure that conflated them would send a reader
+ * restore, §44's merge), and a figure that conflated them would send a reader
  * to the wrong screen.
  *
  * **The predicate deliberately does not exclude the soft-deleted**, because
@@ -116,10 +104,37 @@ export async function countArchivedResidents(
   context: ScopedRequestContext,
   db: SchemaDatabase,
 ): Promise<number> {
+  return countScopedResidents(context, db, residentsArchived());
+}
+
+/**
+ * The shape every counting figure here is: the caller's scope, narrowed by one
+ * lifecycle predicate, counted by the database.
+ *
+ * **Private, and that is the whole of why it may take a predicate at all.** The
+ * exported figures take no parameter a caller could widen (see above); this
+ * takes the fragment because its callers are the two functions in this file and
+ * the predicate each passes is the registry's own, chosen here rather than
+ * anywhere a request can reach.
+ *
+ * The order of `actorScoped`'s arguments is the guarantee and is written down
+ * once here rather than at each figure: the tenant and the actor's barangay
+ * first, the lifecycle second, so a condition can only narrow inside that
+ * predicate and never widen past it (§61, CODING_STANDARDS 1.2).
+ *
+ * `count()` returns a `bigint` over the wire, which the driver hands back as a
+ * string; `Number` is safe at these magnitudes and is what `listResidents` does
+ * with its own total.
+ */
+async function countScopedResidents(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+  lifecycle: SQL,
+): Promise<number> {
   const [counted] = await db
     .select({ total: count() })
     .from(residents)
-    .where(actorScoped(context, residents, residentsArchived()));
+    .where(actorScoped(context, residents, lifecycle));
 
   return Number(counted?.total ?? 0);
 }

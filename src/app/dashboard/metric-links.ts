@@ -7,8 +7,8 @@ import {
 } from "@/modules/residents/list-contract";
 
 /**
- * Where a figure on §48's dashboard takes you (PRD §48, §50, §50.1, §52;
- * ticket 116).
+ * Where a figure on §48's dashboard takes you (PRD §44, §47, §48, §50, §50.1,
+ * §52; tickets 116 and 121).
  *
  * **One mapping, onto the registry's existing URL contract, and no parallel
  * filter language.** A figure is a count of a set of residents, and the only
@@ -60,11 +60,11 @@ const DUPLICATE_QUEUE_PATH = "/duplicates";
  * §52's archived state, checked against the contract's own closed set — see
  * `archivedResidentsHref`.
  *
- * `satisfies` and not a bare string: `RESIDENT_LIST_STATUSES` is what §50's
- * list parses, so a state dropped from it is a type error here rather than a
+ * `satisfies` and not a bare string: `ResidentListStatus` is what §50's list
+ * parses, so a state dropped from that set is a type error here rather than a
  * link that quietly stops filtering and opens the whole registry.
  */
-const ARCHIVED = "ARCHIVED" satisfies ResidentListStatus;
+const ARCHIVED_STATUS = "ARCHIVED" satisfies ResidentListStatus;
 
 /**
  * §48's total residents: the registry with no filter at all.
@@ -96,10 +96,11 @@ export function totalResidentsHref(): string {
  * §48's archived records: the registry filtered to §47's withdrawn ones (#121).
  *
  * **The one deliberate lifecycle filter the list supports**, and the value is
- * held to the contract's closed set rather than merely spelled: `ARCHIVED`
- * above is `satisfies ResidentListStatus`, so a state §52 stops offering is a
- * compile error here instead of an address whose filter the list silently drops
- * — which would leave this figure linking at the whole registry.
+ * held to the contract's closed set rather than merely spelled:
+ * `ARCHIVED_STATUS` above is `satisfies ResidentListStatus`, so a state §52
+ * stops offering is a compile error here instead of an address whose filter the
+ * list silently drops — which would leave this figure linking at the whole
+ * registry.
  *
  * Every *other* filter is cleared first, for the reason above — so what this
  * opens is the whole archive this reader can reach, at the ordinary first page,
@@ -116,7 +117,7 @@ export function totalResidentsHref(): string {
 export function archivedResidentsHref(): string {
   return `${RESIDENT_LIST_PATH}${residentListParams({
     ...unfilteredResidentList(),
-    status: ARCHIVED,
+    status: ARCHIVED_STATUS,
   })}`;
 }
 

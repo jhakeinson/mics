@@ -141,7 +141,7 @@ export default async function DashboardPage({ searchParams }: PageProps<"/dashbo
           without them whether or not this branch was taken
           (CODING_STANDARDS 1.5, 1.6).
         */}
-        {access.duplicates ? (
+        {access.hasDuplicateDetection ? (
           <DashboardWidget
             title={POTENTIAL_DUPLICATES_TITLE}
             description={POTENTIAL_DUPLICATES_DESCRIPTION}

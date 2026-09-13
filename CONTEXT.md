@@ -145,7 +145,7 @@ dashboard the tenant does have — absence is that card never being rendered: no
 heading, no skeleton, no zero. A zero is the answer this rules out most
 specifically, because it is the one that reads as a finding rather than as a
 capability nobody adopted.
-_Avoid_: Disabled feature, hidden feature, greyed out, empty state
+_Avoid_: Disabled feature, hidden feature, greyed out
 
 **Rollout Status**:
 The answer to "which municipalities have this flag on", for one flag, across
