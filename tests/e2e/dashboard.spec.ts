@@ -13,10 +13,11 @@ import {
 } from "./fixtures/clerk-session";
 
 /**
- * Tickets #116, #117 and #118 in a browser (PRD §33, §40, §48, §50, §52, §63,
- * §85; ADR-0025): the municipality dashboard renders its figures, each opens
- * the records it counted, §48's distribution actually draws, and a widget that
- * fails shows its error while the rest of the page renders.
+ * Tickets #116, #117, #118 and #120 in a browser (PRD §33, §40, §48, §50, §52,
+ * §63, §85; ADR-0025): the municipality dashboard renders its figures, each
+ * opens the records it counted, §48's distribution actually draws, and a widget
+ * that fails shows its error while the rest of the page — including every
+ * sibling figure — renders.
  *
  * The claims here are ones only a browser can make. The bars in particular
  * exist nowhere else: a `ResponsiveContainer` measures the DOM before recharts
@@ -115,6 +116,14 @@ async function figureOn(link: Locator): Promise<number> {
  * from outside the process. See `TotalResidentsWidget`.
  */
 const FAILING_WIDGET = `${SURFACE}?fail=total-residents`;
+
+/** §48's two activity figures (#120), by the headings a reader sees. */
+const NEW_REGISTRATIONS = "New registrations";
+const RECENTLY_UPDATED = "Recently updated";
+
+/** The same probe aimed at one of #120's widgets, so a *sibling* figure is the
+ * thing observed to survive it. */
+const FAILING_ACTIVITY_WIDGET = `${SURFACE}?fail=new-registrations`;
 
 const config = clerkSessionConfig(process.env);
 
@@ -359,6 +368,77 @@ test.describe("the municipality dashboard", () => {
       await page.waitForURL(/\/residents\?/);
       expect(new URL(page.url()).pathname).toBe("/residents");
       expect(new URL(page.url()).searchParams.get("barangayId")).toBeTruthy();
+    });
+  });
+
+  test("states §48's window on each activity figure, and opens it", async ({
+    browser,
+  }) => {
+    await onTheDashboard(browser, async (tenant) => {
+      const page = await tenant.newPage();
+
+      expect((await page.goto(SURFACE))?.status()).toBe(200);
+
+      for (const [heading, label, parameter] of [
+        [NEW_REGISTRATIONS, /^Registered /, "registeredFrom"],
+        [RECENTLY_UPDATED, /^Updated /, "updatedFrom"],
+      ] as const) {
+        // The card, by its own heading — scoped to the card rather than walked
+        // to through the DOM, so the assertion survives a change of markup.
+        const card = page.locator('[data-slot="card"]').filter({ hasText: heading });
+
+        await expect(card).toHaveCount(1);
+
+        // It says the period before the figure has resolved, and the figure
+        // states the exact days it was counted between — the window is on the
+        // widget rather than implied (§48).
+        await expect(card).toContainText("30 days");
+
+        const figure = card.getByRole("link", { name: label });
+
+        await expect(figure).toBeVisible();
+        await expect(figure).toContainText(/\d/);
+
+        // And the link carries that same window into §50's list, so the number
+        // and the records behind it describe one span. The equality of the two
+        // totals is `tests/integration/dashboard-metrics.test.ts`'s claim; what
+        // a browser adds is that the address survives a real navigation.
+        const href = await figure.getAttribute("href");
+
+        expect(new URL(href!, page.url()).searchParams.get(parameter)).toMatch(
+          /^\d{4}-\d{2}-\d{2}$/,
+        );
+      }
+
+      await page.getByRole("link", { name: /^Registered / }).click();
+      await page.waitForURL(/\/residents\?/);
+      expect(new URL(page.url()).searchParams.get("registeredFrom")).toMatch(
+        /^\d{4}-\d{2}-\d{2}$/,
+      );
+    });
+  });
+
+  test("contains one widget's failure to its own card, leaving its siblings", async ({
+    browser,
+  }) => {
+    await onTheDashboard(browser, async (tenant) => {
+      const page = await tenant.newPage();
+
+      await page.goto(FAILING_ACTIVITY_WIDGET);
+
+      // The claim #116 could not make with one widget on the page: the probe
+      // fails *one* card, and the figures beside it still resolve over their own
+      // reads. That is what a suspense boundary and an error boundary per widget
+      // buy, and no test outside a browser can observe it.
+      const failedCard = page
+        .locator('[data-slot="card"]')
+        .filter({ hasText: "This figure could not be loaded" });
+
+      await expect(failedCard).toHaveCount(1);
+      await expect(failedCard).toContainText(NEW_REGISTRATIONS);
+
+      await expect(page.getByRole("link", { name: /View these residents/ })).toBeVisible();
+      await expect(page.getByRole("link", { name: /^Updated / })).toBeVisible();
     });
   });
 

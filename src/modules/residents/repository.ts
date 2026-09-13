@@ -857,6 +857,14 @@ export function residentsBornWithin(range: BirthDateRange): SQL | undefined {
  * between" are one rule read against two columns and two spellings of it would
  * eventually disagree about whether the closing day is included.
  *
+ * Exported for the reason `residentsInCirculation` is (#120): §48's activity
+ * figures count the registrations and the edits inside a window and link that
+ * count at this list over the same window, so the aggregate and the list have
+ * to read the two days identically — including whether the closing day is in.
+ * A second spelling in the dashboard's repository would be the one that wrote
+ * `<=` against the closing midnight and quietly lost everybody edited after
+ * breakfast.
+ *
  * The lower bound is `>= the opening day's midnight` and the upper is
  * `< the day after the closing day's midnight`. The asymmetry is what makes
  * both ends inclusive over an instant: a resident registered at 14:30 on the
@@ -870,7 +878,7 @@ export function residentsBornWithin(range: BirthDateRange): SQL | undefined {
  * process running in UTC must not answer "registered today" with yesterday's
  * registrations for the first eight hours of every Philippine day.
  */
-function residentDayRange(
+export function residentDayRange(
   column: PgColumn,
   from: string | undefined,
   to: string | undefined,

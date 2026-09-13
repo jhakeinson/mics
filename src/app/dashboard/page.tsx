@@ -24,6 +24,16 @@ import {
   BarangayPopulationWidget,
 } from "./barangay-population";
 import {
+  NEW_REGISTRATIONS_DESCRIPTION,
+  NEW_REGISTRATIONS_PROBE,
+  NEW_REGISTRATIONS_TITLE,
+  NewRegistrationsWidget,
+  RECENTLY_UPDATED_DESCRIPTION,
+  RECENTLY_UPDATED_PROBE,
+  RECENTLY_UPDATED_TITLE,
+  RecentlyUpdatedWidget,
+} from "./recent-activity";
+import {
   TOTAL_RESIDENTS_DESCRIPTION,
   TOTAL_RESIDENTS_PROBE,
   TOTAL_RESIDENTS_TITLE,
@@ -150,6 +160,29 @@ export default async function DashboardPage({ searchParams }: PageProps<"/dashbo
           failing={fail === BARANGAY_POPULATION_PROBE}
         >
           <BarangayPopulationWidget />
+        </DashboardWidget>
+
+        {/*
+          §48's two activity figures (ticket 120). Deliberately *not* presented as a
+          share of the total beside them: a resident registered and then
+          corrected inside the window is counted by both, so the three numbers
+          do not partition anything and none is a percentage of another
+          (`./recent-activity.tsx`).
+        */}
+        <DashboardWidget
+          title={NEW_REGISTRATIONS_TITLE}
+          description={NEW_REGISTRATIONS_DESCRIPTION}
+          failing={fail === NEW_REGISTRATIONS_PROBE}
+        >
+          <NewRegistrationsWidget />
+        </DashboardWidget>
+
+        <DashboardWidget
+          title={RECENTLY_UPDATED_TITLE}
+          description={RECENTLY_UPDATED_DESCRIPTION}
+          failing={fail === RECENTLY_UPDATED_PROBE}
+        >
+          <RecentlyUpdatedWidget />
         </DashboardWidget>
       </div>
     </main>

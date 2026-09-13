@@ -27,9 +27,16 @@
  */
 export { DASHBOARD_FLAG } from "./capability";
 export {
+  RECENT_ACTIVITY_DAYS,
+  recentActivityWindow,
+  type RecentActivityWindow,
+} from "./recent-activity";
+export {
   countActiveBarangays,
   countResidentsByAgeGroup,
   countResidentsInCirculation,
+  countResidentsRegisteredWithin,
+  countResidentsUpdatedWithin,
   residentsByBarangay,
   type AgeGroupCounts,
   type BarangayPopulation,

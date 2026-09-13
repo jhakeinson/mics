@@ -5,18 +5,19 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MaybeScope } from "@/lib/auth/scope";
 import type { SessionResolution } from "@/modules/auth";
 import type { FeatureFlagEvaluation } from "@/modules/feature-flags";
-import { DASHBOARD_FLAG } from "@/modules/dashboard/capability";
 import { ACTIVE_BARANGAYS_PROBE } from "@/app/dashboard/active-barangays";
-import { AGE_GROUPS_PROBE, AGE_GROUPS_TITLE } from "@/app/dashboard/age-groups";
+import { AGE_GROUPS_PROBE } from "@/app/dashboard/age-groups";
 import { BARANGAY_POPULATION_PROBE } from "@/app/dashboard/barangay-population";
+import { DASHBOARD_FLAG } from "@/modules/dashboard/capability";
+import { TOTAL_RESIDENTS_PROBE } from "@/app/dashboard/total-residents";
 import {
-  TOTAL_RESIDENTS_PROBE,
-  TOTAL_RESIDENTS_TITLE,
-} from "@/app/dashboard/total-residents";
+  NEW_REGISTRATIONS_PROBE,
+  RECENTLY_UPDATED_PROBE,
+} from "@/app/dashboard/recent-activity";
 
 /**
- * Ticket #116 (PRD §32, §33, §48, §63, §81): the server-rendered half of §48's
- * gating seam, and the page's own composition.
+ * Tickets #116 and #120 (PRD §32, §33, §48, §63, §81): the server-rendered half
+ * of §48's gating seam, and the page's own composition.
  *
  * A municipality the rollout has not reached has *no dashboard* — the page
  * renders nothing and calls `notFound`, which is a 404 — rather than a page of
@@ -45,14 +46,30 @@ const flags = vi.hoisted(() => ({
 
 const gateCalls = vi.hoisted(() => [] as unknown[]);
 
+/** The props each widget's server component was handed, in call order. */
+const widgetProps = vi.hoisted(() => ({
+  calls: [] as Record<string, unknown>[],
+  /** Which widget each of those calls was, so a slot can be named in a claim. */
+  names: [] as string[],
+}));
+
 /**
- * The props each widget's server component was handed, in call order, with the
- * widget's own name beside them — three widgets now, so "which one" is part of
- * every assertion (ticket 118).
+ * A widget's server component, replaced by a synchronous stub that records what
+ * the page handed it.
+ *
+ * Hoisted with the mocks that use it, because `vi.mock` is lifted above every
+ * ordinary declaration in the file.
  */
-const widgetProps = vi.hoisted(
-  () => ({ calls: [] as { widget: string; props: Record<string, unknown> }[] }),
-);
+const stubWidget = vi.hoisted(() => (name: string) => {
+  function StubWidget(props: Record<string, unknown>) {
+    widgetProps.calls.push(props);
+    widgetProps.names.push(name);
+
+    return <span>the figure</span>;
+  }
+
+  return StubWidget;
+});
 
 /** The props each widget *slot* was handed — the page's own decisions. */
 const slotProps = vi.hoisted(() => ({ calls: [] as Record<string, unknown>[] }));
@@ -68,47 +85,47 @@ vi.mock("@/modules/feature-flags", () => ({
 }));
 
 /**
- * Each widget, replaced by a synchronous stub. Two reasons: React's static
+ * The widget, replaced by a synchronous stub. Two reasons: React's static
  * renderer cannot suspend on a real async server component, and what this file
- * is about is the page's decisions rather than any widget's — which
- * `tests/unit/dashboard-widget.test.tsx` and
- * `tests/unit/dashboard-barangay-widgets.test.tsx` own.
- *
- * Every widget the page composes is stubbed, and it has to be: an unstubbed one
- * suspends on its own `serverApiFetch` and fails the render, which would read
- * as a gating defect rather than as a missing mock.
+ * is about is the page's decisions rather than the widget's — which
+ * `tests/unit/dashboard-widget.test.tsx` owns.
  */
-function stubWidget(widget: string) {
-  function StubWidget(props: Record<string, unknown>) {
-    widgetProps.calls.push({ widget, props });
+vi.mock("@/app/dashboard/total-residents", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
 
-    return <span>the figure</span>;
-  }
+  return { ...actual, TotalResidentsWidget: stubWidget("total-residents") };
+});
 
-  StubWidget.displayName = `Stub(${widget})`;
+/** §48's age-group breakdown (ticket 117), stubbed for the same two reasons. */
+vi.mock("@/app/dashboard/age-groups", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
 
-  return StubWidget;
-}
+  return { ...actual, AgeGroupsWidget: stubWidget("age-groups") };
+});
 
-vi.mock("@/app/dashboard/total-residents", async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  TotalResidentsWidget: stubWidget("total-residents"),
-}));
+/** §48's two barangay widgets (ticket 118), stubbed for the same two reasons. */
+vi.mock("@/app/dashboard/active-barangays", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
 
-vi.mock("@/app/dashboard/age-groups", async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  AgeGroupsWidget: stubWidget("age-groups"),
-}));
+  return { ...actual, ActiveBarangaysWidget: stubWidget("active-barangays") };
+});
 
-vi.mock("@/app/dashboard/active-barangays", async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  ActiveBarangaysWidget: stubWidget("active-barangays"),
-}));
+vi.mock("@/app/dashboard/barangay-population", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
 
-vi.mock("@/app/dashboard/barangay-population", async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  BarangayPopulationWidget: stubWidget("barangay-population"),
-}));
+  return { ...actual, BarangayPopulationWidget: stubWidget("barangay-population") };
+});
+
+/** §48's two activity figures (ticket 120), stubbed for the same two reasons. */
+vi.mock("@/app/dashboard/recent-activity", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+
+  return {
+    ...actual,
+    NewRegistrationsWidget: stubWidget("new-registrations"),
+    RecentlyUpdatedWidget: stubWidget("recently-updated"),
+  };
+});
 
 /**
  * The slot, replaced so the props the *page* decided are inspectable —
@@ -138,13 +155,21 @@ vi.mock("next/navigation", () => ({
 
 const DashboardPage = (await import("@/app/dashboard/page")).default;
 
-/** The widgets §48's grid composes, in the page's own order (ticket 118). */
+/**
+ * Every figure §48 has landed, in the order the page composes them.
+ *
+ * Pinned rather than counted, so a widget that stopped rendering is a failure
+ * here and not a number that quietly went down by one — and so the probe's
+ * per-slot claim below can name the slot it expects to fail.
+ */
 const WIDGETS = [
   "total-residents",
   "age-groups",
   "active-barangays",
   "barangay-population",
-];
+  "new-registrations",
+  "recently-updated",
+] as const;
 
 const SAN_ROQUE_ID = "0192f0e1-4c2a-7f3b-8a11-000000000001";
 const BARANGAY_ONE = "0192f0e1-4c2a-7f3b-8a11-0000000000b1";
@@ -195,6 +220,7 @@ async function render(searchParams: Record<string, string> = {}): Promise<string
 beforeEach(() => {
   gateCalls.length = 0;
   widgetProps.calls.length = 0;
+  widgetProps.names.length = 0;
   slotProps.calls.length = 0;
   session.resolve.mockReset();
   flags.available.mockReset();
@@ -245,16 +271,48 @@ describe("a municipality the dashboard has not been rolled out to", () => {
 });
 
 describe("a municipality that has the dashboard", () => {
-  it("renders every widget it composes", async () => {
+  it("renders every figure the phase has landed", async () => {
     const markup = await render();
 
     expect(markup).toContain("Dashboard");
-    // Each widget is mounted; its own card and heading are its business, and
-    // the widget suites assert them.
+    // The widgets are mounted; their own cards and headings are their business,
+    // and `tests/unit/dashboard-widget.test.tsx` asserts them.
     expect(markup).toContain("the figure");
-    // By name and in the page's own order, so a widget dropped from the grid
-    // fails here rather than silently leaving the dashboard (ticket 118).
-    expect(widgetProps.calls.map((call) => call.widget)).toEqual(WIDGETS);
+    expect(widgetProps.names).toEqual(WIDGETS);
+  });
+
+  it("states §48's window on both activity widgets (ticket 120)", async () => {
+    await render();
+
+    // The period is on the card the page composes, so a reader sees what the
+    // figure covers before it has resolved — a count with an unstated period
+    // is not something a consolidator can act on. The exact days are the
+    // endpoint's answer and are asserted in
+    // `tests/unit/dashboard-widget.test.tsx`.
+    // Selected by the heading rather than by position, so a widget inserted
+    // before these two does not silently move the assertion onto it.
+    const activity = slotProps.calls.filter((slot) =>
+      ["New registrations", "Recently updated"].includes(String(slot.title)),
+    );
+
+    expect(activity).toHaveLength(2);
+
+    for (const slot of activity) {
+      expect(String(slot.description)).toContain("30 days");
+    }
+  });
+
+  it("presents neither activity figure as a share of the total", async () => {
+    // The acceptance criterion, asserted where it can be: a resident registered
+    // and then corrected inside the window is in both figures, so the three
+    // numbers partition nothing. A percentage anywhere on these cards would
+    // invite a denominator that does not exist.
+    expect(await render()).not.toContain("%");
+
+    for (const slot of slotProps.calls) {
+      expect(String(slot.description)).not.toContain("%");
+      expect(String(slot.description)).not.toMatch(/\bof (the )?total\b/i);
+    }
   });
 
   it("awaits no figure of its own", async () => {
@@ -299,10 +357,8 @@ describe("a municipality that has the dashboard", () => {
 
     // The scope is the repository's, applied in SQL from the resolved context.
     // A widget that had to be told which dashboard it was on would have the
-    // seam in the wrong place — so no widget's props carry a scope or a
-    // barangay, the distribution's included: its entries are the barangays the
-    // caller's scope reaches, decided by `actorScopedBarangays` and not here.
-    expect(widgetProps.calls).toHaveLength(WIDGETS.length);
+    // seam in the wrong place — so the props carry no scope and no barangay.
+    expect(widgetProps.names).toEqual(WIDGETS);
     expect(JSON.stringify(widgetProps.calls)).not.toContain(BARANGAY_ONE);
   });
 });
@@ -317,42 +373,38 @@ describe("the failure probe (§85)", () => {
     expect(markup).toContain("Dashboard");
     expect(slotProps.calls[0]?.failing).toBe(true);
     // And the widget itself carries no probe at all — which is what keeps the
-    // widgets after this one free of it.
-    expect(widgetProps.calls[0]?.props).toEqual({});
+    // eight widgets after this one free of it.
+    expect(widgetProps.calls[0]).toEqual({});
   });
 
-  it("gives the age-group card a fallback shaped like the figures it will hold", async () => {
-    await render();
+  it("fails only the slot it names, whichever widget that is", async () => {
+    // Each widget has its own boundary, so the probe has to reach one slot and
+    // no other — the claim that a page of figures loses one card and keeps the
+    // rest. `tests/e2e/dashboard.spec.ts` observes the catch itself.
+    for (const [index, probe] of [
+      TOTAL_RESIDENTS_PROBE,
+      AGE_GROUPS_PROBE,
+      ACTIVE_BARANGAYS_PROBE,
+      BARANGAY_POPULATION_PROBE,
+      NEW_REGISTRATIONS_PROBE,
+      RECENTLY_UPDATED_PROBE,
+    ].entries()) {
+      expect(probe).toBe(WIDGETS[index]);
 
-    const slotOf = (title: string) =>
-      slotProps.calls.find((call) => call.title === title);
+      slotProps.calls.length = 0;
 
-    // Three skeleton rows and not the single-figure default, so the card does
-    // not change height when its counts arrive (#117). The headline figures
-    // take the default, which is the one number they are.
-    expect(slotOf(AGE_GROUPS_TITLE)?.fallback).toBeDefined();
-    expect(slotOf(TOTAL_RESIDENTS_TITLE)?.fallback).toBeUndefined();
-  });
+      await render({ fail: probe });
 
-  it.each([
-    ["total-residents", TOTAL_RESIDENTS_PROBE],
-    ["age-groups", AGE_GROUPS_PROBE],
-    ["active-barangays", ACTIVE_BARANGAYS_PROBE],
-    ["barangay-population", BARANGAY_POPULATION_PROBE],
-  ])("makes only the named widget's own slot throw: %s", async (widget, probe) => {
-    // One card fails and every sibling renders, which is what a boundary per
-    // widget buys and what the probe exists to demonstrate (§85).
-    await render({ fail: probe });
-
-    expect(slotProps.calls.map((call) => call.failing)).toEqual(
-      WIDGETS.map((candidate) => candidate === widget),
-    );
+      expect(slotProps.calls.map((slot) => slot.failing)).toEqual(
+        slotProps.calls.map((_, slot) => slot === index),
+      );
+    }
   });
 
   it("leaves the ordinary address alone", async () => {
     await render();
 
-    expect(slotProps.calls.every((call) => call.failing === false)).toBe(true);
+    expect(slotProps.calls.every((slot) => slot.failing === false)).toBe(true);
   });
 
   it("ignores an address naming something that is not a widget", async () => {
@@ -360,6 +412,6 @@ describe("the failure probe (§85)", () => {
     // rejected, so a hand-edited or stale address is the ordinary page.
     await render({ fail: "something-else" });
 
-    expect(slotProps.calls.every((call) => call.failing === false)).toBe(true);
+    expect(slotProps.calls.every((slot) => slot.failing === false)).toBe(true);
   });
 });

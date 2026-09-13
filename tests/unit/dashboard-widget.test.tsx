@@ -1,7 +1,10 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { DashboardCountPayload } from "@/app/api/dashboard/payload";
+import type {
+  DashboardCountPayload,
+  DashboardWindowedCountPayload,
+} from "@/app/api/dashboard/payload";
 import type { ServerFetchInit } from "@/lib/api/server-fetch";
 import type { ApiResult } from "@/lib/api/result";
 import type { ApiErrorPayload } from "@/lib/errors/contract";
@@ -29,8 +32,10 @@ import type { ApiErrorPayload } from "@/lib/errors/contract";
  *    can be observed, and `tests/e2e/dashboard.spec.ts` is where it is.
  */
 
+type WidgetPayload = DashboardCountPayload | DashboardWindowedCountPayload;
+
 const api = vi.hoisted(() => ({
-  read: vi.fn<() => Promise<ApiResult<DashboardCountPayload>>>(),
+  read: vi.fn<() => Promise<ApiResult<WidgetPayload>>>(),
   calls: [] as { path: string; init: ServerFetchInit | undefined }[],
 }));
 
@@ -49,18 +54,30 @@ const {
 } = await import("@/app/dashboard/total-residents");
 const { DashboardWidget } = await import("@/app/dashboard/widget");
 const { WidgetErrorBoundary } = await import("@/app/dashboard/widget-boundary");
-const { totalResidentsHref } = await import("@/app/dashboard/metric-links");
+const {
+  NewRegistrationsWidget,
+  NEW_REGISTRATIONS_DESCRIPTION,
+  NEW_REGISTRATIONS_TITLE,
+  RecentlyUpdatedWidget,
+  RECENTLY_UPDATED_DESCRIPTION,
+  RECENTLY_UPDATED_TITLE,
+} = await import("@/app/dashboard/recent-activity");
+const { newRegistrationsHref, recentlyUpdatedHref, totalResidentsHref } =
+  await import("@/app/dashboard/metric-links");
+const { recentActivityWindow, RECENT_ACTIVITY_DAYS } = await import(
+  "@/modules/dashboard/recent-activity"
+);
 
 const CORRELATION_ID = "3f2504e0-4f89-41d3-9a0c-0305e82c3339";
 
-function counted(total: number): ApiResult<DashboardCountPayload> {
+function counted(total: number): ApiResult<WidgetPayload> {
   return { ok: true, data: { total } };
 }
 
 function refused(
   code: ApiErrorPayload["code"],
   message: string,
-): ApiResult<DashboardCountPayload> {
+): ApiResult<WidgetPayload> {
   return { ok: false, error: { code, message, correlationId: CORRELATION_ID } };
 }
 
@@ -230,5 +247,140 @@ describe("the widget error boundary", () => {
     const boundary = new WidgetErrorBoundary({ children: "the figure" });
 
     expect(boundary.render()).toBe("the figure");
+  });
+});
+
+/**
+ * Ticket #120's two widgets: the same seam, with a window on it.
+ *
+ * What is asserted here and nowhere else is that the window a widget *shows*
+ * and the window its link *carries* are both the one the endpoint answered
+ * with — not a second reading of the clock. The counts themselves are
+ * `tests/integration/dashboard-metrics.test.ts`'s.
+ */
+
+/** A window with two ends a reader can tell apart, and a month boundary in it. */
+const WINDOW = recentActivityWindow("2026-09-14");
+
+function countedWithin(total: number): ApiResult<WidgetPayload> {
+  return { ok: true, data: { total, window: WINDOW } };
+}
+
+const ACTIVITY_WIDGETS = [
+  {
+    name: "new registrations",
+    path: "/api/dashboard/new-registrations",
+    render: () => NewRegistrationsWidget(),
+    href: () => newRegistrationsHref(WINDOW),
+    title: NEW_REGISTRATIONS_TITLE,
+    description: NEW_REGISTRATIONS_DESCRIPTION,
+  },
+  {
+    name: "recently updated",
+    path: "/api/dashboard/recently-updated",
+    render: () => RecentlyUpdatedWidget(),
+    href: () => recentlyUpdatedHref(WINDOW),
+    title: RECENTLY_UPDATED_TITLE,
+    description: RECENTLY_UPDATED_DESCRIPTION,
+  },
+] as const;
+
+describe.each(ACTIVITY_WIDGETS)("§48's $name widget", (widget) => {
+  it("reads its own endpoint, and reads it fresh", async () => {
+    api.read.mockResolvedValue(countedWithin(12));
+
+    await renderToStaticMarkup(await widget.render());
+
+    // One endpoint, one aggregate — which is what makes this card's suspense
+    // boundary independent of the others'.
+    expect(api.calls).toHaveLength(1);
+    expect(api.calls[0]!.path).toBe(widget.path);
+    expect(api.calls[0]!.init?.tags).toEqual(["dashboard"]);
+
+    /*
+      `no-store`, where the total-residents figure is cached, and this assertion
+      is the difference. ADR-0004's key does not carry the *day*: a windowed
+      figure goes stale with the clock rather than with a write, and no tag
+      invalidates the passage of time — so a cached entry would keep serving a
+      count, a printed window and a link belonging to a previous day in any
+      municipality that happened not to write that week.
+    */
+    expect(api.calls[0]!.init?.cache).toBe("no-store");
+  });
+
+  it("takes no window from the caller", async () => {
+    api.read.mockResolvedValue(countedWithin(12));
+
+    await renderToStaticMarkup(await widget.render());
+
+    // The period is the server's and is stated rather than chosen (§48). A
+    // query string here would be a figure whose meaning the address decided.
+    expect(api.calls[0]!.path).not.toContain("?");
+  });
+
+  it("states the window it was answered with, beside the number", async () => {
+    api.read.mockResolvedValue(countedWithin(12));
+
+    const markup = await renderToStaticMarkup(await widget.render());
+
+    expect(markup).toContain(new Intl.NumberFormat().format(12));
+    // The days the count was taken between, printed on the registry's own
+    // calendar — not a sentence about thirty days that nothing holds to the
+    // query. Both ends, and the year, so a shared screenshot is unambiguous.
+    expect(markup).toContain("Aug 16");
+    expect(markup).toContain("Sep 14");
+    expect(markup).toContain("2026");
+  });
+
+  it("links at the list over that same window", async () => {
+    api.read.mockResolvedValue(countedWithin(12));
+
+    const markup = await renderToStaticMarkup(await widget.render());
+
+    // Built from the payload's window rather than from the clock, so a figure
+    // counted a moment before midnight cannot link at a different span than it
+    // counted (`src/app/api/dashboard/payload.ts`).
+    expect(markup).toContain(`href="${widget.href().replaceAll("&", "&amp;")}"`);
+  });
+
+  it("shows a refusal in place of the figure", async () => {
+    api.read.mockResolvedValue(refused("FORBIDDEN", "You cannot do that"));
+
+    const markup = await renderToStaticMarkup(await widget.render());
+
+    expect(markup).toContain("You cannot do that");
+    expect(markup).toContain(CORRELATION_ID);
+  });
+
+  it("renders the card's contents and never the card", async () => {
+    api.read.mockResolvedValue(countedWithin(12));
+
+    expect(await renderToStaticMarkup(await widget.render())).not.toContain(
+      widget.title,
+    );
+  });
+
+  it("is never presented as a share of the total", async () => {
+    api.read.mockResolvedValue(countedWithin(12));
+
+    const markup = await renderToStaticMarkup(await widget.render());
+
+    /*
+      The acceptance criterion. A resident registered and then corrected inside
+      the window is counted by both figures, so the two do not partition the
+      register and neither is a fraction of it — a percentage, a ratio or a bar
+      against the total would invite a denominator that does not exist.
+    */
+    expect(markup).not.toContain("%");
+    expect(markup).not.toMatch(/\bof\s+[\d,]+\b/);
+    expect(widget.description).not.toContain("%");
+  });
+
+  it("names the window on the card, before the figure has resolved", async () => {
+    // The heading and the sentence under it are rendered outside both
+    // boundaries, so the period is readable while the count is still running —
+    // which is what "the window is stated on the widget" means for a card that
+    // is still a skeleton.
+    expect(widget.description).toContain(`${RECENT_ACTIVITY_DAYS} days`);
   });
 });

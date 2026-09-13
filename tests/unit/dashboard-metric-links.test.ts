@@ -3,8 +3,11 @@ import { describe, expect, it } from "vitest";
 import {
   ageGroupHref,
   barangayResidentsHref,
+  newRegistrationsHref,
+  recentlyUpdatedHref,
   totalResidentsHref,
 } from "@/app/dashboard/metric-links";
+import { recentActivityWindow } from "@/modules/dashboard/recent-activity";
 import { AGE_GROUPS } from "@/modules/residents/classification";
 import {
   DEFAULT_RESIDENT_PAGE_SIZE,
@@ -16,8 +19,8 @@ import {
 } from "@/modules/residents/list-contract";
 
 /**
- * Tickets #116, #117 and #118 (PRD §40, §48, §50, §50.1, §52): the mapping
- * from a figure to the records it counted.
+ * Tickets #116, #117, #118 and #120 (PRD §40, §48, §50, §50.1, §52): the
+ * mapping from a figure to the records it counted.
  *
  * Pure, so it is proved without a database, a request or a browser
  * (CODING_STANDARDS 8.1). What the integration suite proves is that the *count*
@@ -106,6 +109,102 @@ describe("the mapping itself", () => {
     // build the same address, and two renders of the same figure cannot link at
     // two different pages.
     expect(totalResidentsHref()).toBe(totalResidentsHref());
+  });
+});
+
+/** The window a figure was answered with, and the window its link must carry. */
+const WINDOW = recentActivityWindow("2026-09-14");
+
+describe("§48's activity figures' addresses (#120)", () => {
+  it("open §50's list over the figure's own window", () => {
+    const registrations = asParsedByTheList(newRegistrationsHref(WINDOW));
+
+    // §52's registration-date filter, over `created_at` — the column the
+    // aggregate counted. Both ends, because a link written as "everything
+    // since" would drift the moment it was shared.
+    expect(registrations.registeredFrom).toBe(WINDOW.from);
+    expect(registrations.registeredTo).toBe(WINDOW.to);
+
+    const updates = asParsedByTheList(recentlyUpdatedHref(WINDOW));
+
+    expect(updates.updatedFrom).toBe(WINDOW.from);
+    expect(updates.updatedTo).toBe(WINDOW.to);
+  });
+
+  it("narrows on the figure's own column and on nothing else", () => {
+    // The agreement between each number and its page: the count applies the
+    // window to one timestamp column, so the address must not carry the other's
+    // filter — "registered in the window" and "updated in the window" are two
+    // questions, and an address carrying both would answer neither.
+    const registrations = asParsedByTheList(newRegistrationsHref(WINDOW));
+
+    expect(registrations.updatedFrom).toBeUndefined();
+    expect(registrations.updatedTo).toBeUndefined();
+
+    const updates = asParsedByTheList(recentlyUpdatedHref(WINDOW));
+
+    expect(updates.registeredFrom).toBeUndefined();
+    expect(updates.registeredTo).toBeUndefined();
+  });
+
+  it("applies none of §52's other filters", () => {
+    for (const href of [newRegistrationsHref(WINDOW), recentlyUpdatedHref(WINDOW)]) {
+      const query = asParsedByTheList(href);
+
+      for (const field of RESIDENT_FILTER_FIELDS) {
+        if (field.startsWith("registered") || field.startsWith("updated")) continue;
+
+        expect(query[field], field).toBeUndefined();
+      }
+
+      /*
+        `status` in particular, which is the same mistake `totalResidentsHref`
+        is checked for above. The aggregates compose `residentsInCirculation()`,
+        which is §52's *absent* lifecycle filter — `ACTIVE` is narrower, and a
+        figure linking at it would show fewer rows than it counted on any
+        municipality that has ever archived a record.
+      */
+      expect(query.status).toBeUndefined();
+    }
+  });
+
+  it("lands on the registry's ordinary first page", () => {
+    for (const href of [newRegistrationsHref(WINDOW), recentlyUpdatedHref(WINDOW)]) {
+      const query = asParsedByTheList(href);
+
+      expect(query.sort).toBe(DEFAULT_RESIDENT_SORT);
+      expect(query.direction).toBe(DEFAULT_RESIDENT_SORT_DIRECTION);
+      expect(query.limit).toBe(DEFAULT_RESIDENT_PAGE_SIZE);
+      expect(query.offset).toBe(0);
+    }
+  });
+
+  it("is a function of the window it is given and of nothing else", () => {
+    // No clock in the mapping: the window arrives from the endpoint that
+    // counted the figure, so a number taken a moment before midnight cannot
+    // link at the window the next call to the clock would have produced.
+    expect(newRegistrationsHref(WINDOW)).toBe(newRegistrationsHref(WINDOW));
+
+    const later = recentActivityWindow("2026-09-15");
+
+    expect(newRegistrationsHref(later)).not.toBe(newRegistrationsHref(WINDOW));
+  });
+
+  it("overlaps the other figure's address on purpose", () => {
+    // A resident registered and then corrected inside the window is listed by
+    // both addresses, because the two figures ask two questions rather than
+    // partitioning one. The two addresses therefore differ in which column they
+    // filter and not in a way that makes their row sets disjoint.
+    expect(newRegistrationsHref(WINDOW)).not.toBe(recentlyUpdatedHref(WINDOW));
+    expect(newRegistrationsHref(WINDOW).startsWith("/residents?")).toBe(true);
+    expect(recentlyUpdatedHref(WINDOW).startsWith("/residents?")).toBe(true);
+  });
+
+  it("carries no municipality either", () => {
+    // One link serves every reader: the tenant is the hostname's and the rows
+    // are the actor's scope's (§14, §22.1, §61), exactly as for the total.
+    expect(newRegistrationsHref(WINDOW)).not.toContain("municipality");
+    expect(recentlyUpdatedHref(WINDOW)).not.toContain("municipality");
   });
 });
 
