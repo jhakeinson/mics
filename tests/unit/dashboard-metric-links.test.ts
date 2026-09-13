@@ -4,13 +4,16 @@ import {
   ageGroupHref,
   archivedResidentsHref,
   barangayResidentsHref,
+  civilStatusResidentsHref,
   newRegistrationsHref,
   potentialDuplicatesHref,
   recentlyUpdatedHref,
+  sexResidentsHref,
   totalResidentsHref,
 } from "@/app/dashboard/metric-links";
 import { recentActivityWindow } from "@/modules/dashboard/recent-activity";
 import { AGE_GROUPS } from "@/modules/residents/classification";
+import { CIVIL_STATUSES, RESIDENT_SEXES } from "@/modules/residents/contract";
 import {
   DEFAULT_RESIDENT_PAGE_SIZE,
   DEFAULT_RESIDENT_SORT,
@@ -18,12 +21,13 @@ import {
   RESIDENT_FILTER_FIELDS,
   residentFiltersApplied,
   residentListQuery,
+  type ResidentFilterField,
 } from "@/modules/residents/list-contract";
 import { duplicateQueueQuery } from "@/modules/duplicates/review-contract";
 
 /**
- * Tickets #116, #117, #118, #120 and #121 (PRD §40, §44, §47, §48, §50,
- * §50.1, §52): the mapping from a figure to the records it counted.
+ * Tickets #116, #117, #118, #119, #120 and #121 (PRD §39, §40, §44, §47, §48,
+ * §50, §50.1, §52): the mapping from a figure to the records it counted.
  *
  * Pure, so it is proved without a database, a request or a browser
  * (CODING_STANDARDS 8.1). What the integration suite proves is that the *count*
@@ -339,6 +343,94 @@ describe("an age-group figure's address (#117)", () => {
     expect(query.offset).toBe(0);
   });
 });
+
+/**
+ * §49's two registry distributions, whose segments link by the column's own
+ * value (#119).
+ *
+ * A generic function rather than a `describe.each` over a tuple of the two:
+ * each distribution's address writer takes *its own* value type, and a
+ * `describe.each` would union them into a parameter of `never` that only a cast
+ * gets past — which would be a cast in the one place the types are the claim.
+ * The claim is that a value set, its labels and its addresses agree, and it is
+ * made here by a function that will not compile if they do not.
+ *
+ * Walked over the *declared tuple* rather than over a value or two written
+ * here: the acceptance criterion is that every declared value is a segment, so
+ * every declared value has to have a checkable address — including the ones a
+ * seeded municipality would never hold.
+ */
+function describeSegmentAddresses<Value extends string>(
+  distribution: string,
+  values: readonly Value[],
+  href: (value: Value) => string,
+  field: ResidentFilterField,
+): void {
+  describe(`a ${distribution} segment's address (#119)`, () => {
+    it("opens §50's list filtered to that value and nothing else", () => {
+      for (const value of values) {
+        const query = asParsedByTheList(href(value));
+
+        // The whole agreement between a segment and the page it opens: the
+        // count is `residentsInCirculation()` under the caller's scope grouped
+        // by the column, and §52's filter is `eq(column, value)` over that same
+        // fragment. One filter and no other is what makes the list's total the
+        // segment's figure.
+        expect(query[field], value).toBe(value);
+
+        for (const other of RESIDENT_FILTER_FIELDS) {
+          if (other !== field) {
+            expect(query[other], `${value}/${other}`).toBeUndefined();
+          }
+        }
+      }
+    });
+
+    it("leaves the lifecycle filter absent, so the list totals what the bar measured", () => {
+      // §52's absent lifecycle filter *is* `residentsInCirculation()`, which is
+      // the predicate the `GROUP BY` ran under. `status: "ACTIVE"` would list
+      // fewer rows than the segment counted on any municipality that has
+      // archived a record.
+      for (const value of values) {
+        expect(asParsedByTheList(href(value)).status, value).toBeUndefined();
+      }
+    });
+
+    it("gives every declared value its own address, and none of them the total's", () => {
+      const addresses = values.map(href);
+
+      // Distinct, because two segments sharing an address would be two figures
+      // opening one list — which is the drift this mapping exists to prevent.
+      expect(new Set(addresses).size).toBe(values.length);
+      expect(addresses).not.toContain(totalResidentsHref());
+
+      for (const address of addresses) {
+        expect(residentFiltersApplied(asParsedByTheList(address)), address).toBe(true);
+      }
+    });
+
+    it("lands on the registry's ordinary first page", () => {
+      const query = asParsedByTheList(href(values[0]!));
+
+      expect(query.sort).toBe(DEFAULT_RESIDENT_SORT);
+      expect(query.direction).toBe(DEFAULT_RESIDENT_SORT_DIRECTION);
+      expect(query.limit).toBe(DEFAULT_RESIDENT_PAGE_SIZE);
+      expect(query.offset).toBe(0);
+    });
+
+    it("is a function of its argument alone", () => {
+      expect(href(values[0]!)).toBe(href(values[0]!));
+    });
+  });
+}
+
+describeSegmentAddresses("sex", RESIDENT_SEXES, sexResidentsHref, "sex");
+describeSegmentAddresses(
+  "civil status",
+  CIVIL_STATUSES,
+  civilStatusResidentsHref,
+  "civilStatus",
+);
 
 const BARANGAY_ONE = "0192f0e1-4c2a-7f3b-8a11-0000000000b1";
 const POBLACION = "0192f0e1-4c2a-7f3b-8a11-0000000000b2";

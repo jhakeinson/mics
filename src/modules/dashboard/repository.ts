@@ -2,7 +2,7 @@ import { and, asc, count, desc, eq, sql, type SQL } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
 
 import type { SchemaDatabase } from "@/db/client";
-import { barangays, residents } from "@/db/schema";
+import { barangays, civilStatus, residents, residentSex } from "@/db/schema";
 import { actorScoped, actorScopedBarangays } from "@/db/tenant-scope";
 import type { ScopedRequestContext } from "@/lib/auth/tenant-request-context";
 import {
@@ -10,6 +10,8 @@ import {
   residentsArchived,
   residentsBornWithin,
   residentsInCirculation,
+  type CivilStatus,
+  type ResidentSex,
 } from "@/modules/residents";
 import {
   birthDateRangeForAgeGroup,
@@ -21,7 +23,8 @@ import {
 import type { RecentActivityWindow } from "./recent-activity";
 
 /**
- * §48's figures, as SQL (PRD §22.1, §47, §48, §61, §79, §82; #116, #121).
+ * §48's figures, as SQL (PRD §22.1, §47, §48, §49, §61, §79, §82; #116, #119,
+ * #121).
  *
  * **An aggregate is a query, never a page of rows reduced afterwards**
  * (CODING_STANDARDS 4.7). A widget that fetched a municipality's residents to
@@ -268,6 +271,147 @@ function countBornWithin(range: BirthDateRange): SQL<number> {
   return within === undefined
     ? sql<number>`count(*)`.mapWith(Number)
     : sql<number>`count(*) filter (where ${within})`.mapWith(Number);
+}
+
+/**
+ * §49's two registry distributions, each keyed by the whole of its column's
+ * declared value set (PRD §39, §47, §48, §49, §61, §82; #119).
+ *
+ * **Every declared value is a key, including the ones nobody holds.** That is
+ * the acceptance criterion and it is bought by the *type*: a total record over
+ * the column's own `enumValues`, so a value §39 adds is a compile error at
+ * every reader rather than a segment that silently stops being charted. A
+ * `GROUP BY` answers with a row per value somebody holds and with nothing at
+ * all for the rest, and a chart rendered from those rows cannot tell *nobody
+ * here is widowed* from *nobody recorded it* — a reader looking at six
+ * instruments and finding five has learnt nothing about the sixth.
+ *
+ * **The fold is what closes that gap, and it is a fold and not a second
+ * query.** The counts come back grouped, and are folded onto the declared tuple
+ * — every value starting at zero and only the ones the database reported moving
+ * off it. The alternative, a conditional aggregate per value as
+ * `countResidentsByAgeGroup` uses, would be six `count(*) filter (...)` over an
+ * unindexed column where one `GROUP BY` already does the same single pass;
+ * §40's groups are conditional aggregates because they are *ranges* derived at
+ * request time and are not a column at all.
+ *
+ * **One statement, so the segments sum to the total.** The whole distribution
+ * is one `GROUP BY` over one `where`, which is the same predicate
+ * `countResidentsInCirculation` composes — so the parts and the whole are one
+ * row set cut several ways, against one snapshot, and a registration landing
+ * mid-read cannot leave them summing to something no total ever was. Both
+ * columns are `not null` (`src/db/schema/residents.ts`), so there is no
+ * unattributed remainder for the sum to lose.
+ *
+ * **There is deliberately no index for either column and that is not an
+ * oversight**: the sex divides a municipality in two and the civil status into
+ * six, which the planner is right to answer with a scan of the rows the tenant
+ * predicate already narrowed to. `src/db/schema/residents.ts` argues it where
+ * the indexes are declared, and #80 is what checked the plans.
+ */
+
+/** §39's sex, with the count of this caller's scope holding each (#119). */
+export type ResidentSexCounts = Readonly<Record<ResidentSex, number>>;
+
+/** §39's civil status, likewise — all six instruments, at zero when unheld. */
+export type CivilStatusCounts = Readonly<Record<CivilStatus, number>>;
+
+/**
+ * §49's population by sex: both of §39's values, whatever this scope holds
+ * (§39, §47, §48, §49).
+ */
+export async function countResidentsBySex(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+): Promise<ResidentSexCounts> {
+  return countScopedResidentsByValue(context, db, residents.sex, residentSex.enumValues);
+}
+
+/**
+ * §49's population by civil status: all six of §39's instruments, whatever this
+ * scope holds (§39, §47, §48, §49).
+ *
+ * `ANNULLED` and `DIVORCED` are distinct instruments and are charted as two
+ * segments rather than one, because they are two different things in Philippine
+ * law — the column's own docstring is where that is argued, and this counts
+ * whatever it declares.
+ */
+export async function countResidentsByCivilStatus(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+): Promise<CivilStatusCounts> {
+  return countScopedResidentsByValue(
+    context,
+    db,
+    residents.civilStatus,
+    civilStatus.enumValues,
+  );
+}
+
+/**
+ * The shape both distributions above are: the caller's scope in circulation,
+ * grouped by one column, folded onto that column's declared values.
+ *
+ * **Private, and for `countScopedResidents`' reason.** It takes a column and a
+ * value set, which is exactly the generality a caller must not have: the
+ * exported figures name their own column, so nothing a request can reach
+ * chooses what is being grouped — and neither takes a scope, so nothing widens
+ * the rows being grouped either.
+ *
+ * **The tuple is the column's own `enumValues` and not a hand-written list.**
+ * It comes from the `pgEnum`, so "every declared value" means the values the
+ * column can actually hold rather than a second opinion about them, and the
+ * returned record is total over the type derived from that same tuple.
+ *
+ * The widget that draws the result walks §39's *contract* tuple instead —
+ * `RESIDENT_SEXES` and `CIVIL_STATUSES`, which the contract declares separately
+ * so a `"use client"` form may read it without pulling the driver into the
+ * browser bundle (CODING_STANDARDS 6.6). The two must be the same set, and
+ * nothing about the types makes them so: a value added to the column and not to
+ * the contract leaves this record a *superset* of the widget's, which is
+ * assignable, so the chart would quietly draw one bar fewer.
+ * `tests/unit/resident-contract.test.ts` pins them equal for that reason.
+ *
+ * The `Object.hasOwn` guard is not defensive padding: `values` types the
+ * accumulator, and a row whose value is outside it would otherwise add a key
+ * the type says is not there. It cannot happen while both sides are the one
+ * `pgEnum` — which is the point, because the day they are not, this drops the
+ * stray rather than corrupting the record. It also keeps `__proto__` out of the
+ * accumulator, which a bare assignment from a database value would not.
+ *
+ * `count()` arrives as a string over the wire, as it does above; `Number` is
+ * safe at §82's magnitudes.
+ */
+async function countScopedResidentsByValue<Value extends string>(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+  column: PgColumn,
+  values: readonly Value[],
+): Promise<Readonly<Record<Value, number>>> {
+  const rows = await db
+    .select({ value: column, total: count() })
+    .from(residents)
+    // The tenant and the actor's barangay first, the lifecycle second, as every
+    // figure above: the grouping narrows inside that predicate and never past
+    // it (§61, CODING_STANDARDS 1.2).
+    .where(actorScoped(context, residents, residentsInCirculation()))
+    .groupBy(column);
+
+  // Every declared value, at zero — then only what the database reported moves.
+  const counts = Object.fromEntries(values.map((value) => [value, 0])) as Record<
+    Value,
+    number
+  >;
+
+  for (const row of rows) {
+    const value = row.value as Value;
+
+    if (Object.hasOwn(counts, value)) {
+      counts[value] = Number(row.total);
+    }
+  }
+
+  return counts;
 }
 
 /**

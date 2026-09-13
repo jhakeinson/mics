@@ -30,6 +30,16 @@
  * both of the tables it joins, rather than the total called once per barangay
  * with somebody else's id (#118).
  *
+ * **A distribution over a *closed* value set answers with a total record, not a
+ * list of the values somebody holds** (#119). `countResidentsBySex` and
+ * `countResidentsByCivilStatus` are keyed by the whole of their column's
+ * declared tuple, so a value nobody holds is `0` rather than absent — which is
+ * the difference between *nobody here is widowed* and *nobody recorded it*, and
+ * a difference a list of rows cannot express. `AgeGroupCounts` is that shape
+ * already, and §49's age-group chart reads that one aggregate rather than
+ * recomputing §40's buckets: §48 asks for the counts and §49 asks for the
+ * chart, and one query behind both is what stops them drifting apart.
+ *
  * `./capability.ts` is imported directly by the Playwright harness rather than
  * through here, for the reason `@/modules/reports`'s is: this barrel
  * re-exports the repository and the database client with it
@@ -45,10 +55,14 @@ export {
   countActiveBarangays,
   countArchivedResidents,
   countResidentsByAgeGroup,
+  countResidentsByCivilStatus,
+  countResidentsBySex,
   countResidentsInCirculation,
   countResidentsRegisteredWithin,
   countResidentsUpdatedWithin,
   residentsByBarangay,
   type AgeGroupCounts,
   type BarangayPopulation,
+  type CivilStatusCounts,
+  type ResidentSexCounts,
 } from "./repository";

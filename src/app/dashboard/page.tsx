@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 
 import { FailureState } from "@/components/failure/failure-state";
 import { AGE_GROUPS } from "@/modules/residents/classification";
+import { CIVIL_STATUSES, RESIDENT_SEXES } from "@/modules/residents/contract";
 
 import { dashboardAccess } from "./access";
 import {
@@ -23,6 +24,20 @@ import {
   BARANGAY_POPULATION_TITLE,
   BarangayPopulationWidget,
 } from "./barangay-population";
+import {
+  AGE_GROUP_DISTRIBUTION_DESCRIPTION,
+  AGE_GROUP_DISTRIBUTION_PROBE,
+  AGE_GROUP_DISTRIBUTION_TITLE,
+  AgeGroupDistributionWidget,
+  CIVIL_STATUS_DISTRIBUTION_DESCRIPTION,
+  CIVIL_STATUS_DISTRIBUTION_PROBE,
+  CIVIL_STATUS_DISTRIBUTION_TITLE,
+  CivilStatusDistributionWidget,
+  SEX_DISTRIBUTION_DESCRIPTION,
+  SEX_DISTRIBUTION_PROBE,
+  SEX_DISTRIBUTION_TITLE,
+  SexDistributionWidget,
+} from "./distributions";
 import {
   NEW_REGISTRATIONS_DESCRIPTION,
   NEW_REGISTRATIONS_PROBE,
@@ -51,6 +66,7 @@ import {
   TOTAL_RESIDENTS_TITLE,
   TotalResidentsWidget,
 } from "./total-residents";
+import { DistributionSkeleton } from "./distribution-chart";
 import { DashboardWidget } from "./widget";
 import { WidgetBreakdownSkeleton } from "./widget-frame";
 
@@ -181,6 +197,43 @@ export default async function DashboardPage({ searchParams }: PageProps<"/dashbo
           failing={fail === BARANGAY_POPULATION_PROBE}
         >
           <BarangayPopulationWidget />
+        </DashboardWidget>
+
+        {/*
+          §49's three demographic distributions (ticket 119). Each takes one
+          column rather than the width: every one of them has a handful of bars
+          fixed by §39 and §40, so the three read side by side on a wide screen
+          and stack on a narrow one.
+
+          The age-group chart sits *in addition* to the age-group cards above
+          and reads the same endpoint they read, so §48's counts and §49's chart
+          are one aggregate and cannot drift apart (`./distributions.tsx`).
+        */}
+        <DashboardWidget
+          title={AGE_GROUP_DISTRIBUTION_TITLE}
+          description={AGE_GROUP_DISTRIBUTION_DESCRIPTION}
+          failing={fail === AGE_GROUP_DISTRIBUTION_PROBE}
+          fallback={<DistributionSkeleton rows={AGE_GROUPS.length} />}
+        >
+          <AgeGroupDistributionWidget />
+        </DashboardWidget>
+
+        <DashboardWidget
+          title={SEX_DISTRIBUTION_TITLE}
+          description={SEX_DISTRIBUTION_DESCRIPTION}
+          failing={fail === SEX_DISTRIBUTION_PROBE}
+          fallback={<DistributionSkeleton rows={RESIDENT_SEXES.length} />}
+        >
+          <SexDistributionWidget />
+        </DashboardWidget>
+
+        <DashboardWidget
+          title={CIVIL_STATUS_DISTRIBUTION_TITLE}
+          description={CIVIL_STATUS_DISTRIBUTION_DESCRIPTION}
+          failing={fail === CIVIL_STATUS_DISTRIBUTION_PROBE}
+          fallback={<DistributionSkeleton rows={CIVIL_STATUSES.length} />}
+        >
+          <CivilStatusDistributionWidget />
         </DashboardWidget>
 
         {/*

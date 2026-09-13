@@ -1,4 +1,4 @@
-import type { Browser, BrowserContext, Locator } from "@playwright/test";
+import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 
 import { DASHBOARD_FLAG } from "../../src/modules/dashboard/capability";
 import { DUPLICATE_DETECTION_FLAG } from "../../src/modules/duplicates/capability";
@@ -101,6 +101,28 @@ const MINOR_FIGURE = /Minors/;
 const ADULT_FIGURE = /Adults/;
 const SENIOR_FIGURE = /Senior citizens/;
 const TOTAL_FIGURE = /View these residents/;
+
+/**
+ * The "Age groups" card, as the only place its three figures are looked for.
+ *
+ * Since #119 the same three labels and numbers appear a second time, in the
+ * age-group *chart*'s list of links — which is deliberate rather than a
+ * duplicate to remove: §48 asks for the counts and §49 asks for the chart, and
+ * that list is the chart's accessible equivalent. So an unscoped
+ * `getByRole("link", { name: /Senior citizens/ })` resolves to two elements and
+ * fails Playwright's strict mode; the locators below are scoped to one card,
+ * and *which* card a figure is on is now part of what they assert.
+ *
+ * Scoped by an exact match on the card's own title element, and not by
+ * `filter({ hasText })`: that matches a case-insensitive substring anywhere in
+ * the card, and the chart card's description names this one — so a text filter
+ * would select both cards and fail in exactly the way it is here to prevent.
+ */
+function ageGroupsCard(page: Page): Locator {
+  return page
+    .locator('[data-slot="card"]')
+    .filter({ has: page.locator('[data-slot="card-title"]', { hasText: /^Age groups$/ }) });
+}
 
 /**
  * The number a figure shows, as a reader sees it.
@@ -257,14 +279,21 @@ test.describe("the municipality dashboard", () => {
 
       await page.goto(SURFACE);
 
-      await expect(page.getByText(AGE_GROUPS_CARD)).toBeVisible();
+      // The card itself, not `getByText(AGE_GROUPS_CARD)`: since #119 the
+      // chart card's description names this one too, so a bare text locator
+      // matches two elements and fails strict mode.
+      await expect(ageGroupsCard(page)).toBeVisible();
 
-      const senior = page.getByRole("link", { name: SENIOR_FIGURE });
-      const [minors, adults, seniors, total] = await Promise.all(
-        [MINOR_FIGURE, ADULT_FIGURE, SENIOR_FIGURE, TOTAL_FIGURE].map((name) =>
-          figureOn(page.getByRole("link", { name })),
+      const card = ageGroupsCard(page);
+      const senior = card.getByRole("link", { name: SENIOR_FIGURE });
+      const [minors, adults, seniors, total] = await Promise.all([
+        ...[MINOR_FIGURE, ADULT_FIGURE, SENIOR_FIGURE].map((name) =>
+          figureOn(card.getByRole("link", { name })),
         ),
-      );
+        // The total is the headline card's own figure and is not repeated by
+        // any chart, so it stays a page-wide locator.
+        figureOn(page.getByRole("link", { name: TOTAL_FIGURE })),
+      ]);
 
       /*
         §48's sum, observed on the page rather than in a payload: the three
@@ -577,7 +606,9 @@ test.describe("the municipality dashboard", () => {
       // the age-group card beside it resolved its own read and rendered its own
       // figures, which is what "one endpoint, one aggregate, one card" bought
       // (#117).
-      await expect(page.getByRole("link", { name: SENIOR_FIGURE })).toBeVisible();
+      await expect(
+        ageGroupsCard(page).getByRole("link", { name: SENIOR_FIGURE }),
+      ).toBeVisible();
     });
   });
 
