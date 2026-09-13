@@ -855,6 +855,34 @@ function residentDayRange(
 }
 
 /**
+ * **The population the registry counts** — §47's lifecycle with nothing
+ * filtered on top of it: the rows that are in circulation and not soft-deleted
+ * (#116).
+ *
+ * Exported because it is the one predicate the registry and the figures *about*
+ * the registry have to agree on. §48's dashboard counts a municipality's
+ * residents and links that count at §50's list; if the two spelled the
+ * exclusion separately, a figure and the page it opens could disagree about how
+ * many people live in the municipality, and neither would be wrong on its own
+ * terms. So the count composes this and `actorScoped`, exactly as the list's
+ * own total does below (`src/modules/dashboard/repository.ts`).
+ *
+ * It is `residentLifecycle`'s absent-filter arm rather than a second reading of
+ * it, which is what makes that agreement structural: a state reclassified in
+ * `RESIDENT_STATUS_IN_CIRCULATION` moves the list and every figure at once.
+ *
+ * The fragment is also the one
+ * `residents_municipality_id_barangay_id_in_circulation_idx` is partial on
+ * (#81), and `tests/unit/resident-circulation.test.ts` holds the two to the
+ * same text — so the count reaches that index rather than the sequential scan
+ * #80 found.
+ */
+export function residentsInCirculation(): SQL {
+  // `and()` is only undefined when every argument is; neither of these is.
+  return and(isNull(residents.deletedAt), residentInCirculation(residents.status))!;
+}
+
+/**
  * §52's "active or archived", which is §47's lifecycle and therefore also the
  * one filter that decides whether soft-deleted rows are in the answer at all
  * (#79) — and, since #91, the one place §44's merged records are excluded from
@@ -940,10 +968,7 @@ function residentLifecycle(
 ): SQL | undefined {
   switch (status) {
     case undefined:
-      return and(
-        isNull(residents.deletedAt),
-        residentInCirculation(residents.status),
-      );
+      return residentsInCirculation();
     case "ACTIVE":
       return and(eq(residents.status, "ACTIVE"), isNull(residents.deletedAt));
     case "ARCHIVED":

@@ -1,0 +1,82 @@
+import { count } from "drizzle-orm";
+
+import type { SchemaDatabase } from "@/db/client";
+import { residents } from "@/db/schema";
+import { actorScoped } from "@/db/tenant-scope";
+import type { ScopedRequestContext } from "@/lib/auth/tenant-request-context";
+import { residentsInCirculation } from "@/modules/residents";
+
+/**
+ * §48's figures, as SQL (PRD §22.1, §47, §48, §61, §79, §82; #116).
+ *
+ * **An aggregate is a query, never a page of rows reduced afterwards**
+ * (CODING_STANDARDS 4.7). A widget that fetched a municipality's residents to
+ * count them would work on the seed and fall over on a municipality of two
+ * hundred thousand — and would have pulled every one of those rows through the
+ * process to answer with a single integer.
+ *
+ * **The scope is the caller's, and it reaches the aggregate as the context
+ * rather than as something a widget knows.** Every function here takes a
+ * `ScopedRequestContext` and narrows through `actorScoped`, so a barangay
+ * reader's figure covers their barangay and a municipal reader's covers the
+ * municipality — decided by the predicate and not by anything the request said
+ * (§22.1, §61, CODING_STANDARDS 1.2). That is what lets §49's barangay
+ * dashboard reuse §48's widgets unchanged: the scope differs and the code does
+ * not.
+ *
+ * There is no `municipalityId` and no `barangayId` parameter, and there must
+ * not be one: a figure is *computed* under the caller's scope rather than
+ * computed widely and filtered afterwards, so no total ever exists in this
+ * process that its reader was not entitled to.
+ *
+ * It matters more here than on a list. A list discloses rows, and a reader
+ * notices when one is missing; a count discloses a single number, and a count
+ * taken too wide looks exactly like a count taken correctly. The type is what
+ * makes that impossible to write by accident.
+ *
+ * **The lifecycle exclusion is the registry's own, imported rather than
+ * restated** (`residentsInCirculation`). That is what makes a figure and the
+ * list it links to unable to disagree: both are `actorScoped` over the same
+ * fragment, so a record is out of both or out of neither.
+ *
+ * The fragment is two conditions and it is worth being exact about which does
+ * what. `residentInCirculation` is what drops §44's merged records — `MERGED`
+ * is the one state `RESIDENT_STATUS_IN_CIRCULATION` classifies as out. §47's
+ * *archived* records leave through the other condition, `deleted_at is null`,
+ * because §47's archive **is** the soft delete: `markResidentArchived` writes
+ * the status and the timestamp in one transaction, and `residentLifecycle`'s
+ * `ACTIVE` arm pairs them for the same reason (CODING_STANDARDS 4.5). So the
+ * card's "excluding merged and archived records" holds on that pairing rather
+ * than on the status alone — which is exactly why this composes the registry's
+ * fragment instead of writing a status test of its own.
+ *
+ * It is also the predicate
+ * `residents_municipality_id_barangay_id_in_circulation_idx` is partial on, so
+ * the count is answered from that index rather than from a scan of the table
+ * (#80, #81).
+ */
+
+/**
+ * How many residents this caller's scope holds, in circulation (§47, §48).
+ *
+ * The figure §48 opens with, and the one §50's list answers with as its total
+ * when no filter is set — the same predicate, reached from two places.
+ *
+ * `count()` returns a `bigint` over the wire, which the driver hands back as a
+ * string; `Number` is safe at these magnitudes and is what `listResidents`
+ * does with its own total.
+ */
+export async function countResidentsInCirculation(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+): Promise<number> {
+  const [counted] = await db
+    .select({ total: count() })
+    .from(residents)
+    // The tenant and the actor's barangay first, the lifecycle second: a
+    // condition can only narrow inside `actorScoped`'s predicate, never widen
+    // past it (§61, CODING_STANDARDS 1.2).
+    .where(actorScoped(context, residents, residentsInCirculation()));
+
+  return Number(counted?.total ?? 0);
+}

@@ -276,3 +276,14 @@ closure has committed, and its failure is reported rather than allowed to reopen
 the account (ADR-0016).
 _Avoid_: Deletion (nothing is deleted), removal, offboarding
 
+**Widget**:
+One §48 figure, end to end: a single aggregate, one endpoint that answers it,
+and one server-rendered card with its own suspense boundary and error boundary.
+§77 asks for reusable widgets and leaves the shape open; this is the shape. A
+widget resolves independently — a slow one delays its own card and a failing one
+replaces its own card's contents, while the page around it is already on screen.
+It does not know which dashboard it is on: the aggregate is computed under
+whatever scope the caller's context carries, which is what lets §49's barangay
+dashboard reuse §48's widgets unchanged.
+_Avoid_: Card (the frame a widget sits in, not the unit), tile, panel
+

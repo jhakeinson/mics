@@ -43,6 +43,7 @@ carries a numbered "What it needs" list, and the lists differ:
 | `duplicate-dialog.spec.ts` | the same two accounts; it switches **both** `resident_registry` and `duplicate_detection` on, and turns the second back off to prove §33's other half |
 | `resident-history.spec.ts` | the same `super_admin`, the same `org:barangay_employee`, **and a third account** (`E2E_BARANGAY_ADMIN_CLERK_USER_EMAIL`): an `org:barangay_admin` of the enabled municipality whose mirror row carries a `barangay_id` |
 | `audit-filters.spec.ts` | the same `super_admin` and the same `org:barangay_admin` — no fourth account. It registers a resident and then narrows §46's viewer by that actor and by the day, so it needs the one role holding both `org:resident:create` with a barangay scope and `org:audit:read` |
+| `dashboard.spec.ts` | the same `super_admin` *and* `org:municipal_admin` of **two** municipalities, as `feature-flag-gating.spec.ts` needs — no extra account. It switches **both** `dashboard` and `resident_registry` on for the enabled one (the figure links at §50's list, and a 404 there would read as a broken link), reads §48's figure as an ordinary member, and turns both back off |
 
 A spec added later will have its own list. The variables the harness reads are
 `clerkSessionConfig`'s, and a spec skips — rather than fails — when any is
