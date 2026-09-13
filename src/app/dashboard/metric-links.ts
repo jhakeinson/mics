@@ -32,11 +32,11 @@ import {
  * barangay's rows because the repository narrowed them, not because the address
  * said so.
  *
- * One function, because there is one figure. §48's other metrics arrive with
- * their own tickets and their own filters, and each will be a function here
- * beside this one — an address builder taking an arbitrary bag of filters would
- * be generality this ticket has no caller for, and the wrong shape to guess at
- * before a second figure exists to shape it.
+ * A function per figure, and each names the §52 filters that figure is a count
+ * under. An address builder taking an arbitrary bag of filters would be
+ * generality no caller has asked for, and it would put the decision "which
+ * filters does this number mean" at the call site — which is the one place it
+ * must not be, because that is where it drifts from the aggregate.
  */
 
 /** §50's list, which every figure here is a count of some slice of. */
@@ -68,4 +68,31 @@ export function totalResidentsHref(): string {
   const unfiltered = withoutResidentFilters(residentListQuery.parse({}));
 
   return `${RESIDENT_LIST_PATH}${residentListParams(unfiltered)}`;
+}
+
+/**
+ * §48's population of one barangay: the registry filtered to it, and to
+ * nothing else (§52, #118).
+ *
+ * Built from the unfiltered address above and then narrowed by the one filter
+ * this entry is a count under, rather than by spreading over a parsed query
+ * that might already carry another — so the rows this opens are the rows the
+ * bar measured, and the list's total is the entry's figure.
+ *
+ * **`barangayId` is §52's own field, and this adds no vocabulary to it.** The
+ * list already parses it, already validates it as a uuid, and already decides
+ * what an actor whose scope names one barangay does with an address naming
+ * another (`residentBarangayFilter` — their own barangay's rows, not a blank
+ * page). So a barangay reader following their own entry's link lands on their
+ * own residents by two routes at once, and neither of them is this address.
+ *
+ * The id is not validated here and does not need to be: it is the aggregate's
+ * own output, read from `barangays` under the caller's scope, and the list
+ * parses whatever arrives with `z.uuid().optional().catch(undefined)` anyway.
+ * Nothing a *caller* supplied reaches this function.
+ */
+export function barangayResidentsHref(barangayId: string): string {
+  const unfiltered = withoutResidentFilters(residentListQuery.parse({}));
+
+  return `${RESIDENT_LIST_PATH}${residentListParams({ ...unfiltered, barangayId })}`;
 }

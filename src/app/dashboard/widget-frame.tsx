@@ -35,13 +35,25 @@ export type WidgetFrameProps = {
   readonly title: string;
   /** What the figure counts, in one line. */
   readonly description: string;
+  /**
+   * How much of the grid this card occupies, and nothing else — §48's
+   * distribution is a chart of every barangay and does not fit a third of a row
+   * (ticket 118). A layout decision the *page* takes, which is why it arrives as a
+   * prop rather than being a property of the widget inside.
+   */
+  readonly className?: string;
   readonly children: ReactNode;
 };
 
 /** The card every state of a widget sits in. */
-export function WidgetFrame({ title, description, children }: WidgetFrameProps) {
+export function WidgetFrame({
+  title,
+  description,
+  className,
+  children,
+}: WidgetFrameProps) {
   return (
-    <Card>
+    <Card className={className}>
       <CardHeader>
         <CardTitle>{title}</CardTitle>
         <CardDescription>{description}</CardDescription>
@@ -52,12 +64,20 @@ export function WidgetFrame({ title, description, children }: WidgetFrameProps) 
 }
 
 /**
- * The figure itself, and the address it opens.
+ * The figure itself, and the address it opens when it opens one.
  *
  * A link and not a click handler: the list it opens *is* its address (§50.1,
  * CODING_STANDARDS 6.5), so the figure can be middle-clicked, copied and
  * shared, and the whole of "clicking it lands on those records" is one `href`
  * a pure module computed (`./metric-links.ts`).
+ *
+ * **`href` is optional, because not every figure counts rows its reader may
+ * open.** §48's coverage figure counts *barangays*, and the roster that would
+ * list them is behind `org:barangay:read` — which §21.3 gives to neither
+ * municipal nor barangay employees, both of whom hold the `org:report:read`
+ * this dashboard requires (`src/lib/authorization/role-matrix.ts`). A figure
+ * linked at a page its own reader is refused is worse than one linked nowhere,
+ * so the number renders as text and the card stays honest (ticket 118).
  *
  * The number is formatted for the reader's locale by `Intl` rather than written
  * out bare: §48's own example reads `125,430`, and the grouping is a
@@ -69,19 +89,30 @@ export function WidgetFigure({
   label,
 }: {
   readonly value: number;
-  readonly href: string;
+  /** Where this figure's records are, when the reader may open them. */
+  readonly href?: string;
   /** What the number means, for a reader who arrives at the link. */
   readonly label: string;
 }) {
+  const figure = (
+    <>
+      <span className="text-4xl font-semibold tabular-nums tracking-tight group-hover:underline">
+        {new Intl.NumberFormat().format(value)}
+      </span>
+      <span className="text-sm text-muted-foreground">{label}</span>
+    </>
+  );
+
+  if (href === undefined) {
+    return <div className="flex flex-col gap-1">{figure}</div>;
+  }
+
   return (
     <Link
       href={href}
       className="group flex flex-col gap-1 rounded-sm focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
     >
-      <span className="text-4xl font-semibold tabular-nums tracking-tight group-hover:underline">
-        {new Intl.NumberFormat().format(value)}
-      </span>
-      <span className="text-sm text-muted-foreground">{label}</span>
+      {figure}
     </Link>
   );
 }

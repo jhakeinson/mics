@@ -15,9 +15,10 @@
  * barangay: a figure is computed *under* the caller's scope rather than
  * computed widely and narrowed afterwards, which is what stops an aggregate
  * becoming a side channel (`./repository.ts` argues it at length). §48's
- * "Population by barangay" is therefore a *grouped* aggregate of its own when
- * its ticket comes, still computed under the reader's scope — not this one
- * called with somebody else's.
+ * "Population by barangay" is the worked case: `residentsByBarangay` is a
+ * *grouped* aggregate of its own, still computed under the reader's scope on
+ * both of the tables it joins, rather than the total called once per barangay
+ * with somebody else's id (#118).
  *
  * `./capability.ts` is imported directly by the Playwright harness rather than
  * through here, for the reason `@/modules/reports`'s is: this barrel
@@ -25,4 +26,9 @@
  * (CODING_STANDARDS 6.6).
  */
 export { DASHBOARD_FLAG } from "./capability";
-export { countResidentsInCirculation } from "./repository";
+export {
+  countActiveBarangays,
+  countResidentsInCirculation,
+  residentsByBarangay,
+  type BarangayPopulation,
+} from "./repository";

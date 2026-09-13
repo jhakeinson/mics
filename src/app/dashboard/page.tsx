@@ -5,6 +5,18 @@ import { FailureState } from "@/components/failure/failure-state";
 
 import { dashboardAccess } from "./access";
 import {
+  ACTIVE_BARANGAYS_DESCRIPTION,
+  ACTIVE_BARANGAYS_PROBE,
+  ACTIVE_BARANGAYS_TITLE,
+  ActiveBarangaysWidget,
+} from "./active-barangays";
+import {
+  BARANGAY_POPULATION_DESCRIPTION,
+  BARANGAY_POPULATION_PROBE,
+  BARANGAY_POPULATION_TITLE,
+  BarangayPopulationWidget,
+} from "./barangay-population";
+import {
   TOTAL_RESIDENTS_DESCRIPTION,
   TOTAL_RESIDENTS_PROBE,
   TOTAL_RESIDENTS_TITLE,
@@ -96,6 +108,29 @@ export default async function DashboardPage({ searchParams }: PageProps<"/dashbo
           failing={fail === TOTAL_RESIDENTS_PROBE}
         >
           <TotalResidentsWidget />
+        </DashboardWidget>
+
+        <DashboardWidget
+          title={ACTIVE_BARANGAYS_TITLE}
+          description={ACTIVE_BARANGAYS_DESCRIPTION}
+          failing={fail === ACTIVE_BARANGAYS_PROBE}
+        >
+          <ActiveBarangaysWidget />
+        </DashboardWidget>
+
+        {/*
+          The distribution is a row per barangay rather than a number, so it
+          takes the width the grid has. The span is the *page's* decision and
+          arrives as a prop: a widget that chose its own would be one that knew
+          what it was rendered beside (`./widget.tsx`).
+        */}
+        <DashboardWidget
+          title={BARANGAY_POPULATION_TITLE}
+          description={BARANGAY_POPULATION_DESCRIPTION}
+          className="sm:col-span-2 lg:col-span-3"
+          failing={fail === BARANGAY_POPULATION_PROBE}
+        >
+          <BarangayPopulationWidget />
         </DashboardWidget>
       </div>
     </main>

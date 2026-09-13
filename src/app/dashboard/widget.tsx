@@ -37,11 +37,18 @@ import { WidgetFrame, WidgetSkeleton } from "./widget-frame";
 export function DashboardWidget({
   title,
   description,
+  className,
   failing = false,
   children,
 }: {
   readonly title: string;
   readonly description: string;
+  /**
+   * How much of the page's grid this card takes, passed through to the frame.
+   * The *page* decides it, because the grid is the page's: a widget that chose
+   * its own span would be one that knew what it was rendered beside (ticket 118).
+   */
+  readonly className?: string;
   /**
    * Makes this slot throw instead of rendering its figure — §48's counterpart
    * to `/diagnostics?fail=render`, and the same deliberate exception to
@@ -58,7 +65,7 @@ export function DashboardWidget({
   readonly children: ReactNode;
 }) {
   return (
-    <WidgetFrame title={title} description={description}>
+    <WidgetFrame title={title} description={description} className={className}>
       {/*
         The error boundary is outside the suspense boundary on purpose: a throw
         while the fallback is showing has to be caught too, and a boundary

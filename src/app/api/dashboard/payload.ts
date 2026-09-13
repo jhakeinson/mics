@@ -19,3 +19,38 @@
 export type DashboardCountPayload = {
   readonly total: number;
 };
+
+/**
+ * What a §48 widget answers with when its aggregate is a *distribution* rather
+ * than a single number (PRD §48; #118).
+ *
+ * Declared beside `DashboardCountPayload` rather than widening it, which is
+ * what that type's own note asks for: a count and a breakdown share no field,
+ * and one shape carrying both would make every reader of either check which it
+ * had been given.
+ *
+ * **Every entry, including the ones at zero.** A barangay that has registered
+ * nobody is in this list with `total: 0` rather than absent — a consolidator
+ * reads a missing row as a barangay that does not exist, and the one reporting
+ * nothing is exactly the one they are looking for
+ * (`src/modules/dashboard/repository.ts`).
+ *
+ * `barangayId` is here because §52's list filter is by id, and the entry's link
+ * is written from it (`src/app/dashboard/metric-links.ts`). It names a row of
+ * this municipality's own `barangays` — the aggregate was computed under the
+ * caller's scope, so there is no id in this payload the reader could not
+ * already reach.
+ *
+ * `total` and not `count`, for `DashboardCountPayload`'s reason: it is the word
+ * §50's list uses for the same number, and an entry's figure must match the
+ * total of the list its link opens.
+ */
+export type DashboardDistributionEntry = {
+  readonly barangayId: string;
+  readonly name: string;
+  readonly total: number;
+};
+
+export type DashboardDistributionPayload = {
+  readonly entries: readonly DashboardDistributionEntry[];
+};

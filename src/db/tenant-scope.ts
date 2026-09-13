@@ -3,6 +3,8 @@ import type { PgColumn } from "drizzle-orm/pg-core";
 
 import type { ScopedRequestContext, TenantRequestContext } from "@/lib/auth/tenant-request-context";
 
+import { barangays } from "./schema/barangays";
+
 /**
  * The tenant predicate, written once (PRD §61, CODING_STANDARDS 1.2).
  *
@@ -110,6 +112,50 @@ export function actorScoped(
     context,
     table,
     eq(table.barangayId, context.scope.barangayId),
+    ...conditions,
+  );
+}
+
+/**
+ * The actor's scope over `barangays` — the same rule as `actorScoped`, for the
+ * one table whose *primary key* is the barangay (PRD §22.1, §55, §61;
+ * CODING_STANDARDS 1.2; #118).
+ *
+ * `actorScoped` narrows a row by the barangay it is *attributed to*, which is a
+ * `barangay_id` column. A barangay row is not attributed to a barangay; it
+ * **is** one. So the scope predicate is `id = <the actor's barangay>` rather
+ * than `barangay_id = …`, and that difference is the whole reason this exists
+ * instead of `barangays` being passed to `actorScoped` — it has no
+ * `barangay_id`, so it does not type-check there, and the alternative was a
+ * repository writing `eq(barangays.id, context.scope.barangayId)` next to a
+ * `tenantOwned` call. That is a scope predicate outside this file, which is
+ * exactly what CODING_STANDARDS 1.2 and §61 place here.
+ *
+ * **It names `barangays` rather than taking a table, and the departure from
+ * the structural style above is deliberate.** A `TenantOwnedTable & { id }`
+ * parameter would accept `residents` — every table has an `id` — and scoping
+ * the registry by `residents.id = <a barangay id>` type-checks and matches
+ * nothing, which is a silently empty answer rather than a compile error. There
+ * is one table whose key is a barangay, so it is named.
+ *
+ * §48's coverage and distribution figures are the callers: a municipality-wide
+ * reader's aggregates cover every barangay of the tenant, and a barangay
+ * reader's cover their own — decided here, before the aggregate is taken,
+ * exactly as `actorScoped` decides it for the residents they count
+ * (`src/modules/dashboard/repository.ts`).
+ */
+export function actorScopedBarangays(
+  context: ScopedRequestContext,
+  ...conditions: (SQL | undefined)[]
+): SQL {
+  if (context.scope.kind === "MUNICIPALITY") {
+    return tenantOwned(context, barangays, ...conditions);
+  }
+
+  return tenantOwned(
+    context,
+    barangays,
+    eq(barangays.id, context.scope.barangayId),
     ...conditions,
   );
 }

@@ -13,11 +13,17 @@ import {
 } from "./fixtures/clerk-session";
 
 /**
- * Ticket #116 in a browser (PRD §33, §48, §50, §63, §85): the municipality
- * dashboard renders its figure, that figure opens the records it counted, and a
- * widget that fails shows its error while the rest of the page renders.
+ * Tickets #116 and #118 in a browser (PRD §33, §48, §50, §63, §85; ADR-0025):
+ * the municipality dashboard renders its figures, they open the records they
+ * counted, §48's distribution actually draws, and a widget that fails shows its
+ * error while the rest of the page renders.
  *
- * Three claims, and each is one only a browser can make. The route handler's
+ * Four claims, and each is one only a browser can make. The bars in particular
+ * exist nowhere else: a `ResponsiveContainer` measures the DOM before recharts
+ * emits any geometry, so every test outside a browser sees the chart as an
+ * empty wrapper (`tests/unit/chart-primitive.test.tsx` says so, and
+ * `tests/unit/dashboard-barangay-widgets.test.tsx` asserts the palette it
+ * declares instead). The route handler's
  * own behaviour is `tests/integration/dashboard-metrics.test.ts`'s and is not
  * re-proved here; what this file is about is the *page* — that the figure
  * arrives on it over HTTP, that its link is one a browser can follow, and that
@@ -69,6 +75,10 @@ const CAPABILITY = DASHBOARD_FLAG;
 /** The gated surface, and what it must show once the capability is on. */
 const SURFACE = "/dashboard";
 const FIGURE = "Total residents";
+
+/** ticket 118's two widgets, by the heading each card carries. */
+const COVERAGE = "Active barangays";
+const DISTRIBUTION = "Population by barangay";
 
 /**
  * The probe that makes one widget throw — §48's counterpart to
@@ -185,6 +195,78 @@ test.describe("the municipality dashboard", () => {
     });
   });
 
+  test("draws the distribution, and an entry opens that barangay's residents", async ({
+    browser,
+  }) => {
+    await onTheDashboard(browser, async (tenant) => {
+      const page = await tenant.newPage();
+
+      await page.goto(SURFACE);
+
+      await expect(page.getByText(COVERAGE)).toBeVisible();
+      await expect(page.getByText(DISTRIBUTION)).toBeVisible();
+
+      /*
+        The bars, which is the claim no other suite can make: recharts emits
+        its geometry only after the container has been measured, so a rendered
+        rectangle is the proof that the chart resolved rather than that the
+        markup named one.
+      */
+      const bars = page.locator(".recharts-bar-rectangle");
+
+      await expect(bars.first()).toBeVisible();
+
+      /*
+        ADR-0025 in a browser. The bar's `fill` is `var(--color-total)`, which
+        `ChartStyle` declared as `var(--chart-1)` from the builder's config — so
+        a resolved, non-empty computed fill is the whole chain holding: token
+        declared in the stylesheet, custom property written by the primitive,
+        and the mark painted from it. A municipality's branding is deliberately
+        not in that chain; `--chart-*` is absent from `DESIGN_TOKEN_NAMES`.
+      */
+      const painted = await bars.first().evaluate((node) => {
+        const computed = getComputedStyle(node);
+
+        return {
+          fill: computed.fill,
+          token: computed.getPropertyValue("--chart-1").trim(),
+        };
+      });
+
+      expect(painted.token).not.toBe("");
+      expect(painted.fill).not.toBe("none");
+      expect(painted.fill).not.toBe("");
+
+      /*
+        And an entry is a link a person can follow to the list filtered to that
+        barangay — the list on the card beside the chart, because an anchor
+        inside the SVG would not exist in the document the server sent
+        (`src/app/dashboard/barangay-population.tsx`).
+
+        The barangay is read off the rendered card rather than named here: which
+        barangays this instance's municipality has is the seed's business, and a
+        spec that hard-coded one would fail on a tenant that renamed it.
+      */
+      const card = page
+        .locator('[data-slot="card"]')
+        .filter({ hasText: DISTRIBUTION });
+      const entry = card.getByRole("link").first();
+
+      await expect(entry).toBeVisible();
+
+      const href = await entry.getAttribute("href");
+
+      // Written in §52's own vocabulary, and no other: the figure and the page
+      // it opens are one filter language (`src/modules/residents/list-contract.ts`).
+      expect(new URL(href!, page.url()).searchParams.get("barangayId")).toBeTruthy();
+
+      await entry.click();
+      await page.waitForURL(/\/residents\?/);
+      expect(new URL(page.url()).pathname).toBe("/residents");
+      expect(new URL(page.url()).searchParams.get("barangayId")).toBeTruthy();
+    });
+  });
+
   test("shows a failing widget's error while the rest of the page renders", async ({
     browser,
   }) => {
@@ -202,8 +284,11 @@ test.describe("the municipality dashboard", () => {
       await expect(page.getByRole("heading", { name: "Dashboard" })).toBeVisible();
 
       // …and the failed card is still the card it replaced, in the same place
-      // with the same heading, so the grid did not collapse around it.
+      // with the same heading, so the grid did not collapse around it — with
+      // ticket 118's two widgets beside it, each having resolved on its own.
       await expect(page.getByText(FIGURE)).toBeVisible();
+      await expect(page.getByText(COVERAGE)).toBeVisible();
+      await expect(page.getByText(DISTRIBUTION)).toBeVisible();
 
       /*
         And the card says nothing about what threw (§85,
