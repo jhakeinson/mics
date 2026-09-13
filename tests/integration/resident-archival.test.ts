@@ -1066,7 +1066,11 @@ describe("§46's trail, and §84's transaction around it", () => {
     expect(await lifecycleAudit()).toHaveLength(1);
   });
 
-  it("flushes ADR-0004's cached reads after each write", async () => {
+  // One assertion per mutation, and each pinned to the exact list rather than
+  // a `some(...)` over it: `revalidateTenantCache` flushes the tenant-wide tag
+  // on every call, so a loose assertion passes whatever sections the handler
+  // named and a dropped one would go unnoticed (#113, CODING_STANDARDS 8.5).
+  it("flushes ADR-0004's cached reads when a record is archived", async () => {
     const created = await registeredResident();
 
     await asBarangayOneAdmin();
@@ -1074,15 +1078,36 @@ describe("§46's trail, and §84's transaction around it", () => {
 
     expect((await archive(created.id)).status).toBe(200);
 
-    // The `residents` section plus the tenant-wide tag, so the registry's list
-    // and the record's own page come back with the archive rather than the
-    // rows it removed.
-    expect(revalidated.some((tag) => tag.includes("residents"))).toBe(true);
+    // The `residents` and `dashboard` sections plus the tenant-wide tag, so the
+    // registry's list and the record's own page come back with the archive
+    // rather than the rows it removed — and so does every figure counted over
+    // the records in circulation.
+    expect(revalidated).toEqual([
+      `t:${sanRoqueId}`,
+      `t:${sanRoqueId}:residents`,
+      `t:${sanRoqueId}:dashboard`,
+    ]);
+    expect(revalidated.every((tag) => !tag.includes(exampleCityId))).toBe(true);
+  });
+
+  it("flushes ADR-0004's cached reads when a record is restored", async () => {
+    const created = await registeredResident();
+
+    await asBarangayOneAdmin();
+    expect((await archive(created.id)).status).toBe(200);
 
     revalidated.length = 0;
 
     expect((await restore(created.id)).status).toBe(200);
-    expect(revalidated.some((tag) => tag.includes("residents"))).toBe(true);
+
+    // The same two sections: a restore returns the record to circulation, so
+    // it re-enters the lists and the figures counted over them alike.
+    expect(revalidated).toEqual([
+      `t:${sanRoqueId}`,
+      `t:${sanRoqueId}:residents`,
+      `t:${sanRoqueId}:dashboard`,
+    ]);
+    expect(revalidated.every((tag) => !tag.includes(exampleCityId))).toBe(true);
   });
 });
 

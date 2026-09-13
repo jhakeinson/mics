@@ -51,7 +51,10 @@ export const POST = apiRoute(
       throw missingResident(id);
     }
 
-    revalidateTenantCache(scoped, ["residents"]);
+    // Both sections, as the archive is: a restore returns the record to
+    // circulation, so it re-enters the registry's lists and every figure
+    // counted over them (#113).
+    revalidateTenantCache(scoped, ["residents", "dashboard"]);
 
     const basis = await resolveClassificationBasis(scoped, db);
 

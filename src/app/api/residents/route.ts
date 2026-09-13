@@ -240,7 +240,10 @@ export const POST = apiRoute(async (context, request) => {
   // the tenant-wide tag ADR-0004 always flushes, because a registration
   // changes the barangay's roster, the municipality's counts and its duplicate
   // candidates.
-  revalidateTenantCache(barangay, ["residents"]);
+  //
+  // `dashboard` because a registration moves every figure derived from the
+  // roster — the totals, the barangay breakdown, the age groups (#113).
+  revalidateTenantCache(barangay, ["residents", "dashboard"]);
 
   // §40's reading of the resident just filed, from this municipality's own
   // thresholds (#75). Outside the transaction and after it: the thresholds are

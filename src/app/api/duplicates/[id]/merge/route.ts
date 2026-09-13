@@ -111,11 +111,12 @@ export const POST = apiRoute(
       throw missingDuplicateCandidate(id);
     }
 
-    // After the transaction, as the registry's writes are. Both sections,
-    // because a merge is both things at once: the queue and the outstanding
-    // merges lose the pair, and §50's registry loses the absorbed record while
-    // the survivor's own page gains the chosen values (ADR-0004).
-    revalidateTenantCache(scoped, ["residents", "duplicates"]);
+    // After the transaction, as the registry's writes are. All three sections,
+    // because a merge is all three things at once: the queue and the
+    // outstanding merges lose the pair, §50's registry loses the absorbed
+    // record while the survivor's own page gains the chosen values (ADR-0004),
+    // and the figures counted over the registry lose a head with it (#113).
+    revalidateTenantCache(scoped, ["residents", "duplicates", "dashboard"]);
 
     return apiSuccess<DuplicateMergeResultPayload>(duplicateMergeResultPayload(merge));
   },

@@ -1191,14 +1191,21 @@ describe("the update and its audit row share one transaction (§46, §84)", () =
 });
 
 describe("saving revalidates the tenant's cached resident reads (ADR-0004)", () => {
-  it("flushes the residents section and the tenant tag, and only this tenant's", async () => {
+  it("flushes the residents and dashboard sections and the tenant tag, and only this tenant's", async () => {
     const created = await registeredResident();
 
     revalidated.length = 0;
 
     expect((await edit(created.id, { street: "Mabini Street" })).status).toBe(200);
 
-    expect(revalidated).toEqual([`t:${sanRoqueId}`, `t:${sanRoqueId}:residents`]);
+    // `dashboard` since #113: an edit can move a figure without changing the
+    // count, because a corrected date of birth or barangay re-derives the
+    // breakdown the record falls in.
+    expect(revalidated).toEqual([
+      `t:${sanRoqueId}`,
+      `t:${sanRoqueId}:residents`,
+      `t:${sanRoqueId}:dashboard`,
+    ]);
     expect(revalidated.every((tag) => !tag.includes(exampleCityId))).toBe(true);
   });
 
