@@ -53,6 +53,7 @@ export const FEATURE_FLAG_KEYS = [
   "new_dashboard",
   "household_registry",
   "duplicate_detection",
+  "dashboard",
 ] as const;
 
 export type FeatureFlagKey = (typeof FEATURE_FLAG_KEYS)[number];
@@ -126,6 +127,32 @@ export const FEATURE_FLAGS: {
     key: "duplicate_detection",
     defaultEnabled: false,
     delegable: true,
+  },
+  /**
+   * Not delegable: §29's controlled release is the platform deciding which
+   * tenants are in it, and §66's dashboard is the surface that release is
+   * about. A municipality switching itself on would be adopting a set of
+   * figures whose widgets the platform is still adding — #116 ships one of
+   * nine — so the rollout stays where §36 puts a system-level flag.
+   *
+   * **Its own key, and deliberately not `new_dashboard`.** That one is
+   * declared to mean a *redesign*, and §29 uses it as the worked example of a
+   * platform-driven controlled release. This is the first dashboard rather
+   * than a second one: reusing the key would quietly redefine that example and
+   * leave nothing to name the redesign when there is one.
+   *
+   * It grants nothing, like every key here (§33, CODING_STANDARDS 1.5). With
+   * it on, `GET /api/dashboard/*` still refuses an actor who does not hold
+   * `org:report:read`, and that 403 is what proves it — see
+   * `src/app/api/dashboard/authorize.ts`. What it decides is whether the
+   * municipality has a dashboard *at all*: without it the page is a 404 and
+   * every widget endpoint answers as though it were not there, which is
+   * *absent* rather than empty or greyed out (§63).
+   */
+  dashboard: {
+    key: "dashboard",
+    defaultEnabled: false,
+    delegable: false,
   },
 };
 

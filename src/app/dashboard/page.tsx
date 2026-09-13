@@ -1,0 +1,101 @@
+import type { Metadata } from "next";
+import { notFound } from "next/navigation";
+
+import { FailureState } from "@/components/failure/failure-state";
+
+import { dashboardAccess } from "./access";
+import {
+  TOTAL_RESIDENTS_DESCRIPTION,
+  TOTAL_RESIDENTS_TITLE,
+  TotalResidentsWidget,
+} from "./total-residents";
+import { DashboardWidget } from "./widget";
+
+export const metadata: Metadata = {
+  title: "Dashboard",
+  description: "This municipality's register, in figures.",
+};
+
+/**
+ * §66's municipality dashboard (PRD §33, §63, §66, §85; ADR-0001, ADR-0013;
+ * ticket 116) — the first number a mayor asks for, and the seam the rest of
+ * Phase 9 composes.
+ *
+ * **A municipality without `dashboard` has no dashboard.** The 404 is what a
+ * URL naming a page that does not exist answers, so a capability the platform
+ * has not rolled out to this tenant reads as one that was never there rather
+ * than as an empty page or a greyed-out card (§33, §63, `./access.ts`). The
+ * gate is asked before the permission here and after it in the route handlers,
+ * and both orders are deliberate — that file says why.
+ *
+ * **The page composes widgets and resolves nothing.** It has no `await` on a
+ * figure and no data of its own: each `DashboardWidget` holds an async server
+ * component with its own suspense boundary and its own error state, so the
+ * header and the grid reach the browser immediately and every card settles on
+ * its own. That is what "one slow or failing metric cannot take the page down"
+ * buys, and it is why this file grows by a `<DashboardWidget>` per ticket
+ * rather than by another `Promise.all`.
+ *
+ * **The permission is answered once, for the page**, because an actor who holds
+ * neither half of §21.3's pairing would otherwise be shown nine cards whose
+ * every read is a 403. A refusal *within* the capability is not hidden: a
+ * member of this municipality already knows it exists, so telling them their
+ * account cannot read its figures discloses nothing (CODING_STANDARDS 7.2), and
+ * it is a more useful answer than nine identical error cards.
+ */
+export default async function DashboardPage({ searchParams }: PageProps<"/dashboard">) {
+  const [access, params] = await Promise.all([dashboardAccess(), searchParams]);
+
+  if (access === null) {
+    // Uncaught in the render path, so `src/app/not-found.tsx` renders and the
+    // response carries a 404. Which municipality and which flag decided it are
+    // in the log, not on the page.
+    notFound();
+  }
+
+  if (!access.mayRead) {
+    return (
+      <FailureState
+        title="This page is not available"
+        message="Your account cannot read this municipality's figures. Ask a municipal administrator if you need to."
+      />
+    );
+  }
+
+  /*
+    §66's counterpart to `/diagnostics?fail=render`, and the same deliberate
+    exception to CODING_STANDARDS 2.1: the named widget throws and every other
+    one renders, which is the claim `tests/e2e/dashboard.spec.ts` makes in a
+    browser and cannot make any other way. An unrecognised value — and the
+    absent one — is ignored rather than rejected, so the ordinary address is
+    unaffected.
+
+    It is handed to the widget rather than acted on here, because a throw in
+    this function would unwind the page into `src/app/error.tsx` and prove the
+    opposite of what it is for: the throw has to happen *inside* a widget's own
+    boundary.
+  */
+  const { fail } = params;
+  const probe = typeof fail === "string" ? fail : undefined;
+
+  return (
+    <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-8 px-6 py-16">
+      <header className="flex flex-col gap-2">
+        <h1 className="text-3xl font-semibold tracking-tight">Dashboard</h1>
+        <p className="text-muted-foreground">
+          Your municipality&apos;s register, in figures. Each one opens the records it
+          counts.
+        </p>
+      </header>
+
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <DashboardWidget
+          title={TOTAL_RESIDENTS_TITLE}
+          description={TOTAL_RESIDENTS_DESCRIPTION}
+        >
+          <TotalResidentsWidget probe={probe} />
+        </DashboardWidget>
+      </div>
+    </main>
+  );
+}

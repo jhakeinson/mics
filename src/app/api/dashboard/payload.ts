@@ -1,0 +1,21 @@
+/**
+ * What a §66 widget endpoint answers with (PRD §66; #116).
+ *
+ * **One endpoint, one aggregate, one payload.** A widget loads independently —
+ * its own suspense boundary, its own error state — and that is only true while
+ * its read is its own: a combined "all the figures" endpoint would make the
+ * slowest metric the page's latency and the first failing one the page's error
+ * (`src/app/dashboard/widget.tsx`).
+ *
+ * A counting widget's answer is this shape. A widget whose aggregate is not a
+ * count — §66's distributions, which later tickets add — declares its own
+ * beside it rather than widening this one into a bag of optional fields.
+ *
+ * `total` and not `value`, because it is the same word §50's list payload uses
+ * for the same number: the figure and the list's total are one predicate read
+ * from two places (`residentsInCirculation`), and a reader comparing the two
+ * screens should find the same name on both.
+ */
+export type DashboardCountPayload = {
+  readonly total: number;
+};
