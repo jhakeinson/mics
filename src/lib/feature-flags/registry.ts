@@ -130,7 +130,7 @@ export const FEATURE_FLAGS: {
   },
   /**
    * Not delegable: §29's controlled release is the platform deciding which
-   * tenants are in it, and §66's dashboard is the surface that release is
+   * tenants are in it, and §48's dashboard is the surface that release is
    * about. A municipality switching itself on would be adopting a set of
    * figures whose widgets the platform is still adding — #116 ships one of
    * nine — so the rollout stays where §36 puts a system-level flag.

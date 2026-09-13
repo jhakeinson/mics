@@ -1,5 +1,5 @@
 /**
- * What a §66 widget endpoint answers with (PRD §66; #116).
+ * What a §48 widget endpoint answers with (PRD §48; #116).
  *
  * **One endpoint, one aggregate, one payload.** A widget loads independently —
  * its own suspense boundary, its own error state — and that is only true while
@@ -8,7 +8,7 @@
  * (`src/app/dashboard/widget.tsx`).
  *
  * A counting widget's answer is this shape. A widget whose aggregate is not a
- * count — §66's distributions, which later tickets add — declares its own
+ * count — §48's distributions, which later tickets add — declares its own
  * beside it rather than widening this one into a bag of optional fields.
  *
  * `total` and not `value`, because it is the same word §50's list payload uses

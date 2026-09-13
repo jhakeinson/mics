@@ -1,7 +1,7 @@
 import type { FeatureFlagKey } from "@/lib/feature-flags/registry";
 
 /**
- * The capability §66's dashboard is gated on (PRD §29, §33, §66, §88;
+ * The capability §48's dashboard is gated on (PRD §29, §33, §48, §88;
  * ADR-0013; #116).
  *
  * **`dashboard`, and deliberately not `new_dashboard`.** The registry declares

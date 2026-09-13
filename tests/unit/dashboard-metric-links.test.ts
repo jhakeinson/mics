@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { residentFigureHref, totalResidentsHref } from "@/app/dashboard/metric-links";
+import { totalResidentsHref } from "@/app/dashboard/metric-links";
 import {
   DEFAULT_RESIDENT_PAGE_SIZE,
   DEFAULT_RESIDENT_SORT,
@@ -11,7 +11,7 @@ import {
 } from "@/modules/residents/list-contract";
 
 /**
- * Ticket #116 (PRD §50, §50.1, §52, §66): the mapping from a figure to the
+ * Ticket #116 (PRD §48, §50, §50.1, §52): the mapping from a figure to the
  * records it counted.
  *
  * Pure, so it is proved without a database, a request or a browser
@@ -95,40 +95,11 @@ describe("the total-residents figure's address", () => {
   });
 });
 
-describe("the figure-to-list mapping at large", () => {
-  it("writes the filters a figure stands for and no others", () => {
-    // The shape every later widget uses: a figure says *which residents* in
-    // §52's own vocabulary, and this turns that into §50's address.
-    const query = asParsedByTheList(residentFigureHref({ ageGroup: "SENIOR" }));
-
-    expect(query.ageGroup).toBe("SENIOR");
-    expect(residentFiltersApplied(query)).toBe(true);
-
-    for (const field of RESIDENT_FILTER_FIELDS) {
-      if (field !== "ageGroup") {
-        expect(query[field], field).toBeUndefined();
-      }
-    }
-  });
-
-  it("clears §52's filters rather than assuming the first page has none", () => {
-    // `withoutResidentFilters` walks the contract's own field list, so a
-    // filter §52 grows in a later ticket — or one the contract ever defaults
-    // to a value — cannot leak into a figure's address without this file
-    // being edited.
-    const bare = asParsedByTheList(residentFigureHref());
-    const withOne = asParsedByTheList(residentFigureHref({ sex: "FEMALE" }));
-
-    expect(residentFiltersApplied(bare)).toBe(false);
-    expect(withOne.sex).toBe("FEMALE");
-    expect(withOne.barangayId).toBeUndefined();
-  });
-
-  it("is a function of its argument alone", () => {
-    // No request, no clock, no context — so a server-rendered figure and a
-    // test build the same address, and two renders of the same figure cannot
-    // link at two different pages.
-    expect(residentFigureHref({ sex: "MALE" })).toBe(residentFigureHref({ sex: "MALE" }));
-    expect(totalResidentsHref()).toBe(residentFigureHref());
+describe("the mapping itself", () => {
+  it("is a function of nothing at all", () => {
+    // No request, no clock, no context — so a server-rendered figure and a test
+    // build the same address, and two renders of the same figure cannot link at
+    // two different pages.
+    expect(totalResidentsHref()).toBe(totalResidentsHref());
   });
 });

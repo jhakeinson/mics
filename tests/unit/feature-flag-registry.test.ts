@@ -32,7 +32,7 @@ describe("the flag registry", () => {
       // #92: §42's matching is a capability a municipality switches on, and
       // §88's list grows by a key being declared here and nowhere else.
       "duplicate_detection",
-      // #116: §66's dashboard, and deliberately *not* `new_dashboard` — that
+      // #116: §48's dashboard, and deliberately *not* `new_dashboard` — that
       // key means a redesign and is §29's worked example, so reusing it would
       // redefine the example and leave the redesign unnamed.
       "dashboard",
@@ -92,7 +92,7 @@ describe("the flag registry", () => {
     expect(FEATURE_FLAGS.household_registry.delegable).toBe(false);
     expect(FEATURE_FLAGS.new_dashboard.delegable).toBe(false);
     // #116: §29's controlled release is the platform deciding which tenants
-    // are in it, and §66's dashboard is what that release is about — so the
+    // are in it, and §48's dashboard is what that release is about — so the
     // rollout is not a municipality's to adopt for itself.
     expect(FEATURE_FLAGS.dashboard.delegable).toBe(false);
   });

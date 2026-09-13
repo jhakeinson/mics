@@ -7,8 +7,8 @@ import { requireDashboardReader } from "../authorize";
 import type { DashboardCountPayload } from "../payload";
 
 /**
- * §66's first figure: how many residents this caller's scope holds (PRD §22.1,
- * §33, §47, §61, §62, §66, §82; #116).
+ * §48's first figure: how many residents this caller's scope holds (PRD §22.1,
+ * §33, §47, §48, §61, §62, §82; #116).
  *
  * It follows §62's pipeline in order, and the order is the guarantee:
  * `apiRoute` has already authenticated the request and resolved the hostname's

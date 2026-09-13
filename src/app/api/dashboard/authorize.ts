@@ -9,8 +9,8 @@ import { DASHBOARD_FLAG } from "@/modules/dashboard";
 import { requireFeature } from "@/modules/feature-flags";
 
 /**
- * What every §66 widget endpoint requires of a caller, in §62's and §33's order
- * (PRD §21.3, §22.1, §33, §66; #116).
+ * What every §48 widget endpoint requires of a caller, in §62's and §33's order
+ * (PRD §21.3, §22.1, §33, §48; #116).
  *
  * Four checks, in this order and no other, exactly as
  * `src/app/api/residents/authorize.ts` and `src/app/api/duplicates/authorize.ts`

@@ -5,9 +5,9 @@ import { DASHBOARD_FLAG } from "@/modules/dashboard";
 import { availableFeature } from "@/modules/feature-flags";
 
 /**
- * What §66's dashboard asks of a caller, in the pairing
+ * What §48's dashboard asks of a caller, in the pairing
  * `src/app/api/dashboard/authorize.ts` applies to the endpoints behind it
- * (PRD §21.3, §22.1, §33, §63, §66; #116).
+ * (PRD §21.3, §22.1, §33, §48, §63; #116).
  *
  * The permission comes from the route's own authorizer rather than from a copy,
  * so the page cannot render widgets the endpoints would refuse nor withhold

@@ -11,16 +11,20 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 
 /**
- * What a §66 widget looks like, in every one of its three states (PRD §66,
- * §85; ticket 116).
+ * What a §48 widget looks like, in every one of its three states (PRD §48,
+ * §77, §85; ticket 116).
  *
  * A file of its own, with no `"use client"` and no server-only import, because
- * both halves of the widget seam render it: the server component that resolves
- * the figure (`./widget.tsx`) and the client error boundary that replaces it
- * when it throws (`./widget-boundary.tsx`). One frame, so a loading widget, a
- * resolved widget and a failed widget occupy the same card in the same grid
- * cell and the page does not reflow as each settles — which is the visible half
- * of "a widget loads independently".
+ * both halves of the widget seam render from it: the server composition
+ * (`./widget.tsx`) and the client error boundary that replaces a failed
+ * widget's contents (`./widget-boundary.tsx`).
+ *
+ * **The card is rendered once, outside everything that can change.** The
+ * heading and the sentence under it are the slot's, not the figure's, so a
+ * widget that is loading, one that has resolved and one that threw occupy the
+ * same card with the same heading in the same grid cell — the page does not
+ * reflow as each settles, and there is no second copy of a title for the three
+ * states to disagree about.
  *
  * It holds no data access of any kind. A widget's *figure* is the endpoint's,
  * and this is only where it is put.
@@ -56,9 +60,8 @@ export function WidgetFrame({ title, description, children }: WidgetFrameProps) 
  * a pure module computed (`./metric-links.ts`).
  *
  * The number is formatted for the reader's locale by `Intl` rather than written
- * out bare: a municipality of 214,318 residents is unreadable as `214318`, and
- * the grouping is a presentation decision that belongs here and not in the
- * payload.
+ * out bare: §48's own example reads `125,430`, and the grouping is a
+ * presentation decision that belongs here and not in the payload.
  */
 export function WidgetFigure({
   value,

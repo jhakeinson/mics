@@ -7,7 +7,8 @@ import type { ApiResult } from "@/lib/api/result";
 import type { ApiErrorPayload } from "@/lib/errors/contract";
 
 /**
- * Ticket #116 (PRD §63, §66, §85; ADR-0001, ADR-0004): a widget, as a shape.
+ * Ticket #116 (PRD §48, §63, §77, §85; ADR-0001, ADR-0004): a widget, as a
+ * shape.
  *
  * Three things are asserted here and nowhere else, because none of them is
  * visible to the integration suite — which exercises the route handler — or to
@@ -41,8 +42,12 @@ vi.mock("@/lib/api/server-fetch", () => ({
   },
 }));
 
-const { TotalResidentsWidget, TOTAL_RESIDENTS_PROBE, TOTAL_RESIDENTS_TITLE } =
-  await import("@/app/dashboard/total-residents");
+const {
+  TotalResidentsWidget,
+  TOTAL_RESIDENTS_DESCRIPTION,
+  TOTAL_RESIDENTS_TITLE,
+} = await import("@/app/dashboard/total-residents");
+const { DashboardWidget } = await import("@/app/dashboard/widget");
 const { WidgetErrorBoundary } = await import("@/app/dashboard/widget-boundary");
 const { totalResidentsHref } = await import("@/app/dashboard/metric-links");
 
@@ -59,8 +64,8 @@ function refused(
   return { ok: false, error: { code, message, correlationId: CORRELATION_ID } };
 }
 
-async function renderWidget(probe?: string): Promise<string> {
-  return renderToStaticMarkup(await TotalResidentsWidget({ probe }));
+async function renderWidget(): Promise<string> {
+  return renderToStaticMarkup(await TotalResidentsWidget());
 }
 
 beforeEach(() => {
@@ -111,48 +116,86 @@ describe("what the widget renders", () => {
 
     const markup = await renderWidget();
 
-    // Grouped for a reader, which is a presentation decision and not the
-    // payload's.
+    // Grouped for a reader, as §48's own example reads it — a presentation
+    // decision, and not the payload's.
     expect(markup).toContain(new Intl.NumberFormat().format(1234));
     // Escaped as an attribute value, which is how the ampersands between the
     // list's parameters arrive in markup.
     expect(markup).toContain(`href="${totalResidentsHref().replaceAll("&", "&amp;")}"`);
-    expect(markup).toContain(TOTAL_RESIDENTS_TITLE);
   });
 
-  it("shows a refusal in place, with the card still around it", async () => {
+  it("shows a refusal in place of the figure, and nothing else", async () => {
     api.read.mockResolvedValue(refused("FORBIDDEN", "You cannot do that"));
 
     const markup = await renderWidget();
 
-    // The failure is the card's, not the page's: the heading is still there,
-    // so every sibling widget renders its own figure beside this one (§63).
-    expect(markup).toContain(TOTAL_RESIDENTS_TITLE);
     expect(markup).toContain("You cannot do that");
     expect(markup).toContain(CORRELATION_ID);
   });
 
-  it("throws for the probe, and reads nothing when it does", async () => {
-    await expect(renderWidget(TOTAL_RESIDENTS_PROBE)).rejects.toThrow();
-
-    // The throw is before the read, so the probe cannot be a way to make the
-    // endpoint answer something it otherwise would not.
-    expect(api.calls).toHaveLength(0);
-  });
-
-  it("ignores an unrecognised probe rather than rejecting it", async () => {
+  it("renders the card's contents and never the card", async () => {
     api.read.mockResolvedValue(counted(7));
 
+    // The frame is `DashboardWidget`'s, rendered once outside both boundaries.
+    // A widget that carried its own copy of the heading would be a second
+    // spelling for the loading, resolved and failed states to disagree over.
+    expect(await renderWidget()).not.toContain(TOTAL_RESIDENTS_TITLE);
+  });
+});
+
+describe("the widget slot", () => {
+  const SLOT = {
+    title: TOTAL_RESIDENTS_TITLE,
+    description: TOTAL_RESIDENTS_DESCRIPTION,
+  };
+
+  it("renders the heading once, around whatever the widget resolved to", () => {
+    const markup = renderToStaticMarkup(
+      DashboardWidget({ ...SLOT, children: "the figure" }),
+    );
+
+    expect(markup).toContain(TOTAL_RESIDENTS_TITLE);
+    expect(markup).toContain(TOTAL_RESIDENTS_DESCRIPTION);
+    expect(markup).toContain("the figure");
+  });
+
+  it("contains the probe's throw inside its own card", () => {
+    const markup = renderToStaticMarkup(
+      DashboardWidget({ ...SLOT, failing: true, children: "the figure" }),
+    );
+
+    /*
+      The claim this can make without a browser: the throw does not escape the
+      slot. Rendering returns markup rather than propagating, the card and its
+      heading are still there, and the child never ran — so a page of nine of
+      these loses one card and keeps eight.
+
+      What it cannot make is the claim about the *error state*. React's server
+      renderer does not invoke `getDerivedStateFromError`; it resolves the
+      nearest suspense boundary to its fallback instead, which is why the
+      skeleton is what appears here. The boundary's own markup is asserted below
+      from its fallback state, and the two together — catch and card — are
+      `tests/e2e/dashboard.spec.ts`'s, in a browser, because nowhere else can.
+    */
+    expect(markup).toContain(TOTAL_RESIDENTS_TITLE);
+    expect(markup).toContain("skeleton");
+    expect(markup).not.toContain("the figure");
+  });
+
+  it("renders the widget when nothing asked it to fail", () => {
     // CODING_STANDARDS 2.1's shape, and `/diagnostics?fail=…`'s: only the exact
-    // value fails, and every other address is the ordinary page.
-    await expect(renderWidget("something-else")).resolves.toBeTypeOf("string");
-    expect(api.calls).toHaveLength(1);
+    // widget key does anything, and every other address is the ordinary page.
+    // `DashboardPage` is what compares them —
+    // `tests/unit/dashboard-page-gating.test.tsx` asserts that comparison.
+    const markup = renderToStaticMarkup(
+      DashboardWidget({ ...SLOT, failing: false, children: "the figure" }),
+    );
+
+    expect(markup).toContain("the figure");
   });
 });
 
 describe("the widget error boundary", () => {
-  const props = { title: "Total residents", description: "Everyone", children: null };
-
   it("takes React's digest off the error, when there is one", () => {
     expect(
       WidgetErrorBoundary.getDerivedStateFromError(
@@ -168,14 +211,13 @@ describe("the widget error boundary", () => {
     });
   });
 
-  it("replaces its own card and says nothing about what threw", () => {
-    const boundary = new WidgetErrorBoundary(props);
+  it("replaces the contents and says nothing about what threw", () => {
+    const boundary = new WidgetErrorBoundary({ children: null });
 
     boundary.state = { digest: "1a2b3c", failed: true };
 
     const markup = renderToStaticMarkup(boundary.render());
 
-    expect(markup).toContain(props.title);
     expect(markup).toContain("could not be loaded");
     // The reference an administrator can look up (§85, §86) — and nothing
     // else. A server-side error's `message` is internal detail
@@ -185,7 +227,7 @@ describe("the widget error boundary", () => {
   });
 
   it("passes its children through while nothing has thrown", () => {
-    const boundary = new WidgetErrorBoundary({ ...props, children: "the figure" });
+    const boundary = new WidgetErrorBoundary({ children: "the figure" });
 
     expect(boundary.render()).toBe("the figure");
   });

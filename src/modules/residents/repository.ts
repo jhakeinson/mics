@@ -860,7 +860,7 @@ function residentDayRange(
  * (#116).
  *
  * Exported because it is the one predicate the registry and the figures *about*
- * the registry have to agree on. §66's dashboard counts a municipality's
+ * the registry have to agree on. §48's dashboard counts a municipality's
  * residents and links that count at §50's list; if the two spelled the
  * exclusion separately, a figure and the page it opens could disagree about how
  * many people live in the municipality, and neither would be wrong on its own
@@ -951,7 +951,6 @@ export function residentsInCirculation(): SQL {
  * the column's own enum, so a state added to §52's filter that `resident_status`
  * does not hold is a compile error here.
  */
-
 function residentLifecycle(
   /*
     §52's value set, narrowed to the states the registry circulates (#91).

@@ -25,8 +25,8 @@ import { CORRELATION_HEADER } from "@/lib/logging/correlation";
 import type { FeatureFlagKey } from "@/lib/feature-flags/registry";
 
 /**
- * Ticket #116 end to end (PRD §21.3, §22.1, §33, §47, §61, §62, §66, §80):
- * §66's first figure, through the real route handler over real rows.
+ * Ticket #116 end to end (PRD §21.3, §22.1, §33, §47, §48, §61, §62, §80):
+ * §48's first figure, through the real route handler over real rows.
  *
  * It runs against the local Postgres, so §62's pipeline, the §21.3 permission,
  * the §22.1 scope, the §33 gate and the error contract (§85) are the
@@ -160,7 +160,7 @@ const MUNICIPAL_EMPLOYEE = "org:municipal_employee";
 const REPORT_READ = "org:report:read";
 const RESIDENT_READ = "org:resident:read";
 
-/** Both halves of what this suite reads: §66's figure and §50's list. */
+/** Both halves of what this suite reads: §48's figure and §50's list. */
 const READER_GRANTS = [REPORT_READ, RESIDENT_READ];
 
 /** `.env.test` declares this deployment as `test` (§30). */
@@ -283,7 +283,7 @@ async function urlFor(path: string, search = ""): Promise<URL> {
   return url;
 }
 
-/** §66's figure, as a caller receives it. */
+/** §48's figure, as a caller receives it. */
 const readFigure = async (search = "") =>
   TOTAL_RESIDENTS(new Request(await urlFor(PATH, search)));
 
@@ -492,7 +492,7 @@ beforeEach(async () => {
     barangayIdNamed(exampleCityId, "Barangay 1"),
   ]);
 
-  // Both capabilities on for both tenants: §66's figure and §50's list, so the
+  // Both capabilities on for both tenants: §48's figure and §50's list, so the
   // two can be compared. The gate's own tests below switch `dashboard` off
   // again for the municipality they are about.
   await Promise.all([
@@ -515,7 +515,7 @@ afterAll(async () => {
   await closeClient(transactionalDb());
 });
 
-describe("the figure counts the population the registry counts (§47, §66)", () => {
+describe("the figure counts the population the registry counts (§47, §48)", () => {
   it("excludes archived, merged and soft-deleted residents", async () => {
     await asMunicipalEmployee();
 
@@ -659,7 +659,7 @@ describe("the flag decides whether the endpoint is there (§33)", () => {
 describe("the flag grants nothing (§33, CODING_STANDARDS 1.5)", () => {
   it("still refuses a caller without org:report:read while the flag is on", async () => {
     // The capability fully on for this municipality, and the actor holds the
-    // registry's own read grant — just not the one §66's figures are behind.
+    // registry's own read grant — just not the one §48's figures are behind.
     await asMunicipalEmployee([RESIDENT_READ]);
 
     const response = await readFigure();

@@ -6,6 +6,7 @@ import { FailureState } from "@/components/failure/failure-state";
 import { dashboardAccess } from "./access";
 import {
   TOTAL_RESIDENTS_DESCRIPTION,
+  TOTAL_RESIDENTS_PROBE,
   TOTAL_RESIDENTS_TITLE,
   TotalResidentsWidget,
 } from "./total-residents";
@@ -17,9 +18,9 @@ export const metadata: Metadata = {
 };
 
 /**
- * §66's municipality dashboard (PRD §33, §63, §66, §85; ADR-0001, ADR-0013;
- * ticket 116) — the first number a mayor asks for, and the seam the rest of
- * Phase 9 composes.
+ * §48's municipality dashboard (PRD §33, §48, §63, §77, §85; ADR-0001,
+ * ADR-0013; ticket 116) — the first number a mayor asks for, and the seam the
+ * rest of Phase 9 composes.
  *
  * **A municipality without `dashboard` has no dashboard.** The 404 is what a
  * URL naming a page that does not exist answers, so a capability the platform
@@ -63,20 +64,20 @@ export default async function DashboardPage({ searchParams }: PageProps<"/dashbo
   }
 
   /*
-    §66's counterpart to `/diagnostics?fail=render`, and the same deliberate
-    exception to CODING_STANDARDS 2.1: the named widget throws and every other
-    one renders, which is the claim `tests/e2e/dashboard.spec.ts` makes in a
-    browser and cannot make any other way. An unrecognised value — and the
-    absent one — is ignored rather than rejected, so the ordinary address is
-    unaffected.
+    §48's counterpart to `/diagnostics?fail=render`, and the same deliberate
+    exception to CODING_STANDARDS 2.1: the named widget's slot throws and every
+    other one renders, which is the claim `tests/e2e/dashboard.spec.ts` makes in
+    a browser and cannot make any other way. Only an exact widget key does
+    anything — an unrecognised value, and the absent one, are ignored rather
+    than rejected, so the ordinary address is unaffected.
 
-    It is handed to the widget rather than acted on here, because a throw in
-    this function would unwind the page into `src/app/error.tsx` and prove the
-    opposite of what it is for: the throw has to happen *inside* a widget's own
-    boundary.
+    Compared here and thrown *there*: a throw in this function would unwind the
+    page into `src/app/error.tsx` and prove the opposite of what it is for. The
+    throw has to happen inside a widget's own boundary, which is why `failing`
+    is a property of the slot (`./widget.tsx`) and why no widget component
+    carries probe code of its own.
   */
   const { fail } = params;
-  const probe = typeof fail === "string" ? fail : undefined;
 
   return (
     <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-8 px-6 py-16">
@@ -92,8 +93,9 @@ export default async function DashboardPage({ searchParams }: PageProps<"/dashbo
         <DashboardWidget
           title={TOTAL_RESIDENTS_TITLE}
           description={TOTAL_RESIDENTS_DESCRIPTION}
+          failing={fail === TOTAL_RESIDENTS_PROBE}
         >
-          <TotalResidentsWidget probe={probe} />
+          <TotalResidentsWidget />
         </DashboardWidget>
       </div>
     </main>

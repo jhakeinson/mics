@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -5,9 +6,10 @@ import type { MaybeScope } from "@/lib/auth/scope";
 import type { SessionResolution } from "@/modules/auth";
 import type { FeatureFlagEvaluation } from "@/modules/feature-flags";
 import { DASHBOARD_FLAG } from "@/modules/dashboard/capability";
+import { TOTAL_RESIDENTS_PROBE } from "@/app/dashboard/total-residents";
 
 /**
- * Ticket #116 (PRD §32, §33, §63, §66, §81): the server-rendered half of §66's
+ * Ticket #116 (PRD §32, §33, §48, §63, §81): the server-rendered half of §48's
  * gating seam, and the page's own composition.
  *
  * A municipality the rollout has not reached has *no dashboard* — the page
@@ -40,6 +42,9 @@ const gateCalls = vi.hoisted(() => [] as unknown[]);
 /** The props each widget's server component was handed, in call order. */
 const widgetProps = vi.hoisted(() => ({ calls: [] as Record<string, unknown>[] }));
 
+/** The props each widget *slot* was handed — the page's own decisions. */
+const slotProps = vi.hoisted(() => ({ calls: [] as Record<string, unknown>[] }));
+
 vi.mock("@/modules/auth", () => ({ resolveRequestContext: () => session.resolve() }));
 
 vi.mock("@/modules/feature-flags", () => ({
@@ -68,6 +73,19 @@ vi.mock("@/app/dashboard/total-residents", async (importOriginal) => {
     },
   };
 });
+
+/**
+ * The slot, replaced so the props the *page* decided are inspectable —
+ * `failing` in particular, which is the whole of the probe's reach into this
+ * file. The real slot's composition is `tests/unit/dashboard-widget.test.tsx`'s.
+ */
+vi.mock("@/app/dashboard/widget", () => ({
+  DashboardWidget: (props: Record<string, unknown>) => {
+    slotProps.calls.push(props);
+
+    return <>{props.children as ReactNode}</>;
+  },
+}));
 
 /**
  * `notFound()` throws in Next and unwinds the render. Replaced with a throw of
@@ -133,6 +151,7 @@ async function render(searchParams: Record<string, string> = {}): Promise<string
 beforeEach(() => {
   gateCalls.length = 0;
   widgetProps.calls.length = 0;
+  slotProps.calls.length = 0;
   session.resolve.mockReset();
   flags.available.mockReset();
   session.resolve.mockResolvedValue(resolved());
@@ -241,19 +260,30 @@ describe("a municipality that has the dashboard", () => {
 });
 
 describe("the failure probe (§85)", () => {
-  it("is handed to the widget rather than thrown by the page", async () => {
-    const markup = await render({ fail: "total-residents" });
+  it("is handed to the slot rather than thrown by the page", async () => {
+    const markup = await render({ fail: TOTAL_RESIDENTS_PROBE });
 
     // Thrown here it would unwind into `src/app/error.tsx` and prove the
     // opposite of what it is for: the throw has to happen inside a widget's own
     // boundary, with the rest of the page already rendered.
     expect(markup).toContain("Dashboard");
-    expect(widgetProps.calls[0]).toEqual({ probe: "total-residents" });
+    expect(slotProps.calls[0]?.failing).toBe(true);
+    // And the widget itself carries no probe at all — which is what keeps the
+    // eight widgets after this one free of it.
+    expect(widgetProps.calls[0]).toEqual({});
   });
 
   it("leaves the ordinary address alone", async () => {
     await render();
 
-    expect(widgetProps.calls[0]).toEqual({ probe: undefined });
+    expect(slotProps.calls[0]?.failing).toBe(false);
+  });
+
+  it("ignores an address naming something that is not a widget", async () => {
+    // CODING_STANDARDS 2.1: an unrecognised value is ignored rather than
+    // rejected, so a hand-edited or stale address is the ordinary page.
+    await render({ fail: "something-else" });
+
+    expect(slotProps.calls[0]?.failing).toBe(false);
   });
 });

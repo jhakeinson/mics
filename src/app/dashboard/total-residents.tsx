@@ -1,24 +1,25 @@
 import type { DashboardCountPayload } from "@/app/api/dashboard/payload";
 import { ApiErrorAlert } from "@/components/failure/api-error-alert";
 import { serverApiFetch } from "@/lib/api/server-fetch";
-import { AppError } from "@/lib/errors/app-error";
 
 import { totalResidentsHref } from "./metric-links";
-import { WidgetFigure, WidgetFrame } from "./widget-frame";
+import { WidgetFigure } from "./widget-frame";
 
 /**
- * §66's total-residents figure (PRD §50, §66, §85; ADR-0001, ADR-0004; ticket 116).
+ * §48's total-residents figure (PRD §48, §50, §85; ADR-0001, ADR-0004;
+ * ticket 116).
  *
- * The title and the sentence under it, declared beside the component that
- * renders them so the loading card, the failed card and the resolved card all
- * read the same heading (`./widget.tsx` hands the same two to the boundary).
+ * The heading and the sentence under it, declared beside the component that
+ * fills the card so the page composing the slot and the widget filling it name
+ * the same figure. They are rendered once, by `DashboardWidget`, outside both
+ * boundaries.
  */
 export const TOTAL_RESIDENTS_TITLE = "Total residents";
 
 export const TOTAL_RESIDENTS_DESCRIPTION =
-  "Everyone on the register, excluding archived and merged records.";
+  "Everyone on the register, excluding merged and archived records.";
 
-/** The probe value that makes this widget throw; see `DashboardPage`. */
+/** The value of `?fail=` that makes this widget's slot throw; see `DashboardPage`. */
 export const TOTAL_RESIDENTS_PROBE = "total-residents";
 
 /**
@@ -33,6 +34,11 @@ export const TOTAL_RESIDENTS_PROBE = "total-residents";
  * their barangay's count because the repository's predicate said so, and not
  * because anything here asked for one scope over another.
  *
+ * **It renders the card's contents and not the card.** The frame is
+ * `DashboardWidget`'s, which is what makes the loading, resolved and failed
+ * states one card with one heading rather than three that have to be kept in
+ * step.
+ *
  * **The read is cached, which is what makes nine widgets nine cache entries
  * rather than nine queries per page load** (ADR-0004). The key is the URL with
  * the verified `scopeKey` on it — the tenant, the actor's role, their
@@ -46,60 +52,35 @@ export const TOTAL_RESIDENTS_PROBE = "total-residents";
  * the difference is worth naming.** Those two chose `no-store` because
  * ADR-0004's key does not cover the capability's state, so an entry written
  * while a flag was on could outlive the write that turned it off. That is still
- * true of this entry — and it cannot be read, because the only caller is a page
- * that evaluates `dashboard` before it fetches and answers 404 when the rollout
- * has been withdrawn (`./access.ts`). What is left is a figure that must not go
- * stale after a save, which is exactly what a tagged entry and ticket 113's
- * invalidation are for.
+ * true of this entry, and what bounds it is that the only caller is a page
+ * which evaluates `dashboard` before it fetches and answers 404 when the
+ * rollout has been withdrawn (`./access.ts`) — so a stale entry is unreachable
+ * rather than merely unlikely. It is prose and not a type, which is the cost:
+ * a second server component reading `/api/dashboard/*` without gating first
+ * would spend it. What is bought is a figure that does not re-query on every
+ * render and does not go stale after a save, which is exactly what a tagged
+ * entry and ticket 113's invalidation are for.
  *
  * **Both branches of the result are rendered**, because `ApiResult` gives the
  * caller no way to skip one. A refusal — 403 for a reader who does not hold
  * `org:report:read`, 404 for a rollout that was withdrawn mid-render — shows in
  * this card while every sibling widget renders its own figure (§63, §85).
  */
-export async function TotalResidentsWidget({
-  probe,
-}: {
-  /**
-   * `TOTAL_RESIDENTS_PROBE` makes this widget throw instead of reading —
-   * §66's counterpart to `/diagnostics?fail=render`, and the same deliberate
-   * exception to CODING_STANDARDS 2.1: an unrecognised value is ignored rather
-   * than rejected, and only this exact one fails.
-   *
-   * It exists because "one failing widget does not take the page down" is a
-   * claim only a browser can check, and there is no *natural* way to make a
-   * healthy widget throw from outside the process. The throw is uncaught on
-   * purpose so it reaches `WidgetErrorBoundary` — which is the thing under
-   * test — and it affects nobody but the reader who typed it: it discloses
-   * nothing, writes nothing, and cannot be triggered for another session.
-   */
-  readonly probe?: string;
-}) {
-  if (probe === TOTAL_RESIDENTS_PROBE) {
-    throw new AppError("INTERNAL_ERROR", {
-      detail: "dashboard widget probe: this throw is the point",
-      logFields: { probe: TOTAL_RESIDENTS_PROBE },
-    });
-  }
-
+export async function TotalResidentsWidget() {
   const result = await serverApiFetch<DashboardCountPayload>(
     "/api/dashboard/total-residents",
     { tags: ["dashboard"] },
   );
 
-  return (
-    <WidgetFrame title={TOTAL_RESIDENTS_TITLE} description={TOTAL_RESIDENTS_DESCRIPTION}>
-      {result.ok ? (
-        <WidgetFigure
-          value={result.data.total}
-          // Computed by a pure module out of §50's own contract, so the rows
-          // this opens are the rows the number counted (`./metric-links.ts`).
-          href={totalResidentsHref()}
-          label="View these residents"
-        />
-      ) : (
-        <ApiErrorAlert error={result.error} />
-      )}
-    </WidgetFrame>
+  return result.ok ? (
+    <WidgetFigure
+      value={result.data.total}
+      // Computed by a pure module out of §50's own contract, so the rows this
+      // opens are the rows the number counted (`./metric-links.ts`).
+      href={totalResidentsHref()}
+      label="View these residents"
+    />
+  ) : (
+    <ApiErrorAlert error={result.error} />
   );
 }

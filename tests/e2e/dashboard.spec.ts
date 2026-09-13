@@ -13,7 +13,7 @@ import {
 } from "./fixtures/clerk-session";
 
 /**
- * Ticket #116 in a browser (PRD §33, §50, §63, §66, §85): the municipality
+ * Ticket #116 in a browser (PRD §33, §48, §50, §63, §85): the municipality
  * dashboard renders its figure, that figure opens the records it counted, and a
  * widget that fails shows its error while the rest of the page renders.
  *
@@ -71,7 +71,7 @@ const SURFACE = "/dashboard";
 const FIGURE = "Total residents";
 
 /**
- * The probe that makes one widget throw — §66's counterpart to
+ * The probe that makes one widget throw — §48's counterpart to
  * `/diagnostics?fail=render`, and the only way to observe the error boundary
  * from outside the process. See `TotalResidentsWidget`.
  */
@@ -94,7 +94,14 @@ test.describe("the municipality dashboard", () => {
    * the journey spans two origins because §36's administration surface and a
    * tenant's pages are on different hostnames by design (§8.1, §21.4).
    */
-  test.describe.configure({ timeout: 180_000 });
+  /**
+   * Serial, and that is about shared state rather than about speed: all three
+   * tests below switch capabilities on and off for the *same* municipality
+   * through §36's administration API, and `fullyParallel` would let one test's
+   * cleanup turn a flag off while another is still reading the surface behind
+   * it. The tenant is one row; the tests have to queue for it.
+   */
+  test.describe.configure({ timeout: 180_000, mode: "serial" });
 
   /** Narrowed for the tests below; `test.skip` above is what makes it safe. */
   const session = config!;
@@ -198,9 +205,22 @@ test.describe("the municipality dashboard", () => {
       // with the same heading, so the grid did not collapse around it.
       await expect(page.getByText(FIGURE)).toBeVisible();
 
-      // Nothing about what threw reaches the screen (§85,
-      // CODING_STANDARDS 7.2).
-      await expect(page.getByText("this throw is the point")).toHaveCount(0);
+      /*
+        And the card says nothing about what threw (§85,
+        CODING_STANDARDS 7.2). Asserted *within the card* rather than over the
+        whole page, deliberately: a local run browses `next dev`, which streams
+        the throw's message into Next's own error overlay, and that overlay is
+        neither this boundary's markup nor present in the production build the
+        nightly workflow browses. Scoping it to the card is what makes the
+        assertion about `WidgetErrorBoundary` — which renders React's `digest`
+        and never the error's `message` — rather than about the dev server.
+      */
+      const failedCard = page
+        .locator('[data-slot="card"]')
+        .filter({ hasText: "This figure could not be loaded" });
+
+      await expect(failedCard).toHaveCount(1);
+      await expect(failedCard).not.toContainText("this throw is the point");
     });
   });
 
