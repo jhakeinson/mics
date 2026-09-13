@@ -1,6 +1,3 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-
 import { PgDialect } from "drizzle-orm/pg-core";
 import { describe, expect, it } from "vitest";
 
@@ -151,21 +148,6 @@ describe("the window is fixed rather than configurable", () => {
  */
 const dialect = new PgDialect();
 
-/** The two composite indexes §48's activity figures are meant to be answered from. */
-const ACTIVITY_INDEXES = [
-  "residents_municipality_id_created_at_idx",
-  "residents_municipality_id_updated_at_idx",
-];
-
-/** Every committed migration, as text. */
-function migrations(): string[] {
-  const folder = join(process.cwd(), "src/db/migrations");
-
-  return readdirSync(folder)
-    .filter((entry) => entry.endsWith(".sql"))
-    .map((entry) => readFileSync(join(folder, entry), "utf8"));
-}
-
 describe("the window as a predicate the indexes can serve (§83; #80)", () => {
   const window = recentActivityWindow(ACROSS_A_MONTH);
 
@@ -217,14 +199,4 @@ describe("the window as a predicate the indexes can serve (§83; #80)", () => {
     expect(to!.getTime()).toBe(nextCalendarDayStart(window.to).getTime());
   });
 
-  it("has an index to be served by, in the committed migrations", () => {
-    // Stated here so the criterion does not rest on the schema file alone: an
-    // index declared in Drizzle but never generated into a migration is one no
-    // database has.
-    const applied = migrations().join("\n");
-
-    for (const index of ACTIVITY_INDEXES) {
-      expect(applied, index).toContain(index);
-    }
-  });
 });

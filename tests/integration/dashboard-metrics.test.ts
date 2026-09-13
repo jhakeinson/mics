@@ -322,6 +322,21 @@ async function figure(search = ""): Promise<number> {
   return body.data!.total;
 }
 
+/** The resident codes §50's list answers with, in its own order — what tells an
+ * overlap from a partition where a pair of totals cannot. */
+async function listCodes(search = ""): Promise<string[]> {
+  const response = await LIST_RESIDENTS(
+    new Request(await urlFor("/api/residents", search)),
+  );
+  const body = (await response.json()) as ListBody & {
+    data?: { residents?: { residentCode: string }[] };
+  };
+
+  expect(response.status, JSON.stringify(body.error)).toBe(200);
+
+  return (body.data!.residents ?? []).map((row) => row.residentCode);
+}
+
 /** §50's list total for the same caller — the number the figure must match. */
 async function listTotal(search = ""): Promise<number> {
   const response = await LIST_RESIDENTS(
@@ -1011,9 +1026,17 @@ describe("the two activity figures are not a partition of one (#120)", () => {
     // the number of records touched.
     expect(await listTotal(registrations.search)).toBe(BARANGAY_ONE_REGISTERED);
     expect(await listTotal(updates.search)).toBe(BARANGAY_ONE_UPDATED);
-    expect(BARANGAY_ONE_REGISTERED + BARANGAY_ONE_UPDATED).toBeGreaterThan(
-      BARANGAY_ONE_UPDATED,
-    );
+
+    // And the overlap itself, as rows rather than as arithmetic: the resident
+    // the registrations list holds is one the updates list holds too. A
+    // partition would have them disjoint.
+    const [registered, updated] = await Promise.all([
+      listCodes(registrations.search),
+      listCodes(updates.search),
+    ]);
+
+    expect(registered).toEqual(["RES-000001"]);
+    expect(updated).toContain("RES-000001");
   });
 
   it("is not a share of the total, and neither figure is bounded by the other", async () => {
@@ -1025,12 +1048,15 @@ describe("the two activity figures are not a partition of one (#120)", () => {
       activityFigure(ACTIVITY[1]),
     ]);
 
-    // Each is a count in its own right. Every record registered in the window
-    // also has an `updated_at` in it, so the registrations are a subset of the
-    // updates — but nothing anywhere divides one by the other, and the two do
-    // not add up to the total.
+    /*
+      Each is a count in its own right. Every record registered in the window
+      also has an `updated_at` inside it, so the registrations are contained in
+      the updates and the updates in the register — which is a fact about the
+      columns rather than a partition, and is why nothing divides one by
+      another. The overlap is asserted as rows above; this is the containment
+      that makes a percentage meaningless.
+    */
     expect(registered).toBeLessThanOrEqual(updated);
     expect(updated).toBeLessThanOrEqual(total);
-    expect(registered + updated).not.toBe(total);
   });
 });

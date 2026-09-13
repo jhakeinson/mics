@@ -132,6 +132,15 @@ vi.mock("next/navigation", () => ({
 
 const DashboardPage = (await import("@/app/dashboard/page")).default;
 
+/**
+ * Every figure §48 has landed, in the order the page composes them.
+ *
+ * Pinned rather than counted, so a widget that stopped rendering is a failure
+ * here and not a number that quietly went down by one — and so the probe's
+ * per-slot claim below can name the slot it expects to fail.
+ */
+const WIDGETS = ["total-residents", "new-registrations", "recently-updated"] as const;
+
 const SAN_ROQUE_ID = "0192f0e1-4c2a-7f3b-8a11-000000000001";
 const BARANGAY_ONE = "0192f0e1-4c2a-7f3b-8a11-0000000000b1";
 
@@ -239,11 +248,7 @@ describe("a municipality that has the dashboard", () => {
     // The widgets are mounted; their own cards and headings are their business,
     // and `tests/unit/dashboard-widget.test.tsx` asserts them.
     expect(markup).toContain("the figure");
-    expect(widgetProps.names).toEqual([
-      "total-residents",
-      "new-registrations",
-      "recently-updated",
-    ]);
+    expect(widgetProps.names).toEqual(WIDGETS);
   });
 
   it("states §48's window on both activity widgets (ticket 120)", async () => {
@@ -254,7 +259,11 @@ describe("a municipality that has the dashboard", () => {
     // is not something a consolidator can act on. The exact days are the
     // endpoint's answer and are asserted in
     // `tests/unit/dashboard-widget.test.tsx`.
-    const activity = slotProps.calls.slice(1);
+    // Selected by the heading rather than by position, so a widget inserted
+    // before these two does not silently move the assertion onto it.
+    const activity = slotProps.calls.filter((slot) =>
+      ["New registrations", "Recently updated"].includes(String(slot.title)),
+    );
 
     expect(activity).toHaveLength(2);
 
@@ -319,7 +328,7 @@ describe("a municipality that has the dashboard", () => {
     // The scope is the repository's, applied in SQL from the resolved context.
     // A widget that had to be told which dashboard it was on would have the
     // seam in the wrong place — so the props carry no scope and no barangay.
-    expect(widgetProps.calls.length).toBeGreaterThan(0);
+    expect(widgetProps.names).toEqual(WIDGETS);
     expect(JSON.stringify(widgetProps.calls)).not.toContain(BARANGAY_ONE);
   });
 });
@@ -347,6 +356,8 @@ describe("the failure probe (§85)", () => {
       NEW_REGISTRATIONS_PROBE,
       RECENTLY_UPDATED_PROBE,
     ].entries()) {
+      expect(probe).toBe(WIDGETS[index]);
+
       slotProps.calls.length = 0;
 
       await render({ fail: probe });

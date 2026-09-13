@@ -206,14 +206,18 @@ test.describe("the municipality dashboard", () => {
         [NEW_REGISTRATIONS, /^Registered /, "registeredFrom"],
         [RECENTLY_UPDATED, /^Updated /, "updatedFrom"],
       ] as const) {
-        await expect(page.getByText(heading)).toBeVisible();
+        // The card, by its own heading — scoped to the card rather than walked
+        // to through the DOM, so the assertion survives a change of markup.
+        const card = page.locator('[data-slot="card"]').filter({ hasText: heading });
 
-        // The card says the period before the figure has resolved, and the
-        // figure states the exact days it was counted between — the window is
-        // on the widget rather than implied (§48).
-        await expect(page.getByText(heading).locator("..")).toContainText("30 days");
+        await expect(card).toHaveCount(1);
 
-        const figure = page.getByRole("link", { name: label });
+        // It says the period before the figure has resolved, and the figure
+        // states the exact days it was counted between — the window is on the
+        // widget rather than implied (§48).
+        await expect(card).toContainText("30 days");
+
+        const figure = card.getByRole("link", { name: label });
 
         await expect(figure).toBeVisible();
         await expect(figure).toContainText(/\d/);

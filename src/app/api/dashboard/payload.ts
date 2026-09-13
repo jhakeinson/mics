@@ -1,3 +1,5 @@
+import type { RecentActivityWindow } from "@/modules/dashboard/recent-activity";
+
 /**
  * What a §48 widget endpoint answers with (PRD §48; #116).
  *
@@ -36,14 +38,15 @@ export type DashboardCountPayload = {
  * are the days the count was taken between, rather than a sentence about thirty
  * days that nothing holds to the query.
  *
+ * The window's own type is the module's that computes it, imported rather than
+ * restated: two declarations of one contract are two things to keep in step,
+ * and the payload is where a drift between them would first be invisible.
+ *
  * `total` keeps its meaning from `DashboardCountPayload` — the same word §50's
  * list uses for the same number — and this type extends it rather than
  * restating it, so a windowed figure is a count that says *when*.
  */
 export type DashboardWindowedCountPayload = DashboardCountPayload & {
   /** The inclusive calendar days the count covers, on the registry's calendar. */
-  readonly window: {
-    readonly from: string;
-    readonly to: string;
-  };
+  readonly window: RecentActivityWindow;
 };

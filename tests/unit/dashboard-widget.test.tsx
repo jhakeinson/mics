@@ -286,7 +286,7 @@ const ACTIVITY_WIDGETS = [
 ] as const;
 
 describe.each(ACTIVITY_WIDGETS)("§48's $name widget", (widget) => {
-  it("reads its own endpoint, cached and tagged like every other figure", async () => {
+  it("reads its own endpoint, and reads it fresh", async () => {
     api.read.mockResolvedValue(countedWithin(12));
 
     await renderToStaticMarkup(await widget.render());
@@ -296,7 +296,16 @@ describe.each(ACTIVITY_WIDGETS)("§48's $name widget", (widget) => {
     expect(api.calls).toHaveLength(1);
     expect(api.calls[0]!.path).toBe(widget.path);
     expect(api.calls[0]!.init?.tags).toEqual(["dashboard"]);
-    expect(api.calls[0]!.init?.cache).toBeUndefined();
+
+    /*
+      `no-store`, where the total-residents figure is cached, and this assertion
+      is the difference. ADR-0004's key does not carry the *day*: a windowed
+      figure goes stale with the clock rather than with a write, and no tag
+      invalidates the passage of time — so a cached entry would keep serving a
+      count, a printed window and a link belonging to a previous day in any
+      municipality that happened not to write that week.
+    */
+    expect(api.calls[0]!.init?.cache).toBe("no-store");
   });
 
   it("takes no window from the caller", async () => {
