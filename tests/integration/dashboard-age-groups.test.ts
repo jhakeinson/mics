@@ -795,6 +795,33 @@ describe("a resident on a boundary age is counted where their record says (§40)
     expect(byAge.get(SAN_ROQUE_SENIOR_MIN + 1)).toBe("SENIOR");
   });
 
+  it("counts a boundary resident in the figure their own age puts them in", async () => {
+    await asMunicipalEmployee();
+
+    const counts = await figures();
+    const ages = (await list()).residents.map((item) => item.classification.age);
+
+    /*
+      A boundary resident and a *figure*, named in one assertion. The
+      expectation is built from the ages read off the rows and from the two
+      threshold numbers this municipality was configured with — it goes through
+      neither `classifyAge` nor `birthDateRangeForAgeGroup`, so it is §40's rule
+      as a sentence ("a minor is aged `minorMaxAge` or under") rather than a
+      third call to one of the two implementations under comparison.
+
+      The population is seeded at 16, 17, 18, 59, 60 and 61, so each of these
+      three counts changes if either boundary is off by a year in either
+      direction.
+    */
+    expect(counts.MINOR).toBe(ages.filter((age) => age <= SAN_ROQUE_MINOR_MAX).length);
+    expect(counts.SENIOR).toBe(ages.filter((age) => age >= SAN_ROQUE_SENIOR_MIN).length);
+    expect(counts.ADULT).toBe(
+      ages.filter(
+        (age) => age > SAN_ROQUE_MINOR_MAX && age < SAN_ROQUE_SENIOR_MIN,
+      ).length,
+    );
+  });
+
   it("seeded both ends of every boundary band, so the claim above is not vacuous", async () => {
     await asMunicipalEmployee();
 

@@ -36,7 +36,7 @@ vi.mock("@/lib/api/server-fetch", () => ({
   },
 }));
 
-const { AgeGroupsWidget, AGE_GROUPS_FIGURES, AGE_GROUPS_TITLE } = await import(
+const { AgeGroupsWidget, AGE_GROUPS_TITLE } = await import(
   "@/app/dashboard/age-groups"
 );
 const { ageGroupHref } = await import("@/app/dashboard/metric-links");
@@ -131,7 +131,6 @@ describe("what the widget renders", () => {
 
     expect(positions).toEqual([...positions].sort((a, b) => a - b));
     expect(positions).not.toContain(-1);
-    expect(AGE_GROUPS_FIGURES).toBe(AGE_GROUPS.length);
   });
 
   it("shows a group nobody falls into as a figure rather than omitting it", async () => {

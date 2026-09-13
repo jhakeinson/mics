@@ -27,9 +27,6 @@ export const AGE_GROUPS_DESCRIPTION =
 /** The value of `?fail=` that makes this widget's slot throw; see `DashboardPage`. */
 export const AGE_GROUPS_PROBE = "age-groups";
 
-/** How many rows the card settles at, so its skeleton is that tall (§40). */
-export const AGE_GROUPS_FIGURES = AGE_GROUPS.length;
-
 /**
  * The MVP's demographic objective at a glance: three figures that partition the
  * total beside them, each linked at the records it counts.

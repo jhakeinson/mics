@@ -1,10 +1,10 @@
-import { and, count, gte, lte, sql, type SQL } from "drizzle-orm";
+import { count, sql, type SQL } from "drizzle-orm";
 
 import type { SchemaDatabase } from "@/db/client";
 import { residents } from "@/db/schema";
 import { actorScoped } from "@/db/tenant-scope";
 import type { ScopedRequestContext } from "@/lib/auth/tenant-request-context";
-import { residentsInCirculation } from "@/modules/residents";
+import { residentsBornWithin, residentsInCirculation } from "@/modules/residents";
 import {
   birthDateRangeForAgeGroup,
   type AgeGroup,
@@ -171,34 +171,35 @@ export async function countResidentsByAgeGroup(
     // are one row set narrowed three ways (§22.1, §47, §61).
     .where(actorScoped(context, residents, residentsInCirculation()));
 
-  return {
-    MINOR: Number(counted?.MINOR ?? 0),
-    ADULT: Number(counted?.ADULT ?? 0),
-    SENIOR: Number(counted?.SENIOR ?? 0),
-  };
+  // An aggregate with no `group by` always answers with a row; the fallback is
+  // what says so without an assertion, and it is a municipality with no
+  // residents read from the other side.
+  return counted ?? NO_RESIDENTS;
 }
+
+/** What the three figures are for a scope holding nobody at all. */
+const NO_RESIDENTS = { MINOR: 0, ADULT: 0, SENIOR: 0 } satisfies AgeGroupCounts;
 
 /**
  * One group's count, as a conditional aggregate over the range of dates of
  * birth it covers.
  *
- * `count(*) filter (where …)` rather than `sum(case …)`: it is the same one
- * pass, and it says what it is. Either end of the range may be open — the
- * minors have no earliest date of birth and the senior citizens no latest —
- * which `BirthDateRange`'s `null` says and the missing comparison expresses.
+ * **The range becomes SQL through the registry's own fragment**,
+ * `residentsBornWithin` — the same one §52's age-group filter narrows a page
+ * with. So a figure and the list it links to cannot disagree about an open end
+ * any more than they can about a boundary: both readings are one function's
+ * (#117).
  *
- * `from` after `to` is a legitimate range meaning "no dates of birth at all",
- * which is what the adult range of an overlapping pair of thresholds is; the
- * condition is then unsatisfiable and the count is zero, which is the answer
- * `classifyAge` gives.
+ * `count(*) filter (where …)` rather than `sum(case …)`: it is the same one
+ * pass, and it says what it is. A range open at both ends is every date of
+ * birth and therefore no condition — §40's groups never produce one, and the
+ * honest reading of it is a count of everything rather than `undefined`
+ * interpolated into the statement.
  */
 function countBornWithin(range: BirthDateRange): SQL<number> {
-  const within = and(
-    range.from === null ? undefined : gte(residents.dateOfBirth, range.from),
-    range.to === null ? undefined : lte(residents.dateOfBirth, range.to),
-  );
+  const within = residentsBornWithin(range);
 
-  // `and()` is only undefined when every argument is, and no age group is open
-  // at both ends: §40's three ranges each carry at least one bound.
-  return sql<number>`count(*) filter (where ${within!})`.mapWith(Number);
+  return within === undefined
+    ? sql<number>`count(*)`.mapWith(Number)
+    : sql<number>`count(*) filter (where ${within})`.mapWith(Number);
 }

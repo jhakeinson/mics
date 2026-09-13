@@ -2,11 +2,11 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 
 import { FailureState } from "@/components/failure/failure-state";
+import { AGE_GROUPS } from "@/modules/residents/classification";
 
 import { dashboardAccess } from "./access";
 import {
   AGE_GROUPS_DESCRIPTION,
-  AGE_GROUPS_FIGURES,
   AGE_GROUPS_PROBE,
   AGE_GROUPS_TITLE,
   AgeGroupsWidget,
@@ -112,7 +112,7 @@ export default async function DashboardPage({ searchParams }: PageProps<"/dashbo
           failing={fail === AGE_GROUPS_PROBE}
           // Three rows rather than one number, so the card does not change
           // height when its figures arrive.
-          fallback={<WidgetBreakdownSkeleton rows={AGE_GROUPS_FIGURES} />}
+          fallback={<WidgetBreakdownSkeleton rows={AGE_GROUPS.length} />}
         >
           <AgeGroupsWidget />
         </DashboardWidget>
