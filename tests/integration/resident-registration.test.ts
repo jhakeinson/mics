@@ -593,10 +593,18 @@ describe("registering a resident (§39, §45)", () => {
   it("revalidates the tenant's cached resident reads, and only the tenant's (ADR-0004)", async () => {
     await registeredResident();
 
-    // The `residents` section plus the tenant-wide tag ADR-0004 always
-    // flushes, and every tag begins with this municipality's id — so a write
-    // can only ever invalidate its own tenant's reads.
-    expect(revalidated).toEqual([`t:${sanRoqueId}`, `t:${sanRoqueId}:residents`]);
+    // The `residents` and `dashboard` sections plus the tenant-wide tag
+    // ADR-0004 always flushes, and every tag begins with this municipality's
+    // id — so a write can only ever invalidate its own tenant's reads.
+    //
+    // `dashboard` since #113: a registration moves every figure derived from
+    // the roster. Pinned as the exact list rather than a `toContain`, so a
+    // section dropped from the call site fails here (CODING_STANDARDS 8.5).
+    expect(revalidated).toEqual([
+      `t:${sanRoqueId}`,
+      `t:${sanRoqueId}:residents`,
+      `t:${sanRoqueId}:dashboard`,
+    ]);
     expect(revalidated.every((tag) => !tag.includes(exampleCityId))).toBe(true);
   });
 

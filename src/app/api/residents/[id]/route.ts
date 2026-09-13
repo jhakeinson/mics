@@ -202,7 +202,11 @@ export const PATCH = apiRoute(
     // `residents` section plus ADR-0004's tenant-wide tag, so the resident's
     // own page and #77's registry come back with the correction rather than
     // the row it replaced.
-    revalidateTenantCache(scoped, ["residents"]);
+    //
+    // `dashboard` because an edit can move a figure without changing the
+    // count: a corrected date of birth or barangay re-derives §40's age group
+    // and the breakdown the record falls in (#113).
+    revalidateTenantCache(scoped, ["residents", "dashboard"]);
 
     // Derived after the write, so the reading the caller is handed belongs to
     // the record as it now is — a corrected date of birth changes §40's

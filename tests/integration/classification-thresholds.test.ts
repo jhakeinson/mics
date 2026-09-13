@@ -66,8 +66,19 @@ vi.mock("next/headers", () => ({
   headers: async () => request.headers,
 }));
 
+/**
+ * ADR-0004's invalidation, captured rather than discarded. This is the one
+ * write in #113's set that touches no resident row: §40's age group is derived
+ * from these two numbers on the way out (ADR-0020), so a save moves every
+ * age-group figure with nothing in the registry to show for it, and a no-op
+ * mock would leave that unasserted.
+ */
+const revalidated = vi.hoisted(() => [] as string[]);
+
 vi.mock("next/cache", () => ({
-  revalidateTag: () => {},
+  revalidateTag: (tag: string) => {
+    revalidated.push(tag);
+  },
 }));
 
 vi.mock("react", async (importOriginal) => {
@@ -453,6 +464,8 @@ beforeEach(async () => {
   barangayOne = await barangayIdNamed(sanRoqueId, "Barangay 1");
 
   await Promise.all([capability(sanRoqueId), capability(exampleCityId)]);
+
+  revalidated.length = 0;
 });
 
 afterEach(() => {
@@ -530,6 +543,28 @@ describe("changing them (§40, §46, §84)", () => {
       municipalityId: sanRoqueId,
       value: 65,
     });
+  });
+
+  it("flushes the registry's and the dashboard's cached reads (ADR-0004)", async () => {
+    await asSanRoqueAdmin();
+    revalidated.length = 0;
+
+    expect((await write({ minorMaxAge: 21, seniorMinAge: 65 })).status).toBe(200);
+
+    // `residents` and `dashboard` plus the tenant-wide tag. Both sections
+    // although no resident row moved: the save changes what a cached list and
+    // a cached figure say about rows nothing touched (#113).
+    //
+    // The exact list rather than a `some(...)` over it: the tenant-wide tag is
+    // revalidated on every call whatever sections the handler named, so a
+    // loose assertion would pass with `dashboard` dropped from the call site
+    // (CODING_STANDARDS 8.5).
+    expect(revalidated).toEqual([
+      `t:${sanRoqueId}`,
+      `t:${sanRoqueId}:residents`,
+      `t:${sanRoqueId}:dashboard`,
+    ]);
+    expect(revalidated.every((tag) => !tag.includes(exampleCityId))).toBe(true);
   });
 
   it("records the before and the after, as the policy read rather than as rows", async () => {

@@ -100,7 +100,12 @@ export const PUT = apiRoute(async (context, request) => {
   // the way out (ADR-0020), so the save changes what a cached list says about
   // rows nothing touched — and the tenant-wide flush happens anyway, which is
   // what makes this visible on the editor's own cached read of `GET` above.
-  revalidateTenantCache(tenant, ["residents"]);
+  //
+  // `dashboard` for the same reason and more sharply: this is the one write in
+  // the set that re-derives every resident's age group without touching a
+  // resident row, so an age-group figure is stale after it with nothing in the
+  // registry to show for it (#113).
+  revalidateTenantCache(tenant, ["residents", "dashboard"]);
 
   return apiSuccess<ClassificationThresholdsPayload>(
     classificationThresholdsPayload(thresholds),

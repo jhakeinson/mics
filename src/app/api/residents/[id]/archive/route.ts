@@ -65,7 +65,10 @@ export const POST = apiRoute(
     // After the transaction, as the patch does. The `residents` section plus
     // ADR-0004's tenant-wide tag, so the registry's lists and counts stop
     // including the record and the record's own page shows that it is archived.
-    revalidateTenantCache(scoped, ["residents"]);
+    //
+    // `dashboard` for the same reason: archiving takes the record out of
+    // circulation, which is the predicate every figure is counted over (#113).
+    revalidateTenantCache(scoped, ["residents", "dashboard"]);
 
     const basis = await resolveClassificationBasis(scoped, db);
 
