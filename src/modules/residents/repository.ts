@@ -883,6 +883,33 @@ export function residentsInCirculation(): SQL {
 }
 
 /**
+ * **The records §47 has withdrawn** — the other half of the registry's
+ * lifecycle, and the one §52 offers as a filter (#121).
+ *
+ * Exported for `residentsInCirculation`'s reason and no other: §48's
+ * archived-records figure counts this set and links at the list filtered to it,
+ * so the count and the page it opens have to be one predicate read from two
+ * files rather than two spellings that agree today.
+ *
+ * **The status alone, with no `deleted_at is null` beside it** — deliberate,
+ * and the one predicate in this module that reaches past that column. §47's
+ * archive *is* the soft delete — `markResidentArchived` writes the status and
+ * the timestamp in one transaction (CODING_STANDARDS 4.5) — so a predicate that
+ * excluded the soft-deleted here would be a filter that can never match
+ * anything. `residentLifecycle`'s `ARCHIVED` arm says the same at greater
+ * length and is now this function, so the two cannot drift.
+ *
+ * Not the complement of `residentsInCirculation`: §44's `MERGED` records are
+ * out of circulation and are not archived, and a municipality's figures should
+ * not report a consolidated record as one somebody filed away.
+ *
+ * `residents_municipality_id_status_idx` is what answers a count over it.
+ */
+export function residentsArchived(): SQL {
+  return eq(residents.status, "ARCHIVED");
+}
+
+/**
  * §52's "active or archived", which is §47's lifecycle and therefore also the
  * one filter that decides whether soft-deleted rows are in the answer at all
  * (#79) — and, since #91, the one place §44's merged records are excluded from
@@ -904,7 +931,11 @@ export function residentsInCirculation(): SQL {
  *   that also excluded the soft-deleted would be a control that can never
  *   answer with anything. `org:resident:read` is what governs it; Phase 7 owns
  *   the archive and restore operations, and an actor who may read a resident
- *   may read that a resident was archived.
+ *   may read that a resident was archived. Since #121 it is
+ *   `residentsArchived` above rather than a condition written here, for the
+ *   reason the absent arm became `residentsInCirculation` in #116: §48 counts
+ *   this set and links at the list filtered to it, so the figure and the page
+ *   it opens must be the same predicate rather than two spellings of it.
  *
  * **Why the absent arm needed `MERGED` saying out loud** (#91, §44). §47's
  * archived record is soft-deleted, so `deleted_at is null` removes it; §44's
@@ -972,7 +1003,7 @@ function residentLifecycle(
     case "ACTIVE":
       return and(eq(residents.status, "ACTIVE"), isNull(residents.deletedAt));
     case "ARCHIVED":
-      return eq(residents.status, "ARCHIVED");
+      return residentsArchived();
     default: {
       /*
         The switch is total or this does not compile. The return type admits

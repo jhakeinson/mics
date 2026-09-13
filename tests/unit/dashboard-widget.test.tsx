@@ -7,8 +7,8 @@ import type { ApiResult } from "@/lib/api/result";
 import type { ApiErrorPayload } from "@/lib/errors/contract";
 
 /**
- * Ticket #116 (PRD §48, §63, §77, §85; ADR-0001, ADR-0004): a widget, as a
- * shape.
+ * Tickets #116 and #121 (PRD §44, §47, §48, §63, §77, §85; ADR-0001,
+ * ADR-0004): a widget, as a shape.
  *
  * Three things are asserted here and nowhere else, because none of them is
  * visible to the integration suite — which exercises the route handler — or to
@@ -27,6 +27,14 @@ import type { ApiErrorPayload } from "@/lib/errors/contract";
  *    fallback state directly, because React's server renderer does not invoke
  *    `getDerivedStateFromError` — a browser is the only place the catch itself
  *    can be observed, and `tests/e2e/dashboard.spec.ts` is where it is.
+ *
+ * #121's two widgets are asserted the same way and, where the claim is one
+ * every widget makes, in the same table rather than in a third copy: what is
+ * specific to a widget is its endpoint, its link and its wording, and what is
+ * not should fail once for whichever of them broke it. Neither widget's
+ * *gating* is here — that is the page's decision and
+ * `tests/unit/dashboard-page-gating.test.tsx` owns it — and neither one's
+ * figure is either, which is the route handler's and the integration suite's.
  */
 
 const api = vi.hoisted(() => ({
@@ -47,9 +55,61 @@ const {
   TOTAL_RESIDENTS_DESCRIPTION,
   TOTAL_RESIDENTS_TITLE,
 } = await import("@/app/dashboard/total-residents");
+const {
+  ArchivedResidentsWidget,
+  ARCHIVED_RESIDENTS_DESCRIPTION,
+  ARCHIVED_RESIDENTS_TITLE,
+} = await import("@/app/dashboard/archived-residents");
+const {
+  PotentialDuplicatesWidget,
+  POTENTIAL_DUPLICATES_DESCRIPTION,
+  POTENTIAL_DUPLICATES_TITLE,
+} = await import("@/app/dashboard/potential-duplicates");
 const { DashboardWidget } = await import("@/app/dashboard/widget");
 const { WidgetErrorBoundary } = await import("@/app/dashboard/widget-boundary");
-const { totalResidentsHref } = await import("@/app/dashboard/metric-links");
+const { archivedResidentsHref, potentialDuplicatesHref, totalResidentsHref } =
+  await import("@/app/dashboard/metric-links");
+
+/**
+ * Every widget on §48's dashboard, with the three things that differ between
+ * them: the endpoint it reads, the address its figure links at, and the
+ * heading the slot draws around it.
+ *
+ * A table rather than three copies of the same file, because the claims below
+ * are claims about *a widget* — one endpoint, the `dashboard` section, a
+ * cached read, a refusal shown in place, no title of its own — and a widget
+ * added in a later ticket should be one row here rather than a fourth copy of
+ * them that can quietly omit one.
+ */
+const WIDGETS = [
+  {
+    figure: "total residents",
+    render: TotalResidentsWidget,
+    path: "/api/dashboard/total-residents",
+    href: totalResidentsHref,
+    title: TOTAL_RESIDENTS_TITLE,
+    description: TOTAL_RESIDENTS_DESCRIPTION,
+    label: "View these residents",
+  },
+  {
+    figure: "archived records",
+    render: ArchivedResidentsWidget,
+    path: "/api/dashboard/archived-residents",
+    href: archivedResidentsHref,
+    title: ARCHIVED_RESIDENTS_TITLE,
+    description: ARCHIVED_RESIDENTS_DESCRIPTION,
+    label: "View archived records",
+  },
+  {
+    figure: "potential duplicates",
+    render: PotentialDuplicatesWidget,
+    path: "/api/dashboard/potential-duplicates",
+    href: potentialDuplicatesHref,
+    title: POTENTIAL_DUPLICATES_TITLE,
+    description: POTENTIAL_DUPLICATES_DESCRIPTION,
+    label: "Review these pairs",
+  },
+] as const;
 
 const CORRELATION_ID = "3f2504e0-4f89-41d3-9a0c-0305e82c3339";
 
@@ -64,8 +124,10 @@ function refused(
   return { ok: false, error: { code, message, correlationId: CORRELATION_ID } };
 }
 
-async function renderWidget(): Promise<string> {
-  return renderToStaticMarkup(await TotalResidentsWidget());
+async function renderWidget(
+  widget: (typeof WIDGETS)[number]["render"],
+): Promise<string> {
+  return renderToStaticMarkup(await widget());
 }
 
 beforeEach(() => {
@@ -73,61 +135,75 @@ beforeEach(() => {
   api.read.mockReset();
 });
 
-describe("the total-residents widget's read", () => {
+describe.each(WIDGETS)("the $figure widget's read", ({ render, path }) => {
   it("reads its own endpoint and nothing else", async () => {
     api.read.mockResolvedValue(counted(7));
 
-    await renderWidget();
+    await renderWidget(render);
 
     // One endpoint, one aggregate. A widget that read a combined figures
     // endpoint would make the slowest metric the page's latency.
     expect(api.calls).toHaveLength(1);
-    expect(api.calls[0]!.path).toBe("/api/dashboard/total-residents");
+    expect(api.calls[0]!.path).toBe(path);
   });
 
-  it("names the dashboard section, so a resident write reaches it (#113)", async () => {
+  it("names the dashboard section, so a write reaches it (#113, #121)", async () => {
     api.read.mockResolvedValue(counted(7));
 
-    await renderWidget();
+    await renderWidget(render);
 
-    // The section, not a tenant-prefixed tag: `serverApiFetch` turns these into
-    // `t:<municipalityId>:dashboard` itself, so a tag naming another
-    // municipality is not something this call site can spell (ADR-0004,
-    // CODING_STANDARDS 1.2).
+    /*
+      The section, not a tenant-prefixed tag: `serverApiFetch` turns these into
+      `t:<municipalityId>:dashboard` itself, so a tag naming another
+      municipality is not something this call site can spell (ADR-0004,
+      CODING_STANDARDS 1.2).
+
+      `dashboard` and nothing else, including on the duplicates figure, which
+      is what keeps one vocabulary on both sides of the invalidation: every
+      dashboard read names this section and every write that can move a
+      dashboard figure names it too — §44's decision included, since #121
+      (`tests/unit/dashboard-invalidation.test.ts`). A widget that also named
+      `duplicates` would be a second road that made that declaration
+      unnecessary, and the pin keeping it honest pointless.
+    */
     expect(api.calls[0]!.init?.tags).toEqual(["dashboard"]);
   });
 
   it("is cached rather than re-queried on every render", async () => {
     api.read.mockResolvedValue(counted(7));
 
-    await renderWidget();
+    await renderWidget(render);
 
     // `no-store` here would make nine widgets nine queries per page load and
     // would make #113's invalidation pointless. The entry is safe to keep
-    // because ADR-0004's key is the verified scope key — see the widget's own
+    // because ADR-0004's key is the verified scope key — see each widget's own
     // docstring for why the capability's state does not need to be in it.
     expect(api.calls[0]!.init?.cache).toBeUndefined();
   });
 });
 
-describe("what the widget renders", () => {
+describe.each(WIDGETS)("what the $figure widget renders", ({ render, href, label, title }) => {
   it("shows the figure, linked at the records it counted", async () => {
     api.read.mockResolvedValue(counted(1234));
 
-    const markup = await renderWidget();
+    const markup = await renderWidget(render);
 
     // Grouped for a reader, as §48's own example reads it — a presentation
     // decision, and not the payload's.
     expect(markup).toContain(new Intl.NumberFormat().format(1234));
     // Escaped as an attribute value, which is how the ampersands between the
     // list's parameters arrive in markup.
-    expect(markup).toContain(`href="${totalResidentsHref().replaceAll("&", "&amp;")}"`);
+    expect(markup).toContain(`href="${href().replaceAll("&", "&amp;")}"`);
+    // What the number means to a reader who follows it — different per figure,
+    // because "View these residents" under an archived count would be a link
+    // that lied about where it went.
+    expect(markup).toContain(label);
   });
 
   it("shows a refusal in place of the figure, and nothing else", async () => {
     api.read.mockResolvedValue(refused("FORBIDDEN", "You cannot do that"));
 
-    const markup = await renderWidget();
+    const markup = await renderWidget(render);
 
     expect(markup).toContain("You cannot do that");
     expect(markup).toContain(CORRELATION_ID);
@@ -139,7 +215,27 @@ describe("what the widget renders", () => {
     // The frame is `DashboardWidget`'s, rendered once outside both boundaries.
     // A widget that carried its own copy of the heading would be a second
     // spelling for the loading, resolved and failed states to disagree over.
-    expect(await renderWidget()).not.toContain(TOTAL_RESIDENTS_TITLE);
+    expect(await renderWidget(render)).not.toContain(title);
+  });
+});
+
+describe("the widgets as a set", () => {
+  it("gives each figure its own endpoint", () => {
+    // One endpoint, one aggregate (`src/app/api/dashboard/payload.ts`). Two
+    // widgets sharing a path would be two cards showing one number.
+    const paths = WIDGETS.map(({ path }) => path);
+
+    expect(new Set(paths).size).toBe(paths.length);
+  });
+
+  it("gives each figure its own heading and its own sentence", () => {
+    // The slot draws these, so two widgets with one title would be two cards a
+    // reader cannot tell apart — and the page composes them by name.
+    const titles = WIDGETS.map(({ title }) => title);
+    const descriptions = WIDGETS.map(({ description }) => description);
+
+    expect(new Set(titles).size).toBe(titles.length);
+    expect(new Set(descriptions).size).toBe(descriptions.length);
   });
 });
 

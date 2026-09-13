@@ -1,6 +1,7 @@
 import type { Browser, BrowserContext } from "@playwright/test";
 
 import { DASHBOARD_FLAG } from "../../src/modules/dashboard/capability";
+import { DUPLICATE_DETECTION_FLAG } from "../../src/modules/duplicates/capability";
 import { RESIDENT_REGISTRY_FLAG } from "../../src/modules/residents/capability";
 
 import { expect, test } from "./fixtures/tenant";
@@ -13,16 +14,19 @@ import {
 } from "./fixtures/clerk-session";
 
 /**
- * Ticket #116 in a browser (PRD §33, §48, §50, §63, §85): the municipality
- * dashboard renders its figure, that figure opens the records it counted, and a
- * widget that fails shows its error while the rest of the page renders.
+ * Tickets #116 and #121 in a browser (PRD §33, §44, §47, §48, §50, §63, §85):
+ * the municipality dashboard renders its figures, each figure opens the records
+ * it counted, a widget that fails shows its error while the rest of the page
+ * renders, and a widget whose capability this municipality lacks is not on the
+ * page at all.
  *
- * Three claims, and each is one only a browser can make. The route handler's
+ * Four claims, and each is one only a browser can make. The route handlers'
  * own behaviour is `tests/integration/dashboard-metrics.test.ts`'s and is not
- * re-proved here; what this file is about is the *page* — that the figure
- * arrives on it over HTTP, that its link is one a browser can follow, and that
+ * re-proved here; what this file is about is the *page* — that the figures
+ * arrive on it over HTTP, that their links are ones a browser can follow, that
  * one widget's failure is contained to its own card while the header and every
- * sibling are already on screen.
+ * sibling are already on screen, and that withdrawing one widget's capability
+ * removes that card and leaves the rest of the page working.
  *
  * ## What it needs, and why the nightly run does not have it
  *
@@ -49,13 +53,16 @@ import {
  * front of you — finding or creating the user with the `clerk` CLI rather than
  * reusing an id that may have gone stale.
  *
- * **Both capabilities are written by this run and both are switched back off
- * afterwards.** `dashboard` because it is what is under test; `resident_registry`
- * because the figure's link lands on §50's list, and a 404 there would read as
- * a broken link rather than as a capability this run never enabled. Written
- * through §36's administration API and never by touching `feature_flags`: the
- * rows are the integration suite's subject, and what this proves is that the
- * administration surface, the evaluation, the route gate and the render agree.
+ * **Three capabilities are written by this run and all three are switched back
+ * off afterwards.** `dashboard` because it is what is under test;
+ * `resident_registry` because two figures' links land on §50's list, and a 404
+ * there would read as a broken link rather than as a capability this run never
+ * enabled; `duplicate_detection` because it is what decides whether the
+ * potential-duplicates widget is on the page at all (#121), and because the
+ * figure's link lands on §44's queue. Written through §36's administration API
+ * and never by touching `feature_flags`: the rows are the integration suite's
+ * subject, and what this proves is that the administration surface, the
+ * evaluation, the route gate and the render agree.
  */
 
 /**
@@ -66,9 +73,25 @@ import {
  */
 const CAPABILITY = DASHBOARD_FLAG;
 
+/**
+ * Everything this run switches on for the municipality under test. The
+ * dashboard itself, the registry two of its figures link at, and §44's
+ * detection — which gates the third widget and owns the queue it links at.
+ */
+const CAPABILITIES = [CAPABILITY, RESIDENT_REGISTRY_FLAG, DUPLICATE_DETECTION_FLAG];
+
 /** The gated surface, and what it must show once the capability is on. */
 const SURFACE = "/dashboard";
 const FIGURE = "Total residents";
+
+/**
+ * #121's two figures, by the headings a reader sees: one ungated and one behind
+ * `duplicate_detection`. Spelled here rather than imported, deliberately — the
+ * constants are the *page's* copy, and a test asserting on them would pass a
+ * rename that changed what is on screen.
+ */
+const ARCHIVED_FIGURE = "Archived records";
+const DUPLICATES_FIGURE = "Potential duplicates";
 
 /**
  * The probe that makes one widget throw — §48's counterpart to
@@ -95,8 +118,8 @@ test.describe("the municipality dashboard", () => {
    * tenant's pages are on different hostnames by design (§8.1, §21.4).
    */
   /**
-   * Serial, and that is about shared state rather than about speed: all three
-   * tests below switch capabilities on and off for the *same* municipality
+   * Serial, and that is about shared state rather than about speed: every test
+   * below switches capabilities on and off for the *same* municipality
    * through §36's administration API, and `fullyParallel` would let one test's
    * cleanup turn a flag off while another is still reading the surface behind
    * it. The tenant is one row; the tests have to queue for it.
@@ -107,29 +130,33 @@ test.describe("the municipality dashboard", () => {
   const session = config!;
 
   /**
-   * Switches both capabilities on for the municipality under test, hands the
-   * body the signed-in tenant context, and switches them off again afterwards.
+   * Switches this run's capabilities on for the municipality under test, hands
+   * the body the signed-in tenant context, and switches them off again
+   * afterwards.
    *
-   * Off afterwards, always: both default off for every municipality
-   * (CODING_STANDARDS 5.2), and a run that walked away leaving one switched on
-   * would have changed the environment it was only supposed to observe — the
-   * next run, or the next person to open the app, would inherit it.
+   * Off afterwards, always — including the ones `withheld` never turned on, so
+   * a previous run that failed mid-body cannot leave one enabled for the next.
+   * Every key defaults off for every municipality (CODING_STANDARDS 5.2), and a
+   * run that walked away leaving one switched on would have changed the
+   * environment it was only supposed to observe.
    */
   async function onTheDashboard(
     browser: Browser,
     body: (tenant: BrowserContext) => Promise<void>,
+    /** Capabilities to leave *off* for this run — #121's gating test uses it. */
+    withheld: readonly string[] = [],
   ): Promise<void> {
     const platform = await signedInAtPlatform(browser, session.actor);
 
     try {
       const municipalityId = await municipalityIdFor(platform, session.enabledHostname);
 
-      for (const key of [CAPABILITY, RESIDENT_REGISTRY_FLAG]) {
+      for (const key of CAPABILITIES) {
         await writeMunicipalityFlag(platform, {
           key,
           municipalityId,
           environment: session.environment,
-          enabled: true,
+          enabled: !withheld.includes(key),
         });
       }
 
@@ -140,7 +167,7 @@ test.describe("the municipality dashboard", () => {
       } finally {
         await tenant.close();
 
-        for (const key of [CAPABILITY, RESIDENT_REGISTRY_FLAG]) {
+        for (const key of CAPABILITIES) {
           await writeMunicipalityFlag(platform, {
             key,
             municipalityId,
@@ -183,6 +210,73 @@ test.describe("the municipality dashboard", () => {
       await page.waitForURL(/\/residents\?/);
       expect(new URL(page.url()).pathname).toBe("/residents");
     });
+  });
+
+  test("renders #121's two figures, each opening what it counted", async ({
+    browser,
+  }) => {
+    await onTheDashboard(browser, async (tenant) => {
+      const page = await tenant.newPage();
+
+      await page.goto(SURFACE);
+
+      // Both cards are there, beside the population figure, each with a
+      // number its own read returned.
+      await expect(page.getByText(ARCHIVED_FIGURE)).toBeVisible();
+      await expect(page.getByText(DUPLICATES_FIGURE)).toBeVisible();
+
+      const archived = page.getByRole("link", { name: /View archived records/ });
+
+      await expect(archived).toBeVisible();
+      await expect(archived).toContainText(/\d/);
+
+      const duplicates = page.getByRole("link", { name: /Review these pairs/ });
+
+      await expect(duplicates).toBeVisible();
+      await expect(duplicates).toContainText(/\d/);
+
+      // The archived figure opens §50's list filtered to §47's withdrawn
+      // records — the one deliberate lifecycle filter the list supports, and
+      // what a browser adds is that the filter survives the round trip.
+      await archived.click();
+      await page.waitForURL(/\/residents\?/);
+      expect(new URL(page.url()).searchParams.get("status")).toBe("ARCHIVED");
+
+      // And the duplicates figure opens §44's queue rather than the registry:
+      // a candidate is a pair, and the registry has no address for one.
+      await page.goto(SURFACE);
+      await page.getByRole("link", { name: /Review these pairs/ }).click();
+      await page.waitForURL(/\/duplicates/);
+      expect(new URL(page.url()).pathname).toBe("/duplicates");
+    });
+  });
+
+  test("omits the duplicates widget where detection is not adopted", async ({
+    browser,
+  }) => {
+    await onTheDashboard(
+      browser,
+      async (tenant) => {
+        const page = await tenant.newPage();
+        const response = await page.goto(SURFACE);
+
+        /*
+          §121's gating claim, in the only place the *rendered* page can settle
+          it. The dashboard is still a dashboard — 200, with the two ungated
+          figures on it — and the third card is absent rather than empty: no
+          heading, so nothing greyed out and nothing telling a reader to ask an
+          administrator (§33, §63).
+        */
+        expect(response?.status()).toBe(200);
+        await expect(page.getByText(FIGURE)).toBeVisible();
+        await expect(page.getByText(ARCHIVED_FIGURE)).toBeVisible();
+        await expect(page.getByText(DUPLICATES_FIGURE)).toHaveCount(0);
+        await expect(
+          page.getByRole("link", { name: /Review these pairs/ }),
+        ).toHaveCount(0);
+      },
+      [DUPLICATE_DETECTION_FLAG],
+    );
   });
 
   test("shows a failing widget's error while the rest of the page renders", async ({

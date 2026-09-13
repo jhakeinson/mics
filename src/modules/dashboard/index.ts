@@ -1,8 +1,18 @@
 /**
  * The dashboard module's public surface (PRD §66).
  *
- * One capability and one aggregate today; Phase 9 adds §48's other metrics
+ * One capability and two aggregates today; Phase 9 adds §48's other metrics
  * behind the same flag, and §49's barangay dashboard is the same figures again.
+ *
+ * **Not every §48 figure is an aggregate of this module's**, and §48's
+ * "Potential duplicates" is the first one that is not (#121). It counts §44's
+ * pending candidates, which is the set `/duplicates` lists — pairs, a status,
+ * and a scope written over two joined resident rows rather than over one — so
+ * it is `countPendingDuplicateCandidates` in `@/modules/duplicates`, beside the
+ * list it has to agree with. A copy here would be a second reading of "still
+ * awaiting a decision" for the figure and the queue to drift apart on, which is
+ * the one thing a figure must not do. What makes it a dashboard widget is the
+ * route and the card, not where the `count(*)` lives.
  *
  * What the shape of this barrel has to keep true is that a *widget* never
  * learns which dashboard it is on. Every aggregate below takes a
@@ -25,4 +35,4 @@
  * (CODING_STANDARDS 6.6).
  */
 export { DASHBOARD_FLAG } from "./capability";
-export { countResidentsInCirculation } from "./repository";
+export { countArchivedResidents, countResidentsInCirculation } from "./repository";

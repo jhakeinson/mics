@@ -4,10 +4,10 @@ import type { SchemaDatabase } from "@/db/client";
 import { residents } from "@/db/schema";
 import { actorScoped } from "@/db/tenant-scope";
 import type { ScopedRequestContext } from "@/lib/auth/tenant-request-context";
-import { residentsInCirculation } from "@/modules/residents";
+import { residentsArchived, residentsInCirculation } from "@/modules/residents";
 
 /**
- * §48's figures, as SQL (PRD §22.1, §47, §48, §61, §79, §82; #116).
+ * §48's figures, as SQL (PRD §22.1, §47, §48, §61, §79, §82; #116, #121).
  *
  * **An aggregate is a query, never a page of rows reduced afterwards**
  * (CODING_STANDARDS 4.7). A widget that fetched a municipality's residents to
@@ -34,14 +34,16 @@ import { residentsInCirculation } from "@/modules/residents";
  * taken too wide looks exactly like a count taken correctly. The type is what
  * makes that impossible to write by accident.
  *
- * **The lifecycle exclusion is the registry's own, imported rather than
- * restated** (`residentsInCirculation`). That is what makes a figure and the
- * list it links to unable to disagree: both are `actorScoped` over the same
- * fragment, so a record is out of both or out of neither.
+ * **Every lifecycle predicate here is the registry's own, imported rather than
+ * restated** — `residentsInCirculation` for the population, `residentsArchived`
+ * for §47's withdrawn records. That is what makes a figure and the list it
+ * links to unable to disagree: both are `actorScoped` over the same fragment,
+ * so a record is out of both or out of neither.
  *
- * The fragment is two conditions and it is worth being exact about which does
- * what. `residentInCirculation` is what drops §44's merged records — `MERGED`
- * is the one state `RESIDENT_STATUS_IN_CIRCULATION` classifies as out. §47's
+ * `residentsInCirculation` is two conditions and it is worth being exact about
+ * which does what. `residentInCirculation` is what drops §44's merged records
+ * — `MERGED` is the one state `RESIDENT_STATUS_IN_CIRCULATION` classifies as
+ * out. §47's
  * *archived* records leave through the other condition, `deleted_at is null`,
  * because §47's archive **is** the soft delete: `markResidentArchived` writes
  * the status and the timestamp in one transaction, and `residentLifecycle`'s
@@ -53,7 +55,9 @@ import { residentsInCirculation } from "@/modules/residents";
  * It is also the predicate
  * `residents_municipality_id_barangay_id_in_circulation_idx` is partial on, so
  * the count is answered from that index rather than from a scan of the table
- * (#80, #81).
+ * (#80, #81). `residentsArchived` is one condition and needs no such care — the
+ * status alone, because §47's archived record *is* the soft-deleted one, so a
+ * `deleted_at is null` beside it would be a predicate that can never match.
  */
 
 /**
@@ -77,6 +81,45 @@ export async function countResidentsInCirculation(
     // condition can only narrow inside `actorScoped`'s predicate, never widen
     // past it (§61, CODING_STANDARDS 1.2).
     .where(actorScoped(context, residents, residentsInCirculation()));
+
+  return Number(counted?.total ?? 0);
+}
+
+/**
+ * How many records this caller's scope has archived (§47, §48; #121).
+ *
+ * §48's "Archived records", and the same arrangement as the figure above with
+ * one predicate swapped: `actorScoped` decides *whose*, and the registry's own
+ * `residentsArchived` decides *which*. So a barangay clerk's card is their
+ * barangay's backlog of withdrawn records and a municipal reader's is the
+ * municipality's, with nothing in the request choosing between them.
+ *
+ * **Not the complement of the figure above.** §44's merged records are out of
+ * circulation and are not archived, so the two numbers do not add up to the
+ * table's row count — deliberately. A record somebody filed away and a record a
+ * duplicate review absorbed are different events with different remedies (§47's
+ * restore, §53's merge), and a figure that conflated them would send a reader
+ * to the wrong screen.
+ *
+ * **The predicate deliberately does not exclude the soft-deleted**, because
+ * §47's archive *is* the soft delete; `residentsArchived` argues it, and this
+ * composes that rather than restating it. That is what makes this figure and
+ * the list `archivedResidentsHref` opens count the same rows — §52's `ARCHIVED`
+ * filter is the same fragment (`residentLifecycle`).
+ *
+ * Ungated beyond the dashboard's own capability, and that is #121's decision
+ * rather than an omission: every tenant archives, §47's soft delete shipped for
+ * all of them, and a flag that is on everywhere is a switch nobody will ever
+ * throw.
+ */
+export async function countArchivedResidents(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+): Promise<number> {
+  const [counted] = await db
+    .select({ total: count() })
+    .from(residents)
+    .where(actorScoped(context, residents, residentsArchived()));
 
   return Number(counted?.total ?? 0);
 }

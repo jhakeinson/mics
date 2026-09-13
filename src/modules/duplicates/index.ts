@@ -42,6 +42,7 @@
 export { DUPLICATE_DETECTION_FLAG } from "./capability";
 export { detectDuplicates, type DuplicateDetectionSubject } from "./detection";
 export {
+  countPendingDuplicateCandidates,
   findDuplicateCandidate,
   listDuplicateCandidates,
   listDuplicateMerges,

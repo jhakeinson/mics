@@ -743,13 +743,7 @@ async function listCandidatesWithStatus(
   query: DuplicateQueueQuery,
   status: DuplicateCandidateStatus,
 ): Promise<DuplicateCandidatePage> {
-  const where = tenantOwned(
-    context,
-    duplicateCandidates,
-    eq(duplicateCandidates.status, status),
-    pairInCirculation(),
-    pairWithinScope(context),
-  );
+  const where = candidatesWithStatus(context, status);
   const limit = Math.min(query.limit, MAX_DUPLICATE_QUEUE_PAGE_SIZE);
 
   const [rows, [counted]] = await Promise.all([
@@ -778,6 +772,74 @@ async function listCandidatesWithStatus(
     limit,
     offset: query.offset,
   };
+}
+
+/**
+ * §48's "Potential duplicates": how many pairs are still waiting on somebody's
+ * judgement (§44, §48, §82; #121).
+ *
+ * **The figure the review queue's own total is**, and that is the whole reason
+ * this is here rather than in `@/modules/dashboard` with the registry's
+ * figures. A candidate carries no `barangay_id` — it is about two records that
+ * may be in two barangays — so "the pairs this reader reaches" is
+ * `pairWithinScope` over two joined resident rows, and "still awaiting a
+ * decision" is `PENDING` *plus* `pairInCirculation`: a pair one of whose
+ * records has since been archived, soft-deleted or merged is off the queue
+ * (§47, §53) and is not work anybody is waiting to do. A count written beside
+ * the dashboard's would be a second reading of both, and the day they drifted
+ * the card would say seven and the queue would show six.
+ *
+ * It cannot drift, because the predicate is `candidatesWithStatus` — the same
+ * call `listDuplicateCandidates` composes its page and its total from, reached
+ * with the same status constant.
+ *
+ * **`count(*)` and not a page fetched and measured** (CODING_STANDARDS 4.7).
+ * The two resident joins are the scope's and the lifecycle's and are therefore
+ * in the count; the two barangay joins are not, because they supply names for
+ * cards and narrow nothing.
+ *
+ * A separate function from the page rather than `listDuplicateCandidates(…).total`,
+ * for the reason the widget exists: a figure that fetched twenty candidate rows
+ * with four joins to render one integer would pull a reviewer's whole backlog
+ * through the process on every dashboard load, and hand this caller pair
+ * details the card never shows (§73).
+ */
+export async function countPendingDuplicateCandidates(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+): Promise<number> {
+  const [counted] = await db
+    .select({ total: count() })
+    .from(duplicateCandidates)
+    .innerJoin(residentA, RESIDENT_A_JOIN)
+    .innerJoin(residentB, RESIDENT_B_JOIN)
+    .where(candidatesWithStatus(context, DUPLICATE_CANDIDATE_PENDING));
+
+  return Number(counted?.total ?? 0);
+}
+
+/**
+ * *Which* candidates a reader reaches at a given stage — the tenant, the
+ * status, both records still in the register, and the pair inside this actor's
+ * scope.
+ *
+ * One function so the queue's page, the queue's total and §48's figure are one
+ * predicate rather than three that agree today (#95, #96, #121). It takes the
+ * status as a parameter for `listCandidatesWithStatus`'s reason and with the
+ * same bound: it is private, so what a caller may reach is still settled by
+ * which exported function the route called.
+ */
+function candidatesWithStatus(
+  context: ScopedRequestContext,
+  status: DuplicateCandidateStatus,
+): SQL {
+  return tenantOwned(
+    context,
+    duplicateCandidates,
+    eq(duplicateCandidates.status, status),
+    pairInCirculation(),
+    pairWithinScope(context),
+  );
 }
 
 /**

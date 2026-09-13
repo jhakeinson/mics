@@ -19,10 +19,10 @@ import {
  * here through that tag alone. A behavioural test shaped as "write, then read,
  * and observe the new value" therefore passes with the section list and without
  * it, and proves nothing about the declaration. What can regress is the
- * declaration itself — a seventh mutation added later that names `residents`
- * alone — and the only seam that can catch that is the spelling at the call
- * site. The integration suite asserts the tags each of these handlers actually
- * emits; this asserts that the list is complete.
+ * declaration itself — a mutation added later that names `residents` alone —
+ * and the only seam that can catch that is the spelling at the call site. The
+ * integration suite asserts the tags each of these handlers actually emits;
+ * this asserts that the list is complete.
  *
  * The failure it exists to prevent is silent: a missed write site produces no
  * error and no failing test, only a dashboard that sometimes disagrees with the
@@ -92,8 +92,10 @@ const sectionsAt = (path: string): string[][] =>
 
 /**
  * The writes that can move a figure the dashboard shows, and the sections each
- * one declares. Every resident mutation that exists today, plus the one setting
- * whose change re-derives a figure without writing a resident row.
+ * one declares. Every resident mutation that exists today, plus the two writes
+ * that move a figure without touching a resident row: §44's decision, which
+ * settles a pair the potential-duplicates figure was counting, and §40's
+ * thresholds, which re-derive every age group.
  *
  * Named one by one rather than asserted as a pattern over the directory: the
  * point of #113 is that the section is something each write *declares*, so a
@@ -128,7 +130,22 @@ const DASHBOARD_WRITES: { mutation: string; path: string; sections: TenantCacheS
     sections: ["residents", "duplicates", "dashboard"],
   },
   {
-    // The one write here that touches no resident row. §40's age group is
+    /*
+      §44's decision, which settles a pair and takes it off the review queue.
+      It writes no resident row either, and it is here because §48's
+      potential-duplicates figure counts exactly the pairs still waiting
+      (#121): the queue's section so the list stops showing the pair, the
+      dashboard's so the number beside it moves with it.
+
+      #113 left this entry in the second list on purpose, naming it as the gap
+      the widget's ticket would close. This is that ticket.
+    */
+    mutation: "duplicate decision",
+    path: "src/app/api/duplicates/[id]/decision/route.ts",
+    sections: ["duplicates", "dashboard"],
+  },
+  {
+    // The other write here that touches no resident row. §40's age group is
     // derived from these two numbers on the way out (ADR-0020), so changing
     // them moves every age-group figure with nothing in the registry to show.
     mutation: "classification thresholds",
@@ -143,11 +160,11 @@ const DASHBOARD_WRITES: { mutation: string; path: string; sections: TenantCacheS
  *
  * A record of what is declared today, deliberately *not* a claim that none of
  * these can move a figure. #113 is scoped to the resident mutations and to the
- * threshold change; two entries here are known to reach §48's metrics and are
- * left for the ticket that builds the widget reading them:
+ * threshold change, and it named two entries here as known to reach §48's
+ * metrics and left for the ticket that builds the widget reading them. One of
+ * the two has since moved into the table above — `duplicates/[id]/decision`,
+ * when #121 built §48's potential-duplicates figure. What is left is:
  *
- * - `duplicates/[id]/decision` settles a pair, which is §48's "Potential
- *   duplicates". It names `["duplicates"]` and so declares no `dashboard`.
  * - `barangays` and `barangays/[id]/status` move §48's "Barangays" count and
  *   the population-by-barangay breakdown. They name no section at all, so
  *   ADR-0004's tenant-wide flush already reaches a dashboard read — which is
@@ -164,7 +181,6 @@ const OTHER_TENANT_WRITES = [
   "src/app/api/barangays/[id]/status/route.ts",
   "src/app/api/branding/route.ts",
   "src/app/api/branding/assets/route.ts",
-  "src/app/api/duplicates/[id]/decision/route.ts",
   "src/app/api/settings/duplicate-scoring/route.ts",
   "src/app/api/users/[id]/route.ts",
   "src/app/api/users/[id]/status/route.ts",

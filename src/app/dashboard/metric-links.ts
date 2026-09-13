@@ -2,6 +2,8 @@ import { residentListParams } from "@/app/residents/query";
 import {
   residentListQuery,
   withoutResidentFilters,
+  type ResidentListQuery,
+  type ResidentListStatus,
 } from "@/modules/residents/list-contract";
 
 /**
@@ -32,15 +34,37 @@ import {
  * barangay's rows because the repository narrowed them, not because the address
  * said so.
  *
- * One function, because there is one figure. §48's other metrics arrive with
- * their own tickets and their own filters, and each will be a function here
- * beside this one — an address builder taking an arbitrary bag of filters would
- * be generality this ticket has no caller for, and the wrong shape to guess at
- * before a second figure exists to shape it.
+ * **One function per figure, named after the figure.** §48's other metrics
+ * arrive with their own tickets and their own filters, and each is a function
+ * here beside these — an address builder taking an arbitrary bag of filters
+ * would be generality no caller has asked for, and #116 removed one that had
+ * exactly one caller passing nothing. What the three share is
+ * `unfilteredResidentList` below, which is a *base* rather than a parameterised
+ * builder: the filter each figure applies is spelled in its own function, where
+ * a reader comparing it to the aggregate behind the figure can see both.
+ *
+ * **Not every figure links at §50's list**, and `potentialDuplicatesHref` is
+ * where that stops being true (#121). A duplicate candidate is a pair, and the
+ * registry has no address for one; the destination is §44's own queue, and the
+ * argument above still governs — the link is written in the vocabulary that
+ * screen parses, which for a queue with no filters is the bare path.
  */
 
-/** §50's list, which every figure here is a count of some slice of. */
+/** §50's list, which most figures here are a count of some slice of. */
 const RESIDENT_LIST_PATH = "/residents";
+
+/** §44's review queue, which the one figure that is not counts the whole of. */
+const DUPLICATE_QUEUE_PATH = "/duplicates";
+
+/**
+ * §52's archived state, checked against the contract's own closed set — see
+ * `archivedResidentsHref`.
+ *
+ * `satisfies` and not a bare string: `RESIDENT_LIST_STATUSES` is what §50's
+ * list parses, so a state dropped from it is a type error here rather than a
+ * link that quietly stops filtering and opens the whole registry.
+ */
+const ARCHIVED = "ARCHIVED" satisfies ResidentListStatus;
 
 /**
  * §48's total residents: the registry with no filter at all.
@@ -65,7 +89,74 @@ const RESIDENT_LIST_PATH = "/residents";
  * clicked a number gets the list as they would have got it from a navigation.
  */
 export function totalResidentsHref(): string {
-  const unfiltered = withoutResidentFilters(residentListQuery.parse({}));
+  return `${RESIDENT_LIST_PATH}${residentListParams(unfilteredResidentList())}`;
+}
 
-  return `${RESIDENT_LIST_PATH}${residentListParams(unfiltered)}`;
+/**
+ * §48's archived records: the registry filtered to §47's withdrawn ones (#121).
+ *
+ * **The one deliberate lifecycle filter the list supports**, and the value is
+ * held to the contract's closed set rather than merely spelled: `ARCHIVED`
+ * above is `satisfies ResidentListStatus`, so a state §52 stops offering is a
+ * compile error here instead of an address whose filter the list silently drops
+ * — which would leave this figure linking at the whole registry.
+ *
+ * Every *other* filter is cleared first, for the reason above — so what this
+ * opens is the whole archive this reader can reach, at the ordinary first page,
+ * and a filter §52 grows later cannot start narrowing it unnoticed.
+ *
+ * The agreement with the figure beside it is the same construction the total's
+ * is, one arm along: §52's `ARCHIVED` filter is `residentLifecycle("ARCHIVED")`,
+ * which *is* `residentsArchived()` — the fragment `countArchivedResidents`
+ * composes with `actorScoped`. In particular neither side excludes the
+ * soft-deleted, because §47's archived record *is* the soft-deleted one; a link
+ * that had tried to be careful about `deleted_at` would open a page that can
+ * never hold a row.
+ */
+export function archivedResidentsHref(): string {
+  return `${RESIDENT_LIST_PATH}${residentListParams({
+    ...unfilteredResidentList(),
+    status: ARCHIVED,
+  })}`;
+}
+
+/**
+ * §48's potential duplicates: §44's review queue (#121).
+ *
+ * **A path and no query string, which is this file's argument reaching its
+ * limit rather than an exception to it.** The rule is that a figure links in
+ * the vocabulary its destination already parses, so the number and the page
+ * cannot disagree about *which* records. §44's queue has no filter vocabulary
+ * to write in — `duplicateQueueQuery` is a window and nothing else, because the
+ * queue *is* the filter — so "the pairs still awaiting a decision" is the whole
+ * of what that address means, and the figure counts exactly it
+ * (`countPendingDuplicateCandidates`). There is nothing left for a parameter to
+ * say.
+ *
+ * The window in particular is deliberately not written: the contract's every
+ * field carries its own fallback, so the bare path *is* the first page, and
+ * spelling `?limit=20` would make a figure's link differ in text from the same
+ * page reached by a navigation while meaning the same thing.
+ *
+ * Not §50's list, and that is the distinction worth naming: a duplicate
+ * candidate is a pair, and the registry has no address for one. A figure that
+ * linked at the residents table would land a reader on rows they would then
+ * have to match up by eye — which is the work §44's queue exists to have
+ * already done.
+ */
+export function potentialDuplicatesHref(): string {
+  return DUPLICATE_QUEUE_PATH;
+}
+
+/**
+ * §50's first page with every §52 filter cleared — the base each address above
+ * narrows from.
+ *
+ * Cleared rather than assumed empty, and walked from the contract's own field
+ * list (`withoutResidentFilters`), so a filter §52 grows in a later ticket — or
+ * one the contract ever defaults to a value — cannot start narrowing any of
+ * these addresses without anybody noticing.
+ */
+function unfilteredResidentList(): ResidentListQuery {
+  return withoutResidentFilters(residentListQuery.parse({}));
 }

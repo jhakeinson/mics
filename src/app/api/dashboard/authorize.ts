@@ -6,6 +6,7 @@ import {
 } from "@/lib/auth/tenant-request-context";
 import { hasPermission, requirePermission } from "@/lib/authorization/permissions";
 import { DASHBOARD_FLAG } from "@/modules/dashboard";
+import { DUPLICATE_DETECTION_FLAG } from "@/modules/duplicates";
 import { requireFeature } from "@/modules/feature-flags";
 
 /**
@@ -55,6 +56,61 @@ export async function requireDashboardReader(
   const scoped = requireScope(tenant);
 
   await requireFeature(tenant, DASHBOARD_FLAG);
+
+  return scoped;
+}
+
+/**
+ * What §48's potential-duplicates figure requires on top of that (PRD §21.3,
+ * §33, §44, §48; ADR-0013; #121).
+ *
+ * **Its own function beside `requireDashboardReader` rather than a widening of
+ * it**, which is what that function's docstring said the day a widget needed a
+ * different permission would look like. Every other widget on this page counts
+ * residents; this one counts §44's candidates, and both halves of what governs
+ * them are the queue's rather than the dashboard's.
+ *
+ * **Two permissions, and each answers a question the other does not.**
+ * `org:report:read` is *may this actor read figures about this municipality at
+ * all* — the question the page itself was answered on, and the one every card
+ * in the grid is behind. `org:duplicate:read` is *may they read §44's
+ * candidates*, and the figure is a fact about exactly the rows `/api/duplicates`
+ * discloses: "seven pairs are waiting" is a smaller disclosure than the pairs
+ * themselves, but it is a disclosure *of* them, and the key §21.3 put in front
+ * of the queue is the one that governs it. Requiring both refuses nobody the
+ * matrix means to allow — all four roles holding either hold the other
+ * (`src/lib/authorization/role-matrix.ts`) — so this is the rule stated
+ * structurally rather than resting on that coincidence, exactly as
+ * `requireDuplicateMerger` requires §73's contact grant beside its own.
+ *
+ * **Two capabilities, and both last** (§33, ADR-0013, CODING_STANDARDS 1.5).
+ * `dashboard` decides whether this municipality has a dashboard at all;
+ * `duplicate_detection` decides whether it hunts for duplicates, and a tenant
+ * that does not has no candidate rows for a figure to be about — which is why
+ * #121 gates the widget on it rather than showing a permanent zero that reads
+ * as "no duplicates" instead of "not looking". Both are asked after the
+ * permissions, so an actor holding neither key is refused identically whether
+ * either flag is on or off, and turning `duplicate_detection` on hands nobody
+ * anything: that 403 is the proof the flag granted nothing.
+ *
+ * The order between the two gates is deliberate and is not arbitrary either.
+ * `dashboard` first, because the surface the caller is on is what a refusal
+ * should be about: a municipality without the dashboard answers the same 404
+ * here as it does for every other widget, rather than one naming a capability
+ * its staff have never been offered.
+ */
+export async function requireDashboardDuplicateReader(
+  context: RequestContext,
+): Promise<ScopedRequestContext> {
+  const tenant = requireTenant(context);
+
+  requirePermission(tenant, "org:report:read");
+  requirePermission(tenant, "org:duplicate:read");
+
+  const scoped = requireScope(tenant);
+
+  await requireFeature(tenant, DASHBOARD_FLAG);
+  await requireFeature(tenant, DUPLICATE_DETECTION_FLAG);
 
   return scoped;
 }

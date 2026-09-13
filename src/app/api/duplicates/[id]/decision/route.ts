@@ -72,10 +72,22 @@ export const POST = apiRoute(
       throw missingDuplicateCandidate(id);
     }
 
-    // After the transaction, as the registry's writes are. The `duplicates`
-    // section plus ADR-0004's tenant-wide tag, so the queue stops listing the
-    // pair — and nothing narrower, because a decision changes no resident.
-    revalidateTenantCache(scoped, ["duplicates"]);
+    /*
+      After the transaction, as the registry's writes are. The `duplicates`
+      section so the queue stops listing the pair, and `dashboard` because
+      §48's potential-duplicates figure counts exactly the pairs this decision
+      just took off it (#113, #121) — settling one has to move the number, and
+      the section is what a widget's cached read is tagged with. Still nothing
+      narrower: a decision changes no resident, so the registry's own section
+      is deliberately not named.
+
+      `dashboard` is named although ADR-0004's tenant-wide tag would reach the
+      widget anyway. The section is a *declaration* of which figures a write
+      can move, pinned by `tests/unit/dashboard-invalidation.test.ts`, and a
+      write that leant on the tenant-wide flush instead would be one nobody
+      could find the day that flush is narrowed.
+    */
+    revalidateTenantCache(scoped, ["duplicates", "dashboard"]);
 
     // The decided candidate rather than an empty body: the screen that sent
     // this needs to be able to say which pair left the queue, and the payload
