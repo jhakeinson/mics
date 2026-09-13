@@ -116,6 +116,28 @@ describe("the preview", () => {
     );
   });
 
+  it("promises no chart colour, because the emitter delivers none (ADR-0025)", () => {
+    const rendered = markup(TYPED);
+
+    // Both halves matter: the preview must not declare a token the layout
+    // will not, and must not tell the administrator in words that it will.
+    for (const series of [1, 2, 3, 4, 5]) {
+      expect(rendered).not.toContain(`--chart-${series}:`);
+    }
+    expect(rendered).toContain("they keep the platform");
+  });
+
+  it("says the same thing about charts while the palette is refused", () => {
+    // The sentence describes what the three colours paint, not what the sample
+    // is currently painted in, so it has to stay true in the state where the
+    // sample is entirely on the platform theme — otherwise the two notes
+    // contradict each other.
+    const refused = markup({ ...TYPED, accentColor: "" });
+
+    expect(refused).toContain("they keep the platform");
+    expect(refused).toContain("Showing the platform");
+  });
+
   it("says why it is showing the platform's colours instead of the municipality's", () => {
     // Silently painting the platform theme would read as the editor ignoring
     // what was typed (stories 6, 7).

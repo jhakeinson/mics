@@ -56,8 +56,21 @@ export function BrandingPreview({
           * the editor, and a heading here would join the editor's own outline.
           */}
         <p className="text-lg font-semibold">Residents</p>
+        {/*
+          * Names the exception rather than claiming every surface, because the
+          * emitter does not keep that promise: `--chart-*` is outside the token
+          * contract by decision (ADR-0025), so a chart on this municipality's
+          * dashboard is in the platform's series colours. An administrator who
+          * reads "every surface" here reports that as a bug later.
+          *
+          * Phrased as what the three colours paint rather than what this sample
+          * is currently painted in, so it stays true in the refused-palette
+          * state below, where nothing here is in the municipality's colours.
+          */}
         <p className="text-sm text-muted-foreground">
-          Every surface a staff member reads is painted from these three colours.
+          Pages, panels, buttons and links are what these three colours paint. Charts are
+          not: they keep the platform&rsquo;s own series colours, so the categories in one
+          stay distinguishable from each other.
         </p>
         <div className="flex flex-wrap items-center gap-2">
           <Button type="button" disabled>
