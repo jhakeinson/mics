@@ -54,6 +54,35 @@ describe("emitting a tenant's palette as token declarations", () => {
     );
   });
 
+  // ADR-0025. The test above proves the emitted set *is* the contract, which
+  // makes this one redundant only for as long as nobody adds `--chart-*` to
+  // `DESIGN_TOKEN_NAMES` — and the whole point of the ADR is that somebody
+  // will want to. Naming the five here means that edit fails against a test
+  // citing the decision, rather than passing because the emitter was widened
+  // to match.
+  it.each(["chart-1", "chart-2", "chart-3", "chart-4", "chart-5"])(
+    "leaves --%s on the platform theme, because charts are not tenant-scoped",
+    (token) => {
+      expect(declarationsOf(READABLE_PALETTE)).not.toHaveProperty(`--${token}`);
+      expect(DESIGN_TOKEN_NAMES).not.toContain(token);
+      // Still the platform theme's, so the chart has colours at all.
+      expect(declaredToken(":root", token)).toBeDefined();
+    },
+  );
+
+  // The other half of the exclusion, and deliberately weaker. `--sidebar-*` is
+  // out provisionally rather than by decision (ADR-0025): no component renders
+  // it yet. So this pins today's emitted set and nothing about tomorrow's —
+  // the phase that builds the navigation shell rewrites this line alongside
+  // the emitter, which is the ADR working rather than a breach of it.
+  it("emits no --sidebar-* token while MICS has no navigation shell", () => {
+    expect(
+      Object.keys(declarationsOf(READABLE_PALETTE)).filter((token) =>
+        token.startsWith("--sidebar"),
+      ),
+    ).toEqual([]);
+  });
+
   it("declares every token as an oklch value", () => {
     for (const value of Object.values(declarationsOf(READABLE_PALETTE))) {
       expect(value).toMatch(/^oklch\([0-9. ]+\)$/);
