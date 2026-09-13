@@ -1,6 +1,7 @@
 import type { Browser, BrowserContext, Locator } from "@playwright/test";
 
 import { DASHBOARD_FLAG } from "../../src/modules/dashboard/capability";
+import { DUPLICATE_DETECTION_FLAG } from "../../src/modules/duplicates/capability";
 import { RESIDENT_REGISTRY_FLAG } from "../../src/modules/residents/capability";
 
 import { expect, test } from "./fixtures/tenant";
@@ -73,6 +74,10 @@ import {
  */
 const CAPABILITY = DASHBOARD_FLAG;
 
+const CAPABILITIES = [CAPABILITY, RESIDENT_REGISTRY_FLAG, DUPLICATE_DETECTION_FLAG];
+
+/** The gated surface, and what it must show once the capability is on. */
+
 /** The gated surface, and what it must show once the capability is on. */
 const SURFACE = "/dashboard";
 const FIGURE = "Total residents";
@@ -125,6 +130,15 @@ const RECENTLY_UPDATED = "Recently updated";
  * thing observed to survive it. */
 const FAILING_ACTIVITY_WIDGET = `${SURFACE}?fail=new-registrations`;
 
+/**
+ * #121's two figures, by the headings a reader sees: one ungated and one behind
+ * `duplicate_detection`. Spelled here rather than imported, deliberately — the
+ * constants are the *page's* copy, and a test asserting on them would pass a
+ * rename that changed what is on screen.
+ */
+const ARCHIVED_FIGURE = "Archived records";
+const DUPLICATES_FIGURE = "Potential duplicates";
+
 const config = clerkSessionConfig(process.env);
 
 test.describe("the municipality dashboard", () => {
@@ -166,18 +180,20 @@ test.describe("the municipality dashboard", () => {
   async function onTheDashboard(
     browser: Browser,
     body: (tenant: BrowserContext) => Promise<void>,
+    /** Capabilities to leave *off* for this run - #121's gating test uses it. */
+    withheld: readonly string[] = [],
   ): Promise<void> {
     const platform = await signedInAtPlatform(browser, session.actor);
 
     try {
       const municipalityId = await municipalityIdFor(platform, session.enabledHostname);
 
-      for (const key of [CAPABILITY, RESIDENT_REGISTRY_FLAG]) {
+      for (const key of CAPABILITIES) {
         await writeMunicipalityFlag(platform, {
           key,
           municipalityId,
           environment: session.environment,
-          enabled: true,
+          enabled: !withheld.includes(key),
         });
       }
 
@@ -188,7 +204,7 @@ test.describe("the municipality dashboard", () => {
       } finally {
         await tenant.close();
 
-        for (const key of [CAPABILITY, RESIDENT_REGISTRY_FLAG]) {
+        for (const key of CAPABILITIES) {
           await writeMunicipalityFlag(platform, {
             key,
             municipalityId,
@@ -440,6 +456,73 @@ test.describe("the municipality dashboard", () => {
       await expect(page.getByRole("link", { name: /View these residents/ })).toBeVisible();
       await expect(page.getByRole("link", { name: /^Updated / })).toBeVisible();
     });
+  });
+
+  test("renders #121's two figures, each opening what it counted", async ({
+    browser,
+  }) => {
+    await onTheDashboard(browser, async (tenant) => {
+      const page = await tenant.newPage();
+
+      await page.goto(SURFACE);
+
+      // Both cards are there, beside the population figure, each with a
+      // number its own read returned.
+      await expect(page.getByText(ARCHIVED_FIGURE)).toBeVisible();
+      await expect(page.getByText(DUPLICATES_FIGURE)).toBeVisible();
+
+      const archived = page.getByRole("link", { name: /View archived records/ });
+
+      await expect(archived).toBeVisible();
+      await expect(archived).toContainText(/\d/);
+
+      const duplicates = page.getByRole("link", { name: /Review these pairs/ });
+
+      await expect(duplicates).toBeVisible();
+      await expect(duplicates).toContainText(/\d/);
+
+      // The archived figure opens §50's list filtered to §47's withdrawn
+      // records — the one deliberate lifecycle filter the list supports, and
+      // what a browser adds is that the filter survives the round trip.
+      await archived.click();
+      await page.waitForURL(/\/residents\?/);
+      expect(new URL(page.url()).searchParams.get("status")).toBe("ARCHIVED");
+
+      // And the duplicates figure opens §44's queue rather than the registry:
+      // a candidate is a pair, and the registry has no address for one.
+      await page.goto(SURFACE);
+      await page.getByRole("link", { name: /Review these pairs/ }).click();
+      await page.waitForURL(/\/duplicates/);
+      expect(new URL(page.url()).pathname).toBe("/duplicates");
+    });
+  });
+
+  test("omits the duplicates widget where detection is not adopted", async ({
+    browser,
+  }) => {
+    await onTheDashboard(
+      browser,
+      async (tenant) => {
+        const page = await tenant.newPage();
+        const response = await page.goto(SURFACE);
+
+        /*
+          §121's gating claim, in the only place the *rendered* page can settle
+          it. The dashboard is still a dashboard — 200, with the two ungated
+          figures on it — and the third card is absent rather than empty: no
+          heading, so nothing greyed out and nothing telling a reader to ask an
+          administrator (§33, §63).
+        */
+        expect(response?.status()).toBe(200);
+        await expect(page.getByText(FIGURE)).toBeVisible();
+        await expect(page.getByText(ARCHIVED_FIGURE)).toBeVisible();
+        await expect(page.getByText(DUPLICATES_FIGURE)).toHaveCount(0);
+        await expect(
+          page.getByRole("link", { name: /Review these pairs/ }),
+        ).toHaveCount(0);
+      },
+      [DUPLICATE_DETECTION_FLAG],
+    );
   });
 
   test("shows a failing widget's error while the rest of the page renders", async ({

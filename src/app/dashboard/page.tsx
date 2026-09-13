@@ -34,6 +34,18 @@ import {
   RecentlyUpdatedWidget,
 } from "./recent-activity";
 import {
+  ARCHIVED_RESIDENTS_DESCRIPTION,
+  ARCHIVED_RESIDENTS_PROBE,
+  ARCHIVED_RESIDENTS_TITLE,
+  ArchivedResidentsWidget,
+} from "./archived-residents";
+import {
+  POTENTIAL_DUPLICATES_DESCRIPTION,
+  POTENTIAL_DUPLICATES_PROBE,
+  POTENTIAL_DUPLICATES_TITLE,
+  PotentialDuplicatesWidget,
+} from "./potential-duplicates";
+import {
   TOTAL_RESIDENTS_DESCRIPTION,
   TOTAL_RESIDENTS_PROBE,
   TOTAL_RESIDENTS_TITLE,
@@ -58,6 +70,15 @@ export const metadata: Metadata = {
  * than as an empty page or a greyed-out card (§33, §63, `./access.ts`). The
  * gate is asked before the permission here and after it in the route handlers,
  * and both orders are deliberate — that file says why.
+ *
+ * **A widget may carry a capability of its own, and one does** (ticket 121).
+ * §48's potential duplicates is gated on `duplicate_detection`, because a
+ * municipality that has not adopted detection raises no candidates and a zero
+ * would read as *no duplicates* rather than *not looking*; with the flag off
+ * the card is not rendered at all. §48's archived records carries no flag,
+ * because every tenant archives and a switch that is on everywhere is one
+ * nobody will ever throw — so the two widgets are gated differently, and no new
+ * key was added to the registry for either.
  *
  * **The page composes widgets and resolves nothing.** It has no `await` on a
  * figure and no data of its own: each `DashboardWidget` holds an async server
@@ -184,6 +205,38 @@ export default async function DashboardPage({ searchParams }: PageProps<"/dashbo
         >
           <RecentlyUpdatedWidget />
         </DashboardWidget>
+
+        <DashboardWidget
+          title={ARCHIVED_RESIDENTS_TITLE}
+          description={ARCHIVED_RESIDENTS_DESCRIPTION}
+          failing={fail === ARCHIVED_RESIDENTS_PROBE}
+        >
+          <ArchivedResidentsWidget />
+        </DashboardWidget>
+
+        {/*
+          Absent rather than empty, and absent *here* rather than inside the
+          widget: a municipality without `duplicate_detection` raises no
+          candidates, so a figure would be a permanent zero reading as "no
+          duplicates" instead of "not looking" (§33, §63, `./access.ts`). No
+          card, no heading and no skeleton are sent — a widget that rendered
+          its own absence would already have sent the frame around it, which
+          is the state §63 rules out.
+
+          The flag grants nothing: `/api/dashboard/potential-duplicates`
+          requires §21.3's two keys on its own account and refuses a caller
+          without them whether or not this branch was taken
+          (CODING_STANDARDS 1.5, 1.6).
+        */}
+        {access.hasDuplicateDetection ? (
+          <DashboardWidget
+            title={POTENTIAL_DUPLICATES_TITLE}
+            description={POTENTIAL_DUPLICATES_DESCRIPTION}
+            failing={fail === POTENTIAL_DUPLICATES_PROBE}
+          >
+            <PotentialDuplicatesWidget />
+          </DashboardWidget>
+        ) : null}
       </div>
     </main>
   );

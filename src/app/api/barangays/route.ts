@@ -62,10 +62,13 @@ export const POST = apiRoute(async (context, request) => {
   const barangay = await createBarangay(tenant, transactionalDb(), input);
 
   // After the transaction, not before: a rollback must leave the cached reads
-  // describing the rows that are actually there. The tenant-wide flush, because
-  // the roster is not one of ADR-0004's declared sections and a barangay is
-  // named by screens beyond this one.
-  revalidateTenantCache(tenant);
+  // describing the rows that are actually there. The tenant-wide flush as well
+  // as the section, because the roster is not one of ADR-0004's declared
+  // sections and a barangay is named by screens beyond this one — and
+  // `dashboard` because §48 counts the active barangays and charts the
+  // population of every one of them, so a barangay created here is a figure
+  // and a bar at zero (#118).
+  revalidateTenantCache(tenant, ["dashboard"]);
 
   return apiSuccess<BarangayPayload>(barangayPayload(barangay), {
     status: 201,

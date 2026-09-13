@@ -5,12 +5,13 @@ import type { RecentActivityWindow } from "@/modules/dashboard/recent-activity";
 import {
   residentListQuery,
   type ResidentListQuery,
+  type ResidentListStatus,
   withoutResidentFilters,
 } from "@/modules/residents/list-contract";
 
 /**
- * Where a figure on §48's dashboard takes you (PRD §40, §48, §50, §50.1, §52;
- * tickets 116, 117).
+ * Where a figure on §48's dashboard takes you (PRD §40, §44, §47, §48, §50,
+ * §50.1, §52; tickets 116, 117, 118, 120 and 121).
  *
  * **One mapping, onto the registry's existing URL contract, and no parallel
  * filter language.** A figure is a count of a set of residents, and the only
@@ -37,19 +38,39 @@ import {
  * said so.
  *
  * A function per figure, which is what ticket 116 predicted and tickets 117,
- * 118 and 120 are: each names the §52 filters its own metric is a count of, and
- * none takes an arbitrary bag of them. An address builder taking one would be
- * generality no caller has asked for, and it would put the decision "which
- * filters does this number mean" at the call site — the one place it must not
- * be, because that is where it drifts from the aggregate.
+ * 118, 120 and 121 are: each names the §52 filters its own metric is a count
+ * of, and none takes an arbitrary bag of them. An address builder taking one
+ * would be generality no caller has asked for, and it would put the decision
+ * "which filters does this number mean" at the call site — the one place it
+ * must not be, because that is where it drifts from the aggregate. What they
+ * share is `residentListHref` below, which is private for exactly that reason.
  *
  * `./recent-activity` is imported for its *type* only — the window itself
  * arrives from the endpoint that counted it, so nothing here reads a clock and
  * this file stays a function of its arguments.
+ *
+ * **Not every figure links at §50's list**, and `potentialDuplicatesHref` is
+ * where that stops being true (#121). A duplicate candidate is a pair, and the
+ * registry has no address for one; the destination is §44's own queue, and the
+ * argument above still governs — the link is written in the vocabulary that
+ * screen parses, which for a queue with no filters is the bare path.
  */
 
-/** §50's list, which every figure here is a count of some slice of. */
+/** §50's list, which most figures here are a count of some slice of. */
 const RESIDENT_LIST_PATH = "/residents";
+
+/** §44's review queue, which the one figure that is not counts the whole of. */
+const DUPLICATE_QUEUE_PATH = "/duplicates";
+
+/**
+ * §52's archived state, checked against the contract's own closed set — see
+ * `archivedResidentsHref`.
+ *
+ * `satisfies` and not a bare string: `ResidentListStatus` is what §50's list
+ * parses, so a state dropped from that set is a type error here rather than a
+ * link that quietly stops filtering and opens the whole registry.
+ */
+const ARCHIVED_STATUS = "ARCHIVED" satisfies ResidentListStatus;
 
 /**
  * §48's total residents: the registry with no filter at all.
@@ -173,6 +194,60 @@ export function recentlyUpdatedHref(window: RecentActivityWindow): string {
     updatedFrom: window.from,
     updatedTo: window.to,
   });
+}
+
+/**
+ * §48's archived records: the registry filtered to §47's withdrawn ones (#121).
+ *
+ * **The one deliberate lifecycle filter the list supports**, and the value is
+ * held to the contract's closed set rather than merely spelled:
+ * `ARCHIVED_STATUS` above is `satisfies ResidentListStatus`, so a state §52
+ * stops offering is a compile error here instead of an address whose filter the
+ * list silently drops — which would leave this figure linking at the whole
+ * registry.
+ *
+ * Every *other* filter is cleared first, for the reason above — so what this
+ * opens is the whole archive this reader can reach, at the ordinary first page,
+ * and a filter §52 grows later cannot start narrowing it unnoticed.
+ *
+ * The agreement with the figure beside it is the same construction the total's
+ * is, one arm along: §52's `ARCHIVED` filter is `residentLifecycle("ARCHIVED")`,
+ * which *is* `residentsArchived()` — the fragment `countArchivedResidents`
+ * composes with `actorScoped`. In particular neither side excludes the
+ * soft-deleted, because §47's archived record *is* the soft-deleted one; a link
+ * that had tried to be careful about `deleted_at` would open a page that can
+ * never hold a row.
+ */
+export function archivedResidentsHref(): string {
+  return residentListHref({ status: ARCHIVED_STATUS });
+}
+
+/**
+ * §48's potential duplicates: §44's review queue (#121).
+ *
+ * **A path and no query string, which is this file's argument reaching its
+ * limit rather than an exception to it.** The rule is that a figure links in
+ * the vocabulary its destination already parses, so the number and the page
+ * cannot disagree about *which* records. §44's queue has no filter vocabulary
+ * to write in — `duplicateQueueQuery` is a window and nothing else, because the
+ * queue *is* the filter — so "the pairs still awaiting a decision" is the whole
+ * of what that address means, and the figure counts exactly it
+ * (`countPendingDuplicateCandidates`). There is nothing left for a parameter to
+ * say.
+ *
+ * The window in particular is deliberately not written: the contract's every
+ * field carries its own fallback, so the bare path *is* the first page, and
+ * spelling `?limit=20` would make a figure's link differ in text from the same
+ * page reached by a navigation while meaning the same thing.
+ *
+ * Not §50's list, and that is the distinction worth naming: a duplicate
+ * candidate is a pair, and the registry has no address for one. A figure that
+ * linked at the residents table would land a reader on rows they would then
+ * have to match up by eye — which is the work §44's queue exists to have
+ * already done.
+ */
+export function potentialDuplicatesHref(): string {
+  return DUPLICATE_QUEUE_PATH;
 }
 
 /**

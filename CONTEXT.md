@@ -143,7 +143,12 @@ _Avoid_: Feature check as authorization, flag guard, feature permission
 What a municipality without a capability is shown: no surface and a 404, never
 a disabled control or an explanation. A user is never offered something that
 would fail, and the refusal reads exactly as a page that does not exist, so the
-platform's rollout cannot be mapped by trying URLs (§33, §63).
+platform's rollout cannot be mapped by trying URLs (§33, §63). Where the
+capability gates part of a surface rather than the whole of it — a widget on a
+dashboard the tenant does have — absence is that card never being rendered: no
+heading, no skeleton, no zero. A zero is the answer this rules out most
+specifically, because it is the one that reads as a finding rather than as a
+capability nobody adopted.
 _Avoid_: Disabled feature, hidden feature, greyed out
 
 **Rollout Status**:
