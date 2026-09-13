@@ -43,13 +43,26 @@ import {
 const RESIDENT_LIST_PATH = "/residents";
 
 /**
+ * The registry's own first page with every §52 filter cleared — what each
+ * figure's address is built *from*, before it adds the filters that figure is a
+ * count under.
+ *
+ * Cleared rather than assumed empty: `withoutResidentFilters` walks the
+ * contract's own field list, so a filter §52 grows in a later ticket — or one
+ * the contract ever defaults to a value — cannot start narrowing these
+ * addresses without anybody noticing.
+ *
+ * Private, and it has to stay private: exported, it would be the arbitrary
+ * address builder the module docstring above argues against.
+ */
+function unfilteredResidentList() {
+  return withoutResidentFilters(residentListQuery.parse({}));
+}
+
+/**
  * §48's total residents: the registry with no filter at all.
  *
- * Built from the list's own first page with every §52 filter cleared, then
- * nothing added. Cleared rather than assumed empty: `withoutResidentFilters`
- * walks the contract's own field list, so a filter §52 grows in a later ticket
- * — or one the contract ever defaults to a value — cannot start narrowing this
- * address without anybody noticing.
+ * The unfiltered list, and nothing added.
  *
  * **No `status` filter in particular, and that is the whole agreement between
  * this link and the count beside it.** §52's absent lifecycle filter is
@@ -65,19 +78,17 @@ const RESIDENT_LIST_PATH = "/residents";
  * clicked a number gets the list as they would have got it from a navigation.
  */
 export function totalResidentsHref(): string {
-  const unfiltered = withoutResidentFilters(residentListQuery.parse({}));
-
-  return `${RESIDENT_LIST_PATH}${residentListParams(unfiltered)}`;
+  return `${RESIDENT_LIST_PATH}${residentListParams(unfilteredResidentList())}`;
 }
 
 /**
  * §48's population of one barangay: the registry filtered to it, and to
  * nothing else (§52, #118).
  *
- * Built from the unfiltered address above and then narrowed by the one filter
- * this entry is a count under, rather than by spreading over a parsed query
- * that might already carry another — so the rows this opens are the rows the
- * bar measured, and the list's total is the entry's figure.
+ * Built from the same cleared query the figure above is, then narrowed by the
+ * one filter this entry is a count under — rather than by spreading over a
+ * parsed query that might already carry another. So the rows this opens are the
+ * rows the bar measured, and the list's total is the entry's figure.
  *
  * **`barangayId` is §52's own field, and this adds no vocabulary to it.** The
  * list already parses it, already validates it as a uuid, and already decides
@@ -92,7 +103,8 @@ export function totalResidentsHref(): string {
  * Nothing a *caller* supplied reaches this function.
  */
 export function barangayResidentsHref(barangayId: string): string {
-  const unfiltered = withoutResidentFilters(residentListQuery.parse({}));
-
-  return `${RESIDENT_LIST_PATH}${residentListParams({ ...unfiltered, barangayId })}`;
+  return `${RESIDENT_LIST_PATH}${residentListParams({
+    ...unfilteredResidentList(),
+    barangayId,
+  })}`;
 }

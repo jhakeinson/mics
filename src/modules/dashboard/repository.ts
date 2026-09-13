@@ -166,6 +166,22 @@ export type BarangayPopulation = {
  * resident, which `count(*)` reports as one person and `count(<column>)`
  * reports as none.
  *
+ * **What the sum rests on, said out loud.** The entries add up to
+ * `countResidentsInCirculation` only while every resident of the tenant is
+ * attributed to a barangay *of that tenant*: a row pointing at another
+ * municipality's barangay would be counted by the total and joined by nothing
+ * here, and the two figures would disagree with neither being wrong on its own
+ * terms. `residents.barangay_id` is a single-column reference to
+ * `barangays.id` (`src/db/schema/residents.ts`), so the database does not
+ * forbid that row — the *write* does, and structurally: registration has no
+ * barangay field in its body at all and files the record into the actor's own
+ * scope (`src/app/api/residents/authorize.ts`), which the membership webhook
+ * resolved within one municipality. So the assumption holds by construction at
+ * the only place a `barangay_id` is ever set, rather than by a constraint. A
+ * later phase that lets a municipality-wide role choose the barangay is the
+ * change that would need the composite foreign key
+ * `duplicate_candidates` already carries for the same reason.
+ *
  * Ordered largest first, as §48 reads it, then by name and then by id so the
  * order is total — two barangays with the same population must not swap places
  * between two loads of the same page.

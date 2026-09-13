@@ -2,6 +2,7 @@
 
 import { Bar, BarChart, XAxis, YAxis } from "recharts";
 
+import type { DashboardDistributionEntry } from "@/app/api/dashboard/payload";
 import {
   ChartContainer,
   ChartTooltip,
@@ -55,11 +56,12 @@ import { buildChartConfig } from "@/lib/charts/chart-config";
  * this component's input and the widget imports the component: the other
  * direction would be a cycle, type-only today and a real one the first time
  * either file needed a value from the other.
+ *
+ * Extended from the payload rather than re-listed, so the endpoint's answer and
+ * the chart's input cannot drift into two readings of an entry: a field the
+ * aggregate stops returning stops compiling here.
  */
-export type BarangayPopulationEntry = {
-  readonly barangayId: string;
-  readonly name: string;
-  readonly total: number;
+export type BarangayPopulationEntry = DashboardDistributionEntry & {
   readonly href: string;
 };
 

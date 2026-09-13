@@ -56,8 +56,11 @@ export const BARANGAY_POPULATION_PROBE = "barangay-population";
  * when a resident is registered, archived, restored or merged, and when a
  * barangay is added.
  *
- * A municipality with no barangays yet renders a sentence rather than an empty
- * chart: a card showing nothing is indistinguishable from one that failed.
+ * An empty answer renders a sentence rather than an empty chart: a card showing
+ * nothing is indistinguishable from one that failed. It is phrased about what
+ * is *in view* and not about the municipality, because the aggregate is
+ * scope-shaped — a reader whose scope reaches no barangay row is not being told
+ * anything about the tenant, and must not be (§15, CODING_STANDARDS 7.2).
  *
  * **The card scrolls rather than growing without bound.** Every barangay is on
  * it — no truncation, because the entry a consolidator wants is as likely to be
@@ -83,7 +86,7 @@ export async function BarangayPopulationWidget() {
   if (entries.length === 0) {
     return (
       <p className="text-sm text-muted-foreground">
-        This municipality has no barangays yet, so there is nothing to distribute.
+        No barangays are in view, so there is nothing to distribute.
       </p>
     );
   }

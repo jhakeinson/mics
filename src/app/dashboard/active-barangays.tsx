@@ -15,7 +15,7 @@ import { WidgetFigure } from "./widget-frame";
 export const ACTIVE_BARANGAYS_TITLE = "Active barangays";
 
 export const ACTIVE_BARANGAYS_DESCRIPTION =
-  "The units still accepting records. A barangay that was merged or renamed is not counted.";
+  "The units still accepting records. A deactivated barangay is not counted.";
 
 /** The value of `?fail=` that makes this widget's slot throw; see `DashboardPage`. */
 export const ACTIVE_BARANGAYS_PROBE = "active-barangays";
@@ -28,6 +28,12 @@ export const ACTIVE_BARANGAYS_PROBE = "active-barangays";
  * roster count and a coverage count are different numbers on any municipality
  * that has ever merged two barangays. The status test is the repository's, in
  * SQL, against the column's own enum (`@/modules/dashboard`).
+ *
+ * The card says *deactivated* rather than naming why. §55's status is what this
+ * reads, and the two are not the same thing: merging a unit deactivates it, but
+ * renaming one edits `barangays.name` and leaves it accepting records — so copy
+ * promising that "a barangay that was merged or renamed is not counted" would
+ * be wrong about the second half on every municipality that has renamed one.
  *
  * **It queries nothing of its own**, for `TotalResidentsWidget`'s reason: it
  * reads `/api/dashboard/active-barangays` as the signed-in user, so the §21.3

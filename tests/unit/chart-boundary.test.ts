@@ -89,6 +89,37 @@ describe("every chart goes through the primitive and the builder", () => {
   });
 
   /**
+   * The other half of the same guard, and the one that does not weaken as
+   * charts are added.
+   *
+   * "This file builds a config" is per *file*, so on its own it would let a
+   * component that legitimately builds one also hard-code `var(--chart-2)` into
+   * a recharts `fill` — a prop neither the brand nor the builder sees, which is
+   * exactly the way around the guarded config that the test below this one
+   * closes for `fill: "#..."`.
+   *
+   * `var(--chart-N)` is the form that reaches a paint, and nothing writes one
+   * down: `chartColorReference` builds it from the token name at runtime, so
+   * the literal appears in no TypeScript file at all — not even the builder's.
+   * A component asks for `var(--color-<key>)`, the property `ChartStyle`
+   * declared *from* a built config, and never for a token directly.
+   *
+   * That makes this the tight half of the guard, where the assertion above is
+   * necessarily the loose one: "this file calls `buildChartConfig`" is per
+   * *file*, so on its own it would let a component that legitimately builds one
+   * config also hard-code `fill="var(--chart-2)"` onto a mark — a recharts prop
+   * neither the brand nor the builder sees, and the same way around the
+   * `ChartConfig` type that the `fill: "#..."` assertions below close.
+   *
+   * The stylesheet is the one exception and is not a use: `@theme inline`
+   * aliases each token to a Tailwind colour (`--color-chart-1: var(--chart-1)`),
+   * which is the declaration of the palette, in the file that owns it.
+   */
+  it("writes a var(--chart-N) literal nowhere but the stylesheet", () => {
+    expect(named((source) => /var\(--chart-\d/.test(source))).toEqual([STYLESHEET]);
+  });
+
+  /**
    * Not "only the primitive imports recharts": the next ticket draws a chart,
    * and a `<BarChart>` is imported from recharts by whoever composes it —
    * shadcn's recipe is built that way and re-exporting every mark through the

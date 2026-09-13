@@ -238,13 +238,17 @@ describe("§48's distribution (#118)", () => {
     expect(markup).toContain("--color-total: var(--chart-1);");
   });
 
-  it("says so plainly when the municipality has no barangays yet", async () => {
+  it("says so plainly when the answer is empty, without naming the tenant", async () => {
     answers(POPULATION_PATH, { ok: true, data: { entries: [] } });
 
     const markup = await renderPopulation();
 
-    // A card showing nothing is indistinguishable from one that failed.
-    expect(markup).toContain("no barangays yet");
+    // A card showing nothing is indistinguishable from one that failed. Phrased
+    // about what is *in view* rather than about the municipality, because the
+    // aggregate is scope-shaped: a reader whose scope reaches no barangay row
+    // must not be told anything about the tenant (§15, CODING_STANDARDS 7.2).
+    expect(markup).toContain("No barangays are in view");
+    expect(markup).not.toContain("This municipality");
   });
 
   it("renders the card's contents and never the card", async () => {
