@@ -45,6 +45,7 @@ import {
 import { calendarDayStart, nextCalendarDayStart } from "./calendar";
 import {
   birthDateRangeForAgeGroup,
+  type BirthDateRange,
   type ResidentClassificationBasis,
 } from "./classification";
 import {
@@ -795,12 +796,11 @@ function residentBarangayFilter(
  * export exists to prevent, and it would drift the first time §40's rule or a
  * municipality's threshold moved (#76).
  *
- * Two comparisons against the bare `date_of_birth` column, so §83's
- * `(municipality_id, date_of_birth)` index can serve them — the other reason
- * the group is translated into a range rather than classified per row. Either
- * end may be open: the minors have no earliest date of birth and the senior
- * citizens no latest, which `BirthDateRange`'s `null` says and the missing
- * comparison expresses.
+ * The translation from a range to SQL is `residentsBornWithin`'s, below, for
+ * the reason the boundary arithmetic is `birthDateRangeForAgeGroup`'s: §48's
+ * age-group figures ask the same question of the same column, and a second
+ * reading of an open end would be a figure and the list it links to disagreeing
+ * about which residents a group holds (#117).
  */
 function residentAgeGroupFilter(
   query: ResidentListQuery,
@@ -810,12 +810,39 @@ function residentAgeGroupFilter(
     return undefined;
   }
 
-  const range = birthDateRangeForAgeGroup(
-    query.ageGroup,
-    basis.thresholds,
-    basis.asOf,
+  return residentsBornWithin(
+    birthDateRangeForAgeGroup(query.ageGroup, basis.thresholds, basis.asOf),
   );
+}
 
+/**
+ * A range of dates of birth as a condition on the column (#79, #117).
+ *
+ * Two comparisons against the bare `date_of_birth`, so §83's
+ * `(municipality_id, date_of_birth)` index can serve them — which is the whole
+ * reason §40's groups are translated into ranges rather than classified per
+ * row, and what keeps `age(date_of_birth)` out of the registry's SQL.
+ *
+ * **Exported because two callers ask it, and one reading is the point.** §52's
+ * age-group filter above and §48's age-group figures
+ * (`countResidentsByAgeGroup` in `@/modules/dashboard`) are one question asked
+ * of a page and of a count; composing this fragment is what makes the figure
+ * and the list it opens unable to disagree, exactly as composing
+ * `residentsInCirculation` does for §47's lifecycle.
+ *
+ * Either end may be open — the minors have no earliest date of birth and the
+ * senior citizens no latest — which `BirthDateRange`'s `null` says and the
+ * missing comparison expresses. A range open at *both* ends is every date of
+ * birth and therefore no condition at all, which is what `undefined` means to
+ * `and()` and to a `where`; §40's three groups never produce one, and a caller
+ * that needs a condition rather than a filter has to say what it wants of that
+ * case rather than assume it away.
+ *
+ * `from` after `to` is a legitimate range meaning "no dates of birth at all" —
+ * the adult range of an overlapping pair of thresholds — and the two
+ * comparisons are then unsatisfiable, which is the answer `classifyAge` gives.
+ */
+export function residentsBornWithin(range: BirthDateRange): SQL | undefined {
   return and(
     range.from === null ? undefined : gte(residents.dateOfBirth, range.from),
     range.to === null ? undefined : lte(residents.dateOfBirth, range.to),

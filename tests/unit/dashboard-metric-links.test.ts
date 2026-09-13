@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { totalResidentsHref } from "@/app/dashboard/metric-links";
+import { ageGroupHref, totalResidentsHref } from "@/app/dashboard/metric-links";
+import { AGE_GROUPS } from "@/modules/residents/classification";
 import {
   DEFAULT_RESIDENT_PAGE_SIZE,
   DEFAULT_RESIDENT_SORT,
@@ -11,8 +12,8 @@ import {
 } from "@/modules/residents/list-contract";
 
 /**
- * Ticket #116 (PRD §48, §50, §50.1, §52): the mapping from a figure to the
- * records it counted.
+ * Tickets #116 and #117 (PRD §40, §48, §50, §50.1, §52): the mapping from a
+ * figure to the records it counted.
  *
  * Pure, so it is proved without a database, a request or a browser
  * (CODING_STANDARDS 8.1). What the integration suite proves is that the *count*
@@ -101,5 +102,69 @@ describe("the mapping itself", () => {
     // build the same address, and two renders of the same figure cannot link at
     // two different pages.
     expect(totalResidentsHref()).toBe(totalResidentsHref());
+  });
+});
+
+describe("an age-group figure's address (#117)", () => {
+  it("opens §50's list filtered to that group and nothing else", () => {
+    for (const ageGroup of AGE_GROUPS) {
+      const query = asParsedByTheList(ageGroupHref(ageGroup));
+
+      /*
+        The whole agreement between an age-group figure and the page it opens.
+        The count is `residentsInCirculation()` under the caller's scope,
+        narrowed by `birthDateRangeForAgeGroup`; §52's `ageGroup` filter is that
+        same range over that same fragment, resolved against the same
+        thresholds and the same day. So one filter and no other is what makes
+        the list's total the figure — a `status` here, or a stray `barangayId`,
+        would open a strictly narrower set than the number counted.
+      */
+      expect(query.ageGroup, ageGroup).toBe(ageGroup);
+
+      for (const field of RESIDENT_FILTER_FIELDS) {
+        if (field !== "ageGroup") {
+          expect(query[field], `${ageGroup}/${field}`).toBeUndefined();
+        }
+      }
+    }
+  });
+
+  it("carries the group and never the dates of birth behind it", () => {
+    // §40's boundaries are a function of the municipality's thresholds and of
+    // today, and an address holding two dates would be a frozen copy of both:
+    // it would stop meaning "the senior citizens" the moment a threshold moved
+    // or the day turned over, while still looking like a link to them.
+    for (const ageGroup of AGE_GROUPS) {
+      expect(ageGroupHref(ageGroup)).not.toMatch(/\d{4}-\d{2}-\d{2}/);
+    }
+  });
+
+  it("lands on the registry's ordinary first page", () => {
+    const query = asParsedByTheList(ageGroupHref("SENIOR"));
+
+    expect(query.sort).toBe(DEFAULT_RESIDENT_SORT);
+    expect(query.direction).toBe(DEFAULT_RESIDENT_SORT_DIRECTION);
+    expect(query.limit).toBe(DEFAULT_RESIDENT_PAGE_SIZE);
+    expect(query.offset).toBe(0);
+  });
+
+  it("gives each group its own address, and the total a different one again", () => {
+    const addresses = AGE_GROUPS.map(ageGroupHref);
+
+    expect(new Set(addresses).size).toBe(AGE_GROUPS.length);
+    expect(addresses).not.toContain(totalResidentsHref());
+
+    // Filtered, where the total's is not: `residentFiltersApplied` is what the
+    // list reads to tell an empty registry from a filter that matched nobody,
+    // so a group's address must say it is narrowing something.
+    for (const ageGroup of AGE_GROUPS) {
+      expect(residentFiltersApplied(asParsedByTheList(ageGroupHref(ageGroup)))).toBe(
+        true,
+      );
+    }
+  });
+
+  it("is a function of its argument alone", () => {
+    expect(ageGroupHref("MINOR")).toBe(ageGroupHref("MINOR"));
   });
 });

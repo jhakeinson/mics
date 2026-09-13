@@ -1,4 +1,4 @@
-import type { Browser, BrowserContext } from "@playwright/test";
+import type { Browser, BrowserContext, Locator } from "@playwright/test";
 
 import { DASHBOARD_FLAG } from "../../src/modules/dashboard/capability";
 import { RESIDENT_REGISTRY_FLAG } from "../../src/modules/residents/capability";
@@ -13,11 +13,12 @@ import {
 } from "./fixtures/clerk-session";
 
 /**
- * Ticket #116 in a browser (PRD §33, §48, §50, §63, §85): the municipality
- * dashboard renders its figure, that figure opens the records it counted, and a
- * widget that fails shows its error while the rest of the page renders.
+ * Tickets #116 and #117 in a browser (PRD §33, §40, §48, §50, §52, §63, §85):
+ * the municipality dashboard renders its figures, each figure opens the records
+ * it counted, and a widget that fails shows its error while the rest of the page
+ * renders.
  *
- * Three claims, and each is one only a browser can make. The route handler's
+ * Four claims, and each is one only a browser can make. The route handler's
  * own behaviour is `tests/integration/dashboard-metrics.test.ts`'s and is not
  * re-proved here; what this file is about is the *page* — that the figure
  * arrives on it over HTTP, that its link is one a browser can follow, and that
@@ -71,6 +72,35 @@ const SURFACE = "/dashboard";
 const FIGURE = "Total residents";
 
 /**
+ * §48's age-group card, and the one figure on it this file follows (#117).
+ *
+ * The senior citizens rather than all three: what a browser adds is that a
+ * *figure* is a link a person can follow onto §52's filter and that the list
+ * agrees with the number they clicked. That the other two behave the same way
+ * is the unit suite's claim about one mapping
+ * (`tests/unit/dashboard-metric-links.test.ts`), and re-walking it here would
+ * cost two more page loads to prove the same thing three times.
+ */
+const AGE_GROUPS_CARD = "Age groups";
+const MINOR_FIGURE = /Minors/;
+const ADULT_FIGURE = /Adults/;
+const SENIOR_FIGURE = /Senior citizens/;
+const TOTAL_FIGURE = /View these residents/;
+
+/**
+ * The number a figure shows, as a reader sees it.
+ *
+ * The labels carry no digits of their own, so what is left after stripping
+ * everything but them is the figure — including the thousands separators `Intl`
+ * put there and which §50's list writes without (`ResidentPagination`).
+ */
+async function figureOn(link: Locator): Promise<number> {
+  await expect(link).toBeVisible();
+
+  return Number((await link.innerText()).replace(/\D/g, ""));
+}
+
+/**
  * The probe that makes one widget throw — §48's counterpart to
  * `/diagnostics?fail=render`, and the only way to observe the error boundary
  * from outside the process. See `TotalResidentsWidget`.
@@ -95,8 +125,8 @@ test.describe("the municipality dashboard", () => {
    * tenant's pages are on different hostnames by design (§8.1, §21.4).
    */
   /**
-   * Serial, and that is about shared state rather than about speed: all three
-   * tests below switch capabilities on and off for the *same* municipality
+   * Serial, and that is about shared state rather than about speed: every test
+   * below switches capabilities on and off for the *same* municipality
    * through §36's administration API, and `fullyParallel` would let one test's
    * cleanup turn a flag off while another is still reading the surface behind
    * it. The tenant is one row; the tests have to queue for it.
@@ -185,6 +215,72 @@ test.describe("the municipality dashboard", () => {
     });
   });
 
+  test("opens §52's filter from an age-group figure, at the count it showed", async ({
+    browser,
+  }) => {
+    await onTheDashboard(browser, async (tenant) => {
+      const page = await tenant.newPage();
+
+      await page.goto(SURFACE);
+
+      await expect(page.getByText(AGE_GROUPS_CARD)).toBeVisible();
+
+      const senior = page.getByRole("link", { name: SENIOR_FIGURE });
+      const [minors, adults, seniors, total] = await Promise.all(
+        [MINOR_FIGURE, ADULT_FIGURE, SENIOR_FIGURE, TOTAL_FIGURE].map((name) =>
+          figureOn(page.getByRole("link", { name })),
+        ),
+      );
+
+      /*
+        §48's sum, observed on the page rather than in a payload: the three
+        groups partition the row set the total counted, so they add up to it
+        exactly — `date_of_birth` is not nullable and a residual group would be
+        a bug.
+
+        It is also what keeps the assertion below from resting on a zero. A
+        tenant whose registry holds no senior citizens is a legitimate answer
+        and the list says so in words, so "the list agreed with a zero" is
+        checked but proves little on its own; the sum is what says this card
+        rendered a real partition of a real total rather than three blanks.
+
+        Not asserted to be non-zero, deliberately: an empty registry is a
+        configuration of the fixture tenant rather than a fault in the page, and
+        a spec that failed on one would be reporting the runbook's job as this
+        code's (`docs/runbooks/e2e.md`).
+      */
+      expect(minors + adults + seniors).toBe(total);
+
+      const counted = seniors;
+
+      await senior.click();
+
+      // §52's own vocabulary in the address, and not a `?metric=` of the
+      // dashboard's own invention: the list parses `ageGroup` and nothing here
+      // taught it a second language (`src/app/dashboard/metric-links.ts`).
+      await page.waitForURL(/ageGroup=SENIOR/);
+      expect(new URL(page.url()).pathname).toBe("/residents");
+
+      /*
+        And the list's total is the figure that opened it. Both are one range of
+        dates of birth over one lifecycle fragment, resolved against this
+        municipality's thresholds — the acceptance criterion, stated where a
+        person would notice it failing.
+
+        An empty group is a real answer on a municipality whose registry holds
+        no senior citizens, and the list says so in words rather than with a
+        zero, so both readings are accepted.
+      */
+      if (counted === 0) {
+        await expect(page.getByText("No residents")).toBeVisible();
+      } else {
+        await expect(
+          page.getByText(new RegExp(`of ${counted} residents?\\b`)),
+        ).toBeVisible();
+      }
+    });
+  });
+
   test("shows a failing widget's error while the rest of the page renders", async ({
     browser,
   }) => {
@@ -221,6 +317,12 @@ test.describe("the municipality dashboard", () => {
 
       await expect(failedCard).toHaveCount(1);
       await expect(failedCard).not.toContainText("this throw is the point");
+
+      // …and containment is about the *siblings*, not only about the header:
+      // the age-group card beside it resolved its own read and rendered its own
+      // figures, which is what "one endpoint, one aggregate, one card" bought
+      // (#117).
+      await expect(page.getByRole("link", { name: SENIOR_FIGURE })).toBeVisible();
     });
   });
 
@@ -248,6 +350,7 @@ test.describe("the municipality dashboard", () => {
       // and no markup for a figure anywhere in it (§33, §63).
       expect(response?.status()).toBe(404);
       await expect(page.getByText(FIGURE)).toHaveCount(0);
+      await expect(page.getByText(AGE_GROUPS_CARD)).toHaveCount(0);
     } finally {
       await tenant.close();
     }

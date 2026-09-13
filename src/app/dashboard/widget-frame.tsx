@@ -52,37 +52,121 @@ export function WidgetFrame({ title, description, children }: WidgetFrameProps) 
 }
 
 /**
- * The figure itself, and the address it opens.
+ * What every figure on §48 is: a number, what it means, and the address that
+ * lists the records it counted.
+ *
+ * One type for both shapes below rather than three loose props declared twice.
+ * The difference between a headline figure and a row of a breakdown is
+ * typographic, and a props list that said so twice would be where the two start
+ * to disagree about what a figure is (ticket 117).
+ */
+export type WidgetFigureProps = {
+  readonly value: number;
+  /** §50's list, showing exactly the records this number counted. */
+  readonly href: string;
+  /** What the number means, for a reader deciding whether to follow it. */
+  readonly label: string;
+};
+
+/**
+ * The link every figure is wrapped in.
  *
  * A link and not a click handler: the list it opens *is* its address (§50.1,
- * CODING_STANDARDS 6.5), so the figure can be middle-clicked, copied and
- * shared, and the whole of "clicking it lands on those records" is one `href`
- * a pure module computed (`./metric-links.ts`).
+ * CODING_STANDARDS 6.5), so a figure can be middle-clicked, copied and shared,
+ * and the whole of "clicking it lands on those records" is one `href` a pure
+ * module computed (`./metric-links.ts`).
  *
- * The number is formatted for the reader's locale by `Intl` rather than written
- * out bare: §48's own example reads `125,430`, and the grouping is a
- * presentation decision that belongs here and not in the payload.
+ * The focus ring is written once here for the reason the card is written once
+ * in `WidgetFrame`: two copies of it are two keyboard affordances that drift,
+ * and only one of them gets fixed.
  */
-export function WidgetFigure({
-  value,
+function FigureLink({
   href,
-  label,
+  layout,
+  children,
 }: {
-  readonly value: number;
   readonly href: string;
-  /** What the number means, for a reader who arrives at the link. */
-  readonly label: string;
+  /** How this figure arranges its number and its label. */
+  readonly layout: string;
+  readonly children: ReactNode;
 }) {
   return (
     <Link
       href={href}
-      className="group flex flex-col gap-1 rounded-sm focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
+      className={`group rounded-sm focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none ${layout}`}
     >
+      {children}
+    </Link>
+  );
+}
+
+/**
+ * A figure as a reader's locale writes it.
+ *
+ * `Intl` rather than the number bare: §48's own example reads `125,430`, and
+ * the grouping is a presentation decision that belongs here and not in the
+ * payload.
+ */
+function formatted(value: number): string {
+  return new Intl.NumberFormat().format(value);
+}
+
+/** A widget whose whole aggregate is one number: the figure, and what it opens. */
+export function WidgetFigure({ value, href, label }: WidgetFigureProps) {
+  return (
+    <FigureLink href={href} layout="flex flex-col gap-1">
       <span className="text-4xl font-semibold tabular-nums tracking-tight group-hover:underline">
-        {new Intl.NumberFormat().format(value)}
+        {formatted(value)}
       </span>
       <span className="text-sm text-muted-foreground">{label}</span>
-    </Link>
+    </FigureLink>
+  );
+}
+
+/**
+ * A widget whose aggregate is a *breakdown*: several figures that partition one
+ * number, each linked at the records it counts (PRD §48; ticket 117).
+ *
+ * A list and not a second grid, because the rows belong together: §48's age
+ * groups are one row set cut three ways and they sum to the total residents
+ * card beside them, so they read down one card rather than as three cards that
+ * happen to be adjacent.
+ *
+ * The rows are the caller's, in the caller's order. This knows nothing about
+ * what is being broken down — §48's other distributions land in the same
+ * component — which is the same rule `WidgetFrame` follows: the shape is here
+ * and the figure is the endpoint's.
+ */
+export function WidgetBreakdown({ children }: { readonly children: ReactNode }) {
+  return <ul className="flex flex-col gap-3">{children}</ul>;
+}
+
+/**
+ * One row of a breakdown: what it counts, how many, and the list it opens.
+ *
+ * A link over the whole row, for `WidgetFigure`'s reason: the records are an
+ * address (§50.1, CODING_STANDARDS 6.5), so a row can be middle-clicked, copied
+ * and shared. The label and the number are inside one link on purpose — the
+ * accessible name is then "Senior citizens 1,234", which is what a person
+ * clicking it is looking for, rather than a bare number whose meaning is in a
+ * sibling element.
+ *
+ * Smaller than `WidgetFigure` and deliberately so: a card holding three of
+ * these is a breakdown of a figure, and typographic weight equal to the headline
+ * number would make the dashboard read as eleven headline figures.
+ */
+export function WidgetBreakdownFigure({ value, href, label }: WidgetFigureProps) {
+  return (
+    <li>
+      <FigureLink href={href} layout="flex items-baseline justify-between gap-4">
+        <span className="text-sm text-muted-foreground group-hover:underline">
+          {label}
+        </span>
+        <span className="text-2xl font-semibold tabular-nums tracking-tight">
+          {formatted(value)}
+        </span>
+      </FigureLink>
+    </li>
   );
 }
 
@@ -96,6 +180,26 @@ export function WidgetSkeleton() {
     <div className="flex flex-col gap-2">
       <Skeleton className="h-10 w-28" />
       <Skeleton className="h-4 w-40" />
+    </div>
+  );
+}
+
+/**
+ * The same fallback for a card that will hold a breakdown — one skeleton row per
+ * figure, so the card is the height it will be once the counts arrive.
+ *
+ * The count of rows is the caller's, because only the caller knows how many
+ * figures its aggregate has. §48's age groups are three.
+ */
+export function WidgetBreakdownSkeleton({ rows }: { readonly rows: number }) {
+  return (
+    <div className="flex flex-col gap-3">
+      {Array.from({ length: rows }, (_unused, row) => (
+        <div key={row} className="flex items-baseline justify-between gap-4">
+          <Skeleton className="h-4 w-24" />
+          <Skeleton className="h-7 w-16" />
+        </div>
+      ))}
     </div>
   );
 }

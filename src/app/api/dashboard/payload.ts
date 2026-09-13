@@ -1,3 +1,5 @@
+import type { AgeGroup } from "@/modules/residents/classification";
+
 /**
  * What a §48 widget endpoint answers with (PRD §48; #116).
  *
@@ -18,4 +20,29 @@
  */
 export type DashboardCountPayload = {
   readonly total: number;
+};
+
+/**
+ * §48's age-group figures, as one endpoint answers them (PRD §40, §48; #117).
+ *
+ * **Three counts in one payload, and that is not a bag of figures.** #116's
+ * rule is one endpoint per aggregate, and this *is* one aggregate: the three
+ * groups are one partition of one row set, counted by one statement against one
+ * basis, which is what makes them sum to the total-residents figure exactly.
+ * Splitting them across three endpoints would mean three snapshots and three
+ * separately-resolved sets of thresholds — three figures that could each be
+ * right and still not add up.
+ *
+ * Keyed by §40's own group rather than named `minors`, `adults` and `seniors`,
+ * so the widget renders them by walking `AGE_GROUPS` and a group added to §40
+ * is a compile error rather than a missing card.
+ *
+ * The thresholds themselves are deliberately not in it. They are the
+ * municipality's setting and `/settings/thresholds` is where they are read and
+ * written (§40); a figure is a count, and a payload that published the basis
+ * beside it would invite a second surface to classify against a stale copy of
+ * it.
+ */
+export type DashboardAgeGroupsPayload = {
+  readonly counts: Readonly<Record<AgeGroup, number>>;
 };

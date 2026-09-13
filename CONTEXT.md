@@ -88,7 +88,11 @@ _Avoid_: Age limits, cut-offs, config (says nothing about whose)
 The thresholds that apply plus the calendar day a derivation is read against,
 resolved **once per request** and applied to every row of it. What keeps a page
 of residents from becoming a page of queries, and what keeps a list rendered
-across midnight from showing two answers to one resident's age.
+across midnight from showing two answers to one resident's age. An aggregate
+applies one the same way and never row by row: §48's age-group figures compile
+the basis into three ranges of dates of birth and count them in the database
+(§52's filter is the same translation), so the figure, the list it opens and the
+group on a resident's own page are three readings of one basis.
 _Avoid_: Settings, context (that is the **request context**), options
 
 **Role Permission Matrix**:

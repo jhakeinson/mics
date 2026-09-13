@@ -2,8 +2,15 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 
 import { FailureState } from "@/components/failure/failure-state";
+import { AGE_GROUPS } from "@/modules/residents/classification";
 
 import { dashboardAccess } from "./access";
+import {
+  AGE_GROUPS_DESCRIPTION,
+  AGE_GROUPS_PROBE,
+  AGE_GROUPS_TITLE,
+  AgeGroupsWidget,
+} from "./age-groups";
 import {
   TOTAL_RESIDENTS_DESCRIPTION,
   TOTAL_RESIDENTS_PROBE,
@@ -11,6 +18,7 @@ import {
   TotalResidentsWidget,
 } from "./total-residents";
 import { DashboardWidget } from "./widget";
+import { WidgetBreakdownSkeleton } from "./widget-frame";
 
 export const metadata: Metadata = {
   title: "Dashboard",
@@ -96,6 +104,17 @@ export default async function DashboardPage({ searchParams }: PageProps<"/dashbo
           failing={fail === TOTAL_RESIDENTS_PROBE}
         >
           <TotalResidentsWidget />
+        </DashboardWidget>
+
+        <DashboardWidget
+          title={AGE_GROUPS_TITLE}
+          description={AGE_GROUPS_DESCRIPTION}
+          failing={fail === AGE_GROUPS_PROBE}
+          // Three rows rather than one number, so the card does not change
+          // height when its figures arrive.
+          fallback={<WidgetBreakdownSkeleton rows={AGE_GROUPS.length} />}
+        >
+          <AgeGroupsWidget />
         </DashboardWidget>
       </div>
     </main>
