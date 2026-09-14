@@ -195,6 +195,18 @@ export async function explain(
   };
 }
 
+/**
+ * A failure worth reading: the claim, then the plan PostgreSQL printed.
+ *
+ * Every assertion in these suites is about a plan, and a bare "expected
+ * [\u2026] to contain \u2026" says nothing about why the planner disagreed. This is
+ * what puts `EXPLAIN`'s own text into the message, so a failing run is a
+ * diagnosis rather than a prompt to go and re-run it by hand.
+ */
+export function withPlan(claim: string, plan: QueryPlan): string {
+  return `${claim}\n\n${plan.text}`;
+}
+
 /** Every index the plan read, by name — what the assertions in
  * `../resident-registry-scale.test.ts` name rather than inferring from the
  * absence of a sequential scan. */

@@ -600,12 +600,19 @@ export const residents = pgTable(
      * usable — a predicate written as `date(created_at) = …` would not reach
      * either of them.
      *
-     * There is deliberately no index for the sex, the civil status or the age
-     * group. The first two divide a municipality into two and six, which the
-     * planner is right to answer with a scan of the rows the tenant predicate
-     * already narrowed to; the third is a range over `date_of_birth`, which
-     * has its own index above. #80 is the ticket that checks the plans rather
-     * than the guesses.
+     * There is deliberately no index for the sex or the civil status. They
+     * divide a municipality into two and six, so there is no selective
+     * predicate for an index to answer and the values themselves have to be
+     * read — #119's decision, and #124 is the ticket that read the plan rather
+     * than the guess. It is a scan of the *table*, not of "the rows the tenant
+     * predicate already narrowed to" as this comment used to claim: the
+     * predicate is a heap filter, so the other municipalities' rows are read
+     * and discarded. `src/modules/dashboard/repository.ts` carries the
+     * measurement and what it would cost to fix.
+     *
+     * The age group is a range over `date_of_birth` and does have indexes —
+     * both above: the non-partial one for §52's filter, and #124's partial
+     * twin for §48's card.
      */
     index("residents_municipality_id_created_at_idx").on(
       table.municipalityId,

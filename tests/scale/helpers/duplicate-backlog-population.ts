@@ -61,8 +61,6 @@ const PENDING_IN = 3;
 export type DuplicateBacklogPopulation = {
   readonly municipalityId: string;
   readonly barangayIds: readonly string[];
-  /** How many pairs to write. Defaults to `SCALE_DUPLICATE_PAIR_COUNT`. */
-  readonly pairs?: number;
 };
 
 /**
@@ -78,17 +76,13 @@ export async function populateDuplicateBacklog(
   db: SchemaDatabase,
   population: DuplicateBacklogPopulation,
 ): Promise<void> {
-  const {
-    municipalityId,
-    barangayIds,
-    pairs = SCALE_DUPLICATE_PAIR_COUNT,
-  } = population;
+  const { municipalityId, barangayIds } = population;
 
   if (barangayIds.length === 0) {
     throw new Error("a backlog needs at least one barangay to draw pairs from");
   }
 
-  const perBarangay = Math.ceil(pairs / barangayIds.length);
+  const perBarangay = Math.ceil(SCALE_DUPLICATE_PAIR_COUNT / barangayIds.length);
   const rows: (typeof duplicateCandidates.$inferInsert)[] = [];
 
   for (const barangayId of barangayIds) {
@@ -106,7 +100,11 @@ export async function populateDuplicateBacklog(
       .orderBy(residents.id)
       .limit(perBarangay * 2);
 
-    for (let n = 0; n + 1 < candidates.length && rows.length < pairs; n += 2) {
+    for (
+      let n = 0;
+      n + 1 < candidates.length && rows.length < SCALE_DUPLICATE_PAIR_COUNT;
+      n += 2
+    ) {
       /*
         `duplicate_candidates_canonical_pair` refuses a row whose first id is
         not the smaller of the two, which is what makes the pair the row's
@@ -135,6 +133,25 @@ export async function populateDuplicateBacklog(
         status: rows.length % PENDING_IN === 0 ? "PENDING" : "NOT_DUPLICATE",
       });
     }
+  }
+
+  /*
+    A short backlog is refused here rather than left for the suite to notice
+    (#124).
+
+    The pairs are drawn from the residents each barangay actually holds in
+    circulation, so a population with fewer of them — an uneven split across
+    barangays, a heavier archived minority, a smaller `count` — under-fills
+    quietly. The suite asserts the pair count, so it would fail; it would fail
+    in a test about the *population* several steps away from the fixture that
+    produced it, which is the failure worth converting into this one.
+  */
+  if (rows.length !== SCALE_DUPLICATE_PAIR_COUNT) {
+    throw new Error(
+      `the backlog needs ${SCALE_DUPLICATE_PAIR_COUNT} pairs and this ` +
+        `population only yielded ${rows.length}: there are not enough ` +
+        "residents in circulation across its barangays to pair",
+    );
   }
 
   await db.insert(duplicateCandidates).values(rows);

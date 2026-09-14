@@ -15,10 +15,20 @@ import type { ScopedRequestContext } from "@/lib/auth/tenant-request-context";
 import type { AuditTrailQuery } from "@/modules/audit/list-contract";
 
 import {
+  budgetFor,
+  CALL_MS,
+  DATABASE_MS,
+  median,
+  REGRESSION_FACTOR,
+  SAMPLES,
+  WARMUPS,
+} from "./helpers/budget";
+import {
   explain,
   indexesUsed,
   scansOf,
   statementsDuring,
+  withPlan,
   type QueryPlan,
 } from "./helpers/query-plan";
 import {
@@ -79,14 +89,6 @@ const { listAuditActors, listAuditLogs } = await import("@/modules/audit");
 const { auditActorFilterValue } = await import("@/modules/audit/list-contract");
 
 /**
- * §82's ceiling for one statement, in milliseconds, and the wall clock of the
- * whole call — `./audit-history-scale.test.ts`'s two figures, read the same
- * way.
- */
-const DATABASE_MS = 50;
-const CALL_MS = 250;
-
-/**
  * **What was measured, written down.**
  *
  * Taken from `EXPLAIN (ANALYZE)`'s own `Execution Time` on a local Postgres 16
@@ -102,16 +104,6 @@ const OBSERVED = {
   "one barangay": { rows: 0.2, total: 3.0, call: 3.0 },
   "a barangay reader's whole trail": { rows: 0.2, total: 3.0, call: 3.0 },
 } as const;
-
-const REGRESSION_FACTOR = 10;
-const JITTER_FLOOR_MS = 5;
-
-function budgetFor(observedMs: number, ceilingMs: number): number {
-  return Math.min(Math.max(observedMs * REGRESSION_FACTOR, JITTER_FLOOR_MS), ceilingMs);
-}
-
-const WARMUPS = 3;
-const SAMPLES = 9;
 
 /** The indexes this ticket added, named rather than inferred. */
 const ACTOR_INDEX = "audit_logs_municipality_actor_idx";
@@ -170,10 +162,6 @@ function measured(query: keyof typeof OBSERVED): Measurement {
   }
 
   return measurement;
-}
-
-function median(values: readonly number[]): number {
-  return [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]!;
 }
 
 const FIRST_PAGE = { limit: 20, offset: 0 } as const;
@@ -235,11 +223,6 @@ async function measure(
     callMs: median(samples),
     matched: result.total,
   });
-}
-
-/** A failure worth reading: the claim, then the plan PostgreSQL printed. */
-function withPlan(claim: string, plan: QueryPlan): string {
-  return `${claim}\n\n${plan.text}`;
 }
 
 const clerkIdOf = (index: number) => `${CLERK_ID_PREFIX}${index}`;

@@ -591,9 +591,9 @@ residents and 1,000 candidate pairs, figures from `EXPLAIN (ANALYZE)`'s own
 | archived records | Index **Only** Scan | `residents_municipality_id_status_idx` | 0.04 |
 | age groups | Index **Only** Scan | `residents_municipality_id_date_of_birth_in_circulation_idx` | 0.89 |
 | by sex | Seq Scan | *none, deliberately* | 2.27 |
-| by civil status | Seq Scan | *none, deliberately* | 2.25 |
+| by civil status | Seq Scan | *none, deliberately* | 2.3-3.1 |
 | active barangays | Bitmap Heap Scan | `barangays_municipality_id_idx` | 0.02 |
-| by barangay | Nested Loop + Index **Only** Scan | `barangays_municipality_id_idx`, `residents_municipality_id_barangay_id_in_circulation_idx` | 1.61 |
+| by barangay | Nested Loop + Index **Only** Scan | `barangays_municipality_id_idx`, `residents_municipality_id_barangay_id_in_circulation_idx` | 1.6-2.9 |
 | new registrations | Index Scan | `residents_municipality_id_created_at_idx` | 0.09 |
 | recently updated | Index Scan | `residents_municipality_id_updated_at_idx` | 0.08 |
 | potential duplicates | Merge Join | `duplicate_candidates_municipality_id_status_idx`, `residents_pkey` ×2 | 0.96 |

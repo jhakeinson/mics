@@ -305,9 +305,23 @@ function countBornWithin(range: BirthDateRange): SQL<number> {
  *
  * **There is deliberately no index for either column and that is not an
  * oversight**: the sex divides a municipality in two and the civil status into
- * six, which the planner is right to answer with a scan of the rows the tenant
- * predicate already narrowed to. `src/db/schema/residents.ts` argues it where
- * the indexes are declared, and #80 is what checked the plans.
+ * six, so there is no selective predicate for an index to answer and the
+ * values themselves have to be read. `src/db/schema/residents.ts` argues it
+ * where the indexes are declared.
+ *
+ * **What #124 measured, and what it corrects in the sentence that used to be
+ * here.** The scan is the *table's* rows and not "the rows the tenant
+ * predicate already narrowed to": the predicate is a heap filter, so the other
+ * municipality's rows are read and discarded on every load of this card — at
+ * 15,000 rows, 2.3 ms against the age-group card's 0.89 ms. Two partial
+ * indexes, `(municipality_id, sex)` and `(municipality_id, civil_status)` on
+ * the lifecycle predicate, would make both index-only exactly as #124's did
+ * for §40's groups, at the cost of two more indexes maintained on every
+ * registration. #124 declined to take that decision on #119's behalf and
+ * recorded the measurement instead; `docs/runbooks/scale-proof.md` has it, and
+ * `tests/scale/dashboard-scale.test.ts` asserts the scan rather than leaving
+ * it unmeasured, so "a scan was recorded and accepted" is a state somebody can
+ * read later.
  */
 
 /** §39's sex, with the count of this caller's scope holding each (#119). */

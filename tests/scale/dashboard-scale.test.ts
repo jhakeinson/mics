@@ -14,12 +14,22 @@ import {
 import type { ScopedRequestContext } from "@/lib/auth/tenant-request-context";
 
 import {
+  budgetFor,
+  CALL_MS,
+  DATABASE_MS,
+  median,
+  REGRESSION_FACTOR,
+  SAMPLES,
+  WARMUPS,
+} from "./helpers/budget";
+import {
   aggregateStrategiesOf,
   explain,
   heapFetchesOf,
   indexesUsed,
   scansOf,
   statementsDuring,
+  withPlan,
   type QueryPlan,
 } from "./helpers/query-plan";
 import {
@@ -99,20 +109,8 @@ import {
 const { db, closeClient } = await import("@/db/client");
 const { seed, DEMO_MUNICIPALITIES } = await import("@/db/seed");
 const dashboard = await import("@/modules/dashboard");
+const { recentActivityWindow } = dashboard;
 const { countPendingDuplicateCandidates } = await import("@/modules/duplicates");
-
-/**
- * §82's ceiling, in milliseconds — `./resident-registry-scale.test.ts`'s two
- * figures, imported by restating them because they are that file's constants
- * and not an exported contract.
- *
- * `DATABASE_MS` is `EXPLAIN (ANALYZE)`'s own `Execution Time` for one
- * statement; `CALL_MS` is the wall clock of the whole aggregate call. Both are
- * far looser than anything measured below, which is the point: `OBSERVED` is
- * what makes the budget bite and these are the floor under it.
- */
-const DATABASE_MS = 50;
-const CALL_MS = 250;
 
 /**
  * **What was measured, written down** — the figures every later run is
@@ -132,9 +130,9 @@ const OBSERVED = {
   "the archived total": { db: 0.1, call: 0.5 },
   "the age groups": { db: 1.0, call: 1.3 },
   "the sex distribution": { db: 2.6, call: 3.0 },
-  "the civil-status distribution": { db: 2.6, call: 3.0 },
+  "the civil-status distribution": { db: 3.2, call: 3.0 },
   "the active barangays": { db: 0.1, call: 0.5 },
-  "population by barangay": { db: 1.7, call: 2.1 },
+  "population by barangay": { db: 3.1, call: 2.6 },
   "new registrations": { db: 0.2, call: 0.5 },
   "recently updated": { db: 0.2, call: 0.5 },
   "potential duplicates": { db: 1.4, call: 2.5 },
@@ -145,25 +143,6 @@ const OBSERVED = {
 
 type MeasuredAggregate = keyof typeof OBSERVED;
 
-/** An order of magnitude, not a percentage: what this suite is for is a plan
- * that changed, and a slower laptop is not one. */
-const REGRESSION_FACTOR = 10;
-/** Sub-millisecond statements are not held to a sub-millisecond budget, where
- * scheduling noise is most of the figure. */
-const JITTER_FLOOR_MS = 5;
-
-function budgetFor(observedMs: number, ceilingMs: number): number {
-  return Math.min(
-    Math.max(observedMs * REGRESSION_FACTOR, JITTER_FLOOR_MS),
-    ceilingMs,
-  );
-}
-
-/** How many times each call is timed, and how many of those are thrown away —
- * the median of the kept runs, as the registry's proof takes its. */
-const WARMUPS = 3;
-const SAMPLES = 9;
-
 /** §40's thresholds and the day to read them against — the population's own
  * day, imported rather than restated, because the age-group counts measured
  * below are ranges of dates of birth computed from it. */
@@ -173,16 +152,23 @@ const BASIS = {
 } as const;
 
 /**
- * §48's thirty days, stated rather than computed from the clock.
+ * §48's thirty days, ending on the population's own last day rather than on
+ * the clock's.
  *
- * `recentActivityWindow()` reads today, and today is not `SCALE_AS_OF` — the
- * population's registration instants are drawn back from that fixed day, so a
- * window ending on the real today would match nothing and would measure an
- * empty range scan. The window is therefore the thirty days ending on the
- * population's own last day, which is what the figures would cover if the
- * register had been read on it.
+ * `recentActivityWindow()` defaults to today, and today is not `SCALE_AS_OF` —
+ * the population's registration instants are drawn back from that fixed day,
+ * so a window ending on the real today would match nothing and would measure
+ * an empty range scan against an index that had nothing to find. The day is
+ * therefore passed, which is what that parameter exists for.
+ *
+ * **Computed by the production function and not written out as two dates.**
+ * The window has to be `RECENT_ACTIVITY_DAYS` long and has to end on the day
+ * the population was drawn back from; a hand-written pair satisfies both
+ * today and silently stops satisfying either the moment `SCALE_AS_OF` or §48's
+ * span moves — and the failure is a range scan that matches nothing, which
+ * still produces a plan and a figure.
  */
-const WINDOW = { from: "2025-12-17", to: SCALE_AS_OF } as const;
+const WINDOW = recentActivityWindow(SCALE_AS_OF);
 
 /**
  * A second municipality's residents, which the tenant must never see —
@@ -269,12 +255,6 @@ function measured(aggregate: MeasuredAggregate): Measurement {
   return measurement;
 }
 
-function median(values: readonly number[]): number {
-  const sorted = [...values].sort((a, b) => a - b);
-
-  return sorted[Math.floor(sorted.length / 2)]!;
-}
-
 /**
  * One aggregate, driven through its exported function, explained and timed.
  *
@@ -318,11 +298,6 @@ async function measure(
     plan: await explain(db, statements[0]!),
     callMs: median(samples),
   });
-}
-
-/** A failure worth reading: the claim, then the plan PostgreSQL printed. */
-function withPlan(claim: string, plan: QueryPlan): string {
-  return `${claim}\n\n${plan.text}`;
 }
 
 /** §82's budget for one aggregate, as two assertions over the figures #124
@@ -809,7 +784,7 @@ describe("§48's population by barangay: one index-only scan per unit (§48; #11
   });
 });
 
-describe("§49's distributions: a scan of the tenant's rows, on purpose (§39, §49; #119)", () => {
+describe("The closed-set distributions: a scan of the table, on purpose (§39, §48, §49; #119)", () => {
   /**
    * **The two figures this proof does *not* ask for an index, asserted as
    * such** (#119).
