@@ -544,6 +544,51 @@ export const residents = pgTable(
         sql`${table.deletedAt} is null and ${residentInCirculation(table.status)}`,
       ),
     /**
+     * **The index §48's age-group card is answered from** — #124's finding,
+     * and the same shape as the one above for the same reason (PRD §40, §48,
+     * §82, §83).
+     *
+     * §48 asks how a municipality's population divides into §40's three
+     * groups, and `countResidentsByAgeGroup` asks it as one statement: three
+     * `count(*) filter (where date_of_birth between …)` over the tenant's
+     * residents in circulation. There is no `date_of_birth` in that query's
+     * `WHERE` — the ranges are in the aggregates — so what the statement needs
+     * is *every* in-circulation resident's date of birth and nothing else.
+     *
+     * `residents_municipality_id_date_of_birth_idx` above holds exactly those
+     * two columns and still could not answer it, for #81's reason one table
+     * up: it is not partial, so `deleted_at` and `status` are not in it, and
+     * every entry found would need a heap visit to be tested. #124 measured
+     * what the planner did with that — a sequential scan of the **whole**
+     * `residents` table, 15,000 rows read to count 9,613 of them, so one large
+     * municipality's dashboard reads every other municipality's residents.
+     * That is #80's first finding again, in a second query.
+     *
+     * Partial on the same predicate as the index above, built from the same
+     * `residentInCirculation` so the two cannot drift, and the card becomes an
+     * index-only scan over the tenant's own entries: `Heap Fetches: 0`, 46
+     * buffers where the scan read 441. `docs/runbooks/scale-proof.md` has both
+     * plans and `pnpm test:scale` holds the card to this index by name.
+     *
+     * **It does not replace the index above and does not take its work.** That
+     * one is not partial, so it is what serves §52's age-group filter over a
+     * list that may include §47's archived records; and #81's pair above stays
+     * the cheaper answer to every count that does not need a date of birth,
+     * because two columns of eight distinct pairs deduplicate to a fraction of
+     * this index's size. Both were re-measured in #124 and neither moved.
+     *
+     * **A barangay reader's card does not use this one either, and should
+     * not.** `actorScoped` adds `barangay_id` to their predicate, which this
+     * index does not carry, so their card is answered from #81's pair — one
+     * barangay's entries rather than the municipality's. Measured in the same
+     * runbook section.
+     */
+    index("residents_municipality_id_date_of_birth_in_circulation_idx")
+      .on(table.municipalityId, table.dateOfBirth)
+      .where(
+        sql`${table.deletedAt} is null and ${residentInCirculation(table.status)}`,
+      ),
+    /**
      * §52's registration and update date ranges, which #79 made filterable
      * and §83 asks for by name.
      *
@@ -555,12 +600,19 @@ export const residents = pgTable(
      * usable — a predicate written as `date(created_at) = …` would not reach
      * either of them.
      *
-     * There is deliberately no index for the sex, the civil status or the age
-     * group. The first two divide a municipality into two and six, which the
-     * planner is right to answer with a scan of the rows the tenant predicate
-     * already narrowed to; the third is a range over `date_of_birth`, which
-     * has its own index above. #80 is the ticket that checks the plans rather
-     * than the guesses.
+     * There is deliberately no index for the sex or the civil status. They
+     * divide a municipality into two and six, so there is no selective
+     * predicate for an index to answer and the values themselves have to be
+     * read — #119's decision, and #124 is the ticket that read the plan rather
+     * than the guess. It is a scan of the *table*, not of "the rows the tenant
+     * predicate already narrowed to" as this comment used to claim: the
+     * predicate is a heap filter, so the other municipalities' rows are read
+     * and discarded. `src/modules/dashboard/repository.ts` carries the
+     * measurement and what it would cost to fix.
+     *
+     * The age group is a range over `date_of_birth` and does have indexes —
+     * both above: the non-partial one for §52's filter, and #124's partial
+     * twin for §48's card.
      */
     index("residents_municipality_id_created_at_idx").on(
       table.municipalityId,

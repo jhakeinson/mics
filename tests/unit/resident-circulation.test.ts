@@ -41,8 +41,20 @@ import {
  * arrives as a literal or as a parameter. */
 const dialect = new PgDialect();
 
-/** The index §50's list total is answered from — #81's, as #91 left it. */
-const LIST_TOTAL_INDEX = "residents_municipality_id_barangay_id_in_circulation_idx";
+/**
+ * Every index that is partial on this predicate — #81's, as #91 left it, and
+ * #124's beside it (§48's age-group card).
+ *
+ * A list rather than the one index, because the property each of them depends
+ * on is the same property and there is nothing about a second one that makes
+ * it safer: both are index-*only* scans only while PostgreSQL can prove the
+ * index's `WHERE` from the query's own clauses, and a predicate changed in
+ * `residentInCirculation` without a migration costs both of them that at once.
+ */
+const IN_CIRCULATION_INDEXES = [
+  "residents_municipality_id_barangay_id_in_circulation_idx",
+  "residents_municipality_id_date_of_birth_in_circulation_idx",
+] as const;
 
 /** Every committed migration, as text. */
 function migrations(): string[] {
@@ -84,7 +96,9 @@ describe("the registry's circulating states (§44, §47)", () => {
     expect(query.sql).not.toContain("$1");
   });
 
-  it("is the same predicate the list total's index is partial on", () => {
+  it.each(IN_CIRCULATION_INDEXES)(
+    "is the same predicate %s is partial on",
+    (index) => {
     const { sql: fragment } = dialect.sqlToQuery(
       residentInCirculation(residents.status),
     );
@@ -95,7 +109,7 @@ describe("the registry's circulating states (§44, §47)", () => {
       a missing-file error that says nothing about the predicate.
     */
     const creations = migrations().filter((migration) =>
-      migration.includes(`CREATE INDEX "${LIST_TOTAL_INDEX}"`),
+      migration.includes(`CREATE INDEX "${index}"`),
     );
 
     /*
@@ -109,5 +123,6 @@ describe("the registry's circulating states (§44, §47)", () => {
     */
     expect(creations).toHaveLength(1);
     expect(creations[0]).toContain(fragment);
-  });
+    },
+  );
 });

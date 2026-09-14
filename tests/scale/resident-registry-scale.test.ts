@@ -13,11 +13,21 @@ import {
 import type { ScopedRequestContext } from "@/lib/auth/tenant-request-context";
 
 import {
+  budgetFor,
+  CALL_MS,
+  DATABASE_MS,
+  median,
+  REGRESSION_FACTOR,
+  SAMPLES,
+  WARMUPS,
+} from "./helpers/budget";
+import {
   explain,
   heapFetchesOf,
   indexesUsed,
   scansOf,
   statementsDuring,
+  withPlan,
   type QueryPlan,
 } from "./helpers/query-plan";
 import {
@@ -84,28 +94,6 @@ const { seed, DEMO_MUNICIPALITIES } = await import("@/db/seed");
 const { listResidents } = await import("@/modules/residents");
 
 /**
- * §82's ceiling, in milliseconds — the absolute figure no statement and no
- * call may exceed however fast the machine is.
- *
- * §82 asks for "tens of thousands" and "hundreds of thousands" of residents
- * and names no number, so a number has to be chosen and defended here. These
- * are it, and on their own they are far too loose to catch anything: every
- * statement measured below runs in single-digit milliseconds, so a fiftyfold
- * regression would pass `DATABASE_MS` untouched. `OBSERVED` beneath them is
- * what makes the budget bite; these two are the floor under it.
- *
- * Two figures rather than one, because they answer different questions.
- * `DATABASE_MS` is `EXPLAIN (ANALYZE)`'s own `Execution Time` for one
- * statement — the database's share alone, with the driver, the pool and
- * drizzle excluded, and the figure a plan change moves. `CALL_MS` is the wall
- * clock of the whole `listResidents` call, which is both statements (they run
- * concurrently), the driver and the row mapping — what a page actually waits
- * for, and the noisier of the two.
- */
-const DATABASE_MS = 50;
-const CALL_MS = 250;
-
-/**
  * **What was measured, written down** — the figures every later run is
  * compared against (#80, #81).
  *
@@ -141,30 +129,6 @@ const OBSERVED = {
   "a filtered page": { rows: 0.2, total: 0.5, call: 0.9 },
   "a barangay page": { rows: 0.3, total: 0.3, call: 0.9 },
 } as const;
-
-const REGRESSION_FACTOR = 10;
-const JITTER_FLOOR_MS = 5;
-
-/** The budget one statement is held to: an order of magnitude above what it
- * was measured at, never below the noise floor, and never above §82's own
- * ceiling. */
-function budgetFor(observedMs: number, ceilingMs: number): number {
-  return Math.min(
-    Math.max(observedMs * REGRESSION_FACTOR, JITTER_FLOOR_MS),
-    ceilingMs,
-  );
-}
-
-/**
- * How many times each measurement is taken, and how many of those are thrown
- * away.
- *
- * The median of the kept runs, not the mean: one scheduler hiccup should not
- * decide whether the registry is within budget, and a median of nine is stable
- * enough to compare between runs while costing under a second.
- */
-const WARMUPS = 3;
-const SAMPLES = 9;
 
 /** §40's thresholds and the day to read them against — the population's own
  * day, imported rather than restated, because the age-group filter measured
@@ -281,12 +245,6 @@ const FIRST_PAGE = {
  */
 const SEARCH_TERM = "dela cruz";
 
-function median(values: readonly number[]): number {
-  const sorted = [...values].sort((a, b) => a - b);
-
-  return sorted[Math.floor(sorted.length / 2)]!;
-}
-
 /**
  * One query, driven through the repository, explained and timed.
  *
@@ -348,11 +306,6 @@ async function measure(
     callMs: median(samples),
     matched: result.total,
   });
-}
-
-/** A failure worth reading: the claim, then the plan PostgreSQL printed. */
-function withPlan(claim: string, plan: QueryPlan): string {
-  return `${claim}\n\n${plan.text}`;
 }
 
 /**

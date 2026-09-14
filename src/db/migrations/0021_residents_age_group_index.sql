@@ -1,0 +1,39 @@
+-- §48's age-group card, as an index (PRD §40, §48, §82, §83; #124).
+--
+-- #124 read the plan of every aggregate Phase 9's dashboard added and found
+-- one that was #80's first finding all over again: the municipality-wide
+-- age-group card was a **sequential scan of the whole `residents` table** —
+-- 15,000 rows read to count the tenant's 9,613 — so one large municipality's
+-- dashboard read every other municipality's residents.
+--
+-- `countResidentsByAgeGroup` is one statement: three
+-- `count(*) filter (where date_of_birth between …)` over the tenant's
+-- residents in circulation, with §40's thresholds already turned into ranges
+-- of dates of birth (`birthDateRangeForAgeGroup`). The ranges are in the
+-- aggregates and not in the `WHERE`, so what the statement needs is every
+-- in-circulation resident's date of birth and nothing else.
+--
+-- `residents_municipality_id_date_of_birth_idx` holds exactly those two
+-- columns and still could not answer it, for the reason
+-- `0011_resident_list_total_index.sql`'s partial index was added: it is not
+-- partial, so `deleted_at` and `status` are not in it, every entry found
+-- needs a heap visit to be tested,
+-- and the planner prices that above reading the table.
+--
+-- This is that index made partial on the lifecycle predicate — the same one
+-- `residents_municipality_id_barangay_id_in_circulation_idx` carries, built
+-- in the schema from the same `residentInCirculation` so the two cannot drift
+-- from the predicate the repository composes. The card becomes an index-only
+-- scan over the tenant's own entries: `Heap Fetches: 0`, 46 buffers where the
+-- scan read 441.
+--
+-- **Additive, and it takes no other query's work.** Both indexes it sits
+-- beside were re-measured in #124 and neither plan moved: §50's unfiltered
+-- total still reaches #81's pair, which deduplicates to a fraction of this
+-- index's size, and §52's age-group *filter* still reaches the non-partial
+-- index above, which is the one that can see §47's archived records.
+--
+-- `src/db/schema/residents.ts` is the argument, and
+-- `tests/scale/dashboard-scale.test.ts` is the plan it claims —
+-- `docs/runbooks/scale-proof.md` has both plans side by side.
+CREATE INDEX "residents_municipality_id_date_of_birth_in_circulation_idx" ON "residents" USING btree ("municipality_id","date_of_birth") WHERE "residents"."deleted_at" is null and "residents"."status" not in ('MERGED');

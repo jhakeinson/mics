@@ -1036,6 +1036,10 @@ describe("§83's indexes are on the table, not only in the schema file", () => {
         // one of §83's own — see `docs/runbooks/scale-proof.md`. #91 moved it
         // when the lifecycle predicate grew §44's exclusion.
         "residents_municipality_id_barangay_id_in_circulation_idx",
+        // #124's, the same shape over §40's column: what §48's age-group card
+        // is answered from, and the reason the card is not a sequential scan
+        // of the whole table — same runbook.
+        "residents_municipality_id_date_of_birth_in_circulation_idx",
         // §60's scoped unique, which is also the index the code is looked up
         // by (§51's "Resident ID" search field).
         "residents_municipality_id_resident_code_key",
@@ -1062,10 +1066,21 @@ describe("§83's indexes are on the table, not only in the schema file", () => {
       which costs the count its `Heap Fetches: 0` while still looking like an
       index scan in every plan and passing every other assertion here.
     */
-    expect(
-      byName.get("residents_municipality_id_barangay_id_in_circulation_idx"),
-    ).toContain(
-      "WHERE ((deleted_at IS NULL) AND (status <> 'MERGED'::resident_status))",
-    );
+    /*
+      Both of the partial indexes, and the same `WHERE` on each (#124). They
+      are partial on one predicate because they are partial on one *function* —
+      `residentInCirculation`, called by the query and by both declarations —
+      and `tests/unit/resident-circulation.test.ts` is what holds the
+      migrations to its text. This is the half that reads the database, so it
+      is also what catches a migration generated and never applied.
+    */
+    for (const index of [
+      "residents_municipality_id_barangay_id_in_circulation_idx",
+      "residents_municipality_id_date_of_birth_in_circulation_idx",
+    ]) {
+      expect(byName.get(index), index).toContain(
+        "WHERE ((deleted_at IS NULL) AND (status <> 'MERGED'::resident_status))",
+      );
+    }
   });
 });

@@ -305,9 +305,23 @@ function countBornWithin(range: BirthDateRange): SQL<number> {
  *
  * **There is deliberately no index for either column and that is not an
  * oversight**: the sex divides a municipality in two and the civil status into
- * six, which the planner is right to answer with a scan of the rows the tenant
- * predicate already narrowed to. `src/db/schema/residents.ts` argues it where
- * the indexes are declared, and #80 is what checked the plans.
+ * six, so there is no selective predicate for an index to answer and the
+ * values themselves have to be read. `src/db/schema/residents.ts` argues it
+ * where the indexes are declared.
+ *
+ * **What #124 measured, and what it corrects in the sentence that used to be
+ * here.** The scan is the *table's* rows and not "the rows the tenant
+ * predicate already narrowed to": the predicate is a heap filter, so the other
+ * municipality's rows are read and discarded on every load of this card — at
+ * 15,000 rows, 2.3 ms against the age-group card's 0.89 ms. Two partial
+ * indexes, `(municipality_id, sex)` and `(municipality_id, civil_status)` on
+ * the lifecycle predicate, would make both index-only exactly as #124's did
+ * for §40's groups, at the cost of two more indexes maintained on every
+ * registration. #124 declined to take that decision on #119's behalf and
+ * recorded the measurement instead; `docs/runbooks/scale-proof.md` has it, and
+ * `tests/scale/dashboard-scale.test.ts` asserts the scan rather than leaving
+ * it unmeasured, so "a scan was recorded and accepted" is a state somebody can
+ * read later.
  */
 
 /** §39's sex, with the count of this caller's scope holding each (#119). */
@@ -495,9 +509,23 @@ export type BarangayPopulation = {
  * on counting them, and the two would disagree. An inactive barangay is not
  * *coverage*; its residents are still the register's.
  *
- * `count(residents.id)` and not `count()`: the unmatched row carries a null
- * resident, which `count(*)` reports as one person and `count(<column>)`
- * reports as none.
+ * **`count(<a column of residents>)` and not `count()`**: the unmatched row
+ * carries a null resident, which `count(*)` reports as one person and
+ * `count(<column>)` reports as none.
+ *
+ * **And that column is `barangay_id` rather than `id`, which is the difference
+ * between the plan below and a sequential scan of the whole table** (#124).
+ * Either column answers the same figure — both are `not null` on `residents`,
+ * so both are null exactly for the barangay that matched nobody — but only one
+ * of them is in the index the join's predicate is partial on. Asking for `id`
+ * asks for a column that index does not carry, so every entry it found would
+ * need a heap visit, and the planner read the table instead: 15,000 rows and a
+ * 9,613-row sort to answer for four barangays, with the other municipality's
+ * residents read along the way. Asking for `barangay_id` — which the join has
+ * *already* matched on — leaves nothing outside the index, and the plan is a
+ * nested loop of four index-only scans, `Heap Fetches: 0`, 15 buffers against
+ * 441. `docs/runbooks/scale-proof.md` has both plans; the suite holds this one
+ * to the index by name.
  *
  * **What the sum rests on, said out loud.** The entries add up to
  * `countResidentsInCirculation` only while every resident of the tenant is
@@ -526,13 +554,16 @@ export type BarangayPopulation = {
  * The join's own predicate is the one
  * `residents_municipality_id_barangay_id_in_circulation_idx` is partial on,
  * with both of its columns bound — the tenant to the context and the barangay
- * to the row being joined — which is the shape #81 built it for (#80, #124).
+ * to the row being joined — which is the shape #81 built it for, and which
+ * #124 measured rather than left asserted (#80, #124).
  */
 export async function residentsByBarangay(
   context: ScopedRequestContext,
   db: SchemaDatabase,
 ): Promise<BarangayPopulation[]> {
-  const population = count(residents.id);
+  // `barangay_id` and not `id`, and the docstring above is why: both answer
+  // the same figure, and only this one is in the index the join is partial on.
+  const population = count(residents.barangayId);
 
   const rows = await db
     .select({
