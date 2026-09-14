@@ -9,6 +9,7 @@ import {
   DUPLICATE_CANDIDATE_PENDING,
   barangays,
   duplicateCandidates,
+  residentActive,
   residents,
   type DuplicateCandidate,
   type DuplicateCandidateDecided,
@@ -635,8 +636,24 @@ export type DuplicateCandidatePage = {
  * (CODING_STANDARDS 7.2).
  */
 function pairInCirculation(): SQL {
+  /*
+    `residentActive` and not `eq(resident.status, "ACTIVE")`, which is what
+    stood here, for the reason `residentInCirculation` beside it exists (#91,
+    #125). `residents_municipality_id_id_barangay_id_active_idx` is partial on
+    exactly this clause, and it is an index-*only* scan only while PostgreSQL
+    can prove the index's `WHERE` from the query's own — so the two have to be
+    one fragment rather than two spellings that agree today.
+
+    The rendering matters as much as the text: `eq()` binds the status as `$1`,
+    and a `Param` is not something the implication proof can match against the
+    index's `Const`. It survived on PostgreSQL's custom plan folding the value
+    back in, which is a property of *when* the statement is planned rather than
+    of the query — exactly the kind of thing that is true until a generic plan
+    is chosen and then silently is not.
+    `tests/unit/resident-circulation.test.ts` pins both halves.
+  */
   const inCirculation = (resident: typeof residentA | typeof residentB) =>
-    and(eq(resident.status, "ACTIVE"), isNull(resident.deletedAt));
+    and(residentActive(resident.status), isNull(resident.deletedAt));
 
   return and(inCirculation(residentA), inCirculation(residentB))!;
 }
@@ -795,6 +812,37 @@ async function listCandidatesWithStatus(
  * with four joins to render one integer would pull a reviewer's whole backlog
  * through the process on every dashboard load, and hand this caller pair
  * details the card never shows (§73).
+ *
+ * **The two resident joins are the cost of this figure, and #125 measured
+ * what could and could not be done about them** (#124's second finding).
+ *
+ * They cannot be removed. A candidate carries neither resident's lifecycle nor
+ * their barangay, and putting them there would buy a cheaper count at the
+ * price of a denormalisation that §47's archive, §47's restore, §53's merge
+ * and every barangay transfer would each have to maintain — which is the
+ * drift this function was written to be incapable of. The join is what makes
+ * the card and the queue the same predicate.
+ *
+ * What could be done is making both sides index-only.
+ * `residents_municipality_id_id_barangay_id_active_idx` is partial on exactly
+ * `pairInCirculation` and carries the barangay `pairWithinScope` asks for, so
+ * the pair-to-resident lookup is answered from the tenant's own entries:
+ * `Heap Fetches: 0`, 60 buffers against 176 for a municipal reader and 58
+ * against 168 for a barangay one. Before it the planner reached
+ * `residents_pkey`, which leads with `id` and is therefore not narrowed by the
+ * tenant at all — the municipality, the status and `deleted_at` were all heap
+ * filters over a deployment-wide index.
+ *
+ * **What stays is that the count still reads the tenant's register, and that
+ * is the cheaper plan rather than an unfixed one.** At the backlog measured
+ * the planner merge-joins, which walks the register's entries once per side
+ * and stops at the last pair; driving it from the backlog instead — the
+ * nested loop #124 wondered about — costs a B-tree descent per pending pair
+ * and was measured at 1,358 buffers against the merge's 60. A pass over a
+ * compact partial index is cheaper than one descent per pair past roughly
+ * twenty of them, so the shape that scales with the backlog is the *more*
+ * expensive of the two here. The planner picks between them on the ratio, both
+ * are correct, and `docs/runbooks/scale-proof.md` records the plans.
  */
 export async function countPendingDuplicateCandidates(
   context: ScopedRequestContext,

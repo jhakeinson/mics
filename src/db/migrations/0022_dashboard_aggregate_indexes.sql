@@ -1,0 +1,91 @@
+-- §48's and §49's remaining register-wide reads, as indexes (PRD §39, §44,
+-- §47, §48, §49, §82, §83; #124, #125).
+--
+-- #124 proved Phase 9's dashboard at 10,000 residents and deliberately left
+-- two findings undecided, with the measurements written down rather than a
+-- ticket filed. The decision has since been taken: fix both. This migration is
+-- the half of it that is an index.
+--
+-- **§49's two closed-set distributions were a sequential scan of the whole
+-- table.** `countResidentsBySex` and `countResidentsByCivilStatus` are one
+-- grouped pass each over the caller's scope in circulation. Nothing narrows on
+-- the grouped column, and #119 read that as "no index can help" — but an
+-- aggregate that must read every value is served by *coverage*, not by
+-- selectivity. Without an index the tenant predicate was a heap filter, so the
+-- 15,000-row table was read to group the tenant's 9,613 and the other
+-- municipality's 5,387 were discarded on every load of the card: 2.3 ms
+-- against the age-group card's 0.89 ms once `0021` had fixed that one. With
+-- these two it is an index-only scan of the tenant's own entries —
+-- `Heap Fetches: 0`, 11 buffers where the scan read 441.
+--
+-- The column order was arrived at by measuring three shapes.
+-- `(municipality_id, sex)` — what the runbook first proposed — answers a
+-- municipal reader perfectly and cannot cover §49's, whose predicate
+-- `actorScoped` has written `barangay_id` into: that reader stays on a bitmap
+-- heap scan at 297 buffers. `(municipality_id, barangay_id, sex)` covers both
+-- and takes three of `0012`'s index's plans, because it is partial on the same
+-- predicate and leads with the same two columns. The shape below does neither:
+-- the grouped column second means the entries arrive already grouped, and
+-- means a query binding `barangay_id` cannot use this index as a range — so
+-- `0012`'s narrower pair keeps every plan it had — while `barangay_id` last is
+-- still read off the entry, which is what makes §49's card index-only at 11
+-- buffers against 297.
+--
+-- **The cost is two more indexes maintained on every registration, and it was
+-- accepted deliberately.** Two of §48's eleven cards were reading every other
+-- municipality's register on every load; these are what stop them. That is the
+-- reason, recorded here so the next person reading this table's index list has
+-- one.
+--
+-- **§44's candidate pairs were resolved through `residents_pkey`.** §48's
+-- "Potential duplicates" card, and §44's queue behind it, join both residents
+-- a pair names because the lifecycle and the barangay live on those rows and
+-- not on the candidate. Nothing could serve that from an index alone:
+-- `residents_municipality_id_id_key` holds the join columns but is not
+-- partial, so the planner used `residents_pkey` — which leads with `id` and is
+-- therefore not narrowed by the tenant at all — with the municipality, the
+-- status and `deleted_at` applied as heap filters, twice. 176 buffers for one
+-- integer on a dashboard. The third index below makes both sides index-only
+-- over the tenant's active entries: 60 buffers municipal against 176, 58
+-- barangay-scoped against 168, `Heap Fetches: 0` on both.
+--
+-- Its predicate is `status = 'ACTIVE'` and not the registry's weaker
+-- exclusion, because §44's `pairInCirculation` asks for the active record on
+-- both sides; an index partial on the weaker one would still be usable and
+-- would stop being index-*only*. It is built in the schema from the same
+-- `residentActive` that predicate composes, so the two cannot drift.
+--
+-- The join itself stays. The lifecycle and the barangay live on `residents`,
+-- and copying them onto `duplicate_candidates` would buy a cheaper count at
+-- the price of a denormalisation that archive, restore, merge and every
+-- barangay transfer would each have to maintain. The plan that would read the
+-- *backlog* rather than the register — a nested loop over the pending pairs —
+-- was measured at 1,358 buffers against this one's 60, because a pass over a
+-- compact partial index is cheaper than a B-tree descent per pair past roughly
+-- twenty of them.
+--
+-- **All three are additive, and what they moved was measured rather than
+-- assumed**: every plan in `docs/runbooks/scale-proof.md` was re-read with
+-- them in place. Besides the three cards above, two §52 plans moved and both
+-- moved the right way.
+--
+-- Its filtered list total names a sex, so all three columns of the first index
+-- below bind and it reached that instead of `0012`'s pair — the same figure
+-- from a bitmap half the size (293 buffers against 297).
+--
+-- Its *status* filter narrowed to `ACTIVE` is `residentLifecycle`'s ACTIVE arm
+-- — `status = 'ACTIVE' and deleted_at is null` — which is exactly the third
+-- index's predicate, so that count is now an index-only scan. It had been a
+-- **sequential scan of the whole table**: 441 buffers and 3.9 ms against 82
+-- and 1.2, `Heap Fetches: 0`. Neither proof had a plan for that filter until
+-- #125 added one, so it is a finding this migration fixes by accident and a
+-- second reason the third index below exists.
+-- `tests/scale/resident-registry-scale.test.ts` pins it.
+--
+-- Nothing else moved. `src/db/schema/residents.ts` carries the full
+-- argument, `tests/scale/dashboard-scale.test.ts` holds each card to its index
+-- by name and to `Heap Fetches: 0`, and the runbook has the plans side by
+-- side.
+CREATE INDEX "residents_scoped_sex_in_circulation_idx" ON "residents" USING btree ("municipality_id","sex","barangay_id") WHERE "residents"."deleted_at" is null and "residents"."status" not in ('MERGED');--> statement-breakpoint
+CREATE INDEX "residents_scoped_civil_status_in_circulation_idx" ON "residents" USING btree ("municipality_id","civil_status","barangay_id") WHERE "residents"."deleted_at" is null and "residents"."status" not in ('MERGED');--> statement-breakpoint
+CREATE INDEX "residents_municipality_id_id_barangay_id_active_idx" ON "residents" USING btree ("municipality_id","id","barangay_id") WHERE "residents"."deleted_at" is null and "residents"."status" = 'ACTIVE';

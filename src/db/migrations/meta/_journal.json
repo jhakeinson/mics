@@ -141,6 +141,13 @@
       "when": 1789356865750,
       "tag": "0021_residents_age_group_index",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1789370810282,
+      "tag": "0022_dashboard_aggregate_indexes",
+      "breakpoints": true
     }
   ]
 }

@@ -290,8 +290,8 @@ function countBornWithin(range: BirthDateRange): SQL<number> {
  * query.** The counts come back grouped, and are folded onto the declared tuple
  * — every value starting at zero and only the ones the database reported moving
  * off it. The alternative, a conditional aggregate per value as
- * `countResidentsByAgeGroup` uses, would be six `count(*) filter (...)` over an
- * unindexed column where one `GROUP BY` already does the same single pass;
+ * `countResidentsByAgeGroup` uses, would be six `count(*) filter (...)` over one
+ * index scan where a single `GROUP BY` already does that pass;
  * §40's groups are conditional aggregates because they are *ranges* derived at
  * request time and are not a column at all.
  *
@@ -303,25 +303,31 @@ function countBornWithin(range: BirthDateRange): SQL<number> {
  * columns are `not null` (`src/db/schema/residents.ts`), so there is no
  * unattributed remainder for the sum to lose.
  *
- * **There is deliberately no index for either column and that is not an
- * oversight**: the sex divides a municipality in two and the civil status into
- * six, so there is no selective predicate for an index to answer and the
- * values themselves have to be read. `src/db/schema/residents.ts` argues it
- * where the indexes are declared.
+ * **Both are answered from an index of their own, over the rows the tenant
+ * predicate narrowed to** — `residents_scoped_sex_in_circulation_idx` and
+ * `residents_scoped_civil_status_in_circulation_idx`, partial on the same
+ * lifecycle predicate this composes, led by the tenant and closing with the
+ * `barangay_id` `actorScoped` may have added. The statement reads the tenant's
+ * own entries and nothing else, under either scope: `Heap Fetches: 0`, 11
+ * buffers where the scan this replaced read 441.
  *
- * **What #124 measured, and what it corrects in the sentence that used to be
- * here.** The scan is the *table's* rows and not "the rows the tenant
- * predicate already narrowed to": the predicate is a heap filter, so the other
- * municipality's rows are read and discarded on every load of this card — at
- * 15,000 rows, 2.3 ms against the age-group card's 0.89 ms. Two partial
- * indexes, `(municipality_id, sex)` and `(municipality_id, civil_status)` on
- * the lifecycle predicate, would make both index-only exactly as #124's did
- * for §40's groups, at the cost of two more indexes maintained on every
- * registration. #124 declined to take that decision on #119's behalf and
- * recorded the measurement instead; `docs/runbooks/scale-proof.md` has it, and
- * `tests/scale/dashboard-scale.test.ts` asserts the scan rather than leaving
- * it unmeasured, so "a scan was recorded and accepted" is a state somebody can
- * read later.
+ * **That sentence is new, and the one it replaces was false.** #119 declared
+ * these two unindexable — the sex divides a municipality in two and the civil
+ * status into six, so there is no selective predicate for an index to
+ * *answer* — and this docstring then claimed the scan was "the rows the tenant
+ * predicate already narrowed to". #124 read the plan: it was a sequential scan
+ * of the whole table, the predicate applied as a heap filter, the other
+ * municipality's 5,387 rows read and discarded on every load of this card at
+ * 2.3 ms against the age-group card's 0.89 ms. Selectivity was the wrong test.
+ * An aggregate that has to read every value is served by an index that
+ * *covers* it, and that is the shape §40's groups were fixed into one finding
+ * earlier.
+ *
+ * `src/db/schema/residents.ts` argues the pair where they are declared,
+ * including the three column orders that were measured before this one; the
+ * plans are in
+ * `docs/runbooks/scale-proof.md` and `tests/scale/dashboard-scale.test.ts`
+ * holds both cards to their index by name, under both scopes.
  */
 
 /** §39's sex, with the count of this caller's scope holding each (#119). */
