@@ -495,9 +495,23 @@ export type BarangayPopulation = {
  * on counting them, and the two would disagree. An inactive barangay is not
  * *coverage*; its residents are still the register's.
  *
- * `count(residents.id)` and not `count()`: the unmatched row carries a null
- * resident, which `count(*)` reports as one person and `count(<column>)`
- * reports as none.
+ * **`count(<a column of residents>)` and not `count()`**: the unmatched row
+ * carries a null resident, which `count(*)` reports as one person and
+ * `count(<column>)` reports as none.
+ *
+ * **And that column is `barangay_id` rather than `id`, which is the difference
+ * between the plan below and a sequential scan of the whole table** (#124).
+ * Either column answers the same figure — both are `not null` on `residents`,
+ * so both are null exactly for the barangay that matched nobody — but only one
+ * of them is in the index the join's predicate is partial on. Asking for `id`
+ * asks for a column that index does not carry, so every entry it found would
+ * need a heap visit, and the planner read the table instead: 15,000 rows and a
+ * 9,613-row sort to answer for four barangays, with the other municipality's
+ * residents read along the way. Asking for `barangay_id` — which the join has
+ * *already* matched on — leaves nothing outside the index, and the plan is a
+ * nested loop of four index-only scans, `Heap Fetches: 0`, 15 buffers against
+ * 441. `docs/runbooks/scale-proof.md` has both plans; the suite holds this one
+ * to the index by name.
  *
  * **What the sum rests on, said out loud.** The entries add up to
  * `countResidentsInCirculation` only while every resident of the tenant is
@@ -526,13 +540,16 @@ export type BarangayPopulation = {
  * The join's own predicate is the one
  * `residents_municipality_id_barangay_id_in_circulation_idx` is partial on,
  * with both of its columns bound — the tenant to the context and the barangay
- * to the row being joined — which is the shape #81 built it for (#80, #124).
+ * to the row being joined — which is the shape #81 built it for, and which
+ * #124 measured rather than left asserted (#80, #124).
  */
 export async function residentsByBarangay(
   context: ScopedRequestContext,
   db: SchemaDatabase,
 ): Promise<BarangayPopulation[]> {
-  const population = count(residents.id);
+  // `barangay_id` and not `id`, and the docstring above is why: both answer
+  // the same figure, and only this one is in the index the join is partial on.
+  const population = count(residents.barangayId);
 
   const rows = await db
     .select({
