@@ -202,6 +202,19 @@ type PlannedResident = {
   readonly archive?: true;
   /** Edited after registration, so §48's "recently updated" has a real edit. */
   readonly edit?: true;
+  /**
+   * §39's optional purok, exactly as it is written into the form (#123).
+   *
+   * Absent here means absent in the register, which is the *stated group* §49's
+   * population-by-purok figure names rather than drops — so the field being
+   * optional on this type is the fixture reproducing the thing under test
+   * rather than a convenience.
+   *
+   * Two residents of barangay one share a purok spelled two ways, which is the
+   * grouping rule — trimmed and case-folded — exercised in a browser rather
+   * than only in SQL.
+   */
+  readonly purokSitio?: string;
 };
 
 /**
@@ -218,13 +231,18 @@ function plan(minorMaxAge: number, seniorMinAge: number): readonly PlannedReside
   return [
     // Barangay one: the minor/adult boundary from both sides, and a senior, so
     // all three groups are non-empty inside a single barangay's scope.
-    { age: minorMaxAge, barangay: 0 },
-    { age: minorMaxAge + 1, barangay: 0, edit: true },
+    //
+    // Their puroks are #123's: two spellings of one place, so §49's chart draws
+    // them as one bar, and a third resident with none recorded, so the stated
+    // group is on the chart too. Whichever of the two barangays this instance's
+    // clerk is posted to therefore has a purok figure worth drawing.
+    { age: minorMaxAge, barangay: 0, purokSitio: "Purok 1" },
+    { age: minorMaxAge + 1, barangay: 0, edit: true, purokSitio: " purok 1 " },
     { age: seniorMinAge, barangay: 0 },
     // Barangay two: the adult/senior boundary from below, and a senior well
     // past it — so the second barangay's population is neither zero nor equal
     // to the first's, and the two bars are distinguishable.
-    { age: seniorMinAge - 1, barangay: 1 },
+    { age: seniorMinAge - 1, barangay: 1, purokSitio: "Sitio Ilaya" },
     { age: seniorMinAge + 5, barangay: 1 },
     // And #121's: registered like the rest, then withdrawn, so it is out of the
     // total, out of the distribution and out of both activity figures while
@@ -343,6 +361,12 @@ async function establish(
                 firstName: `Fixture${written.length + 1}`,
                 lastName,
                 dateOfBirth: latestBirthDateForAge(today, resident.age),
+                // Spread rather than passed as `undefined`, so a resident
+                // planned without one sends no `purokSitio` key at all — which
+                // is what §39's optional field absent actually looks like.
+                ...(resident.purokSitio === undefined
+                  ? {}
+                  : { purokSitio: resident.purokSitio }),
               });
 
               written.push({ resident, id });
@@ -592,6 +616,8 @@ type RegistrationDetails = {
   readonly firstName: string;
   readonly lastName: string;
   readonly dateOfBirth: string;
+  /** §39's optional purok, omitted for the residents that are to have none. */
+  readonly purokSitio?: string;
 };
 
 /**

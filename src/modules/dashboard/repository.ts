@@ -558,6 +558,146 @@ export async function residentsByBarangay(
 }
 
 /**
+ * One purok's share of the population a barangay holds (#123).
+ *
+ * **Two strings, and they answer different questions.** `purok` is the
+ * *grouping key* — the value trimmed and case-folded, which is the rule §39's
+ * free-text column is grouped by and the only thing two spellings of one place
+ * have in common. `name` is a spelling the register actually holds, which is
+ * what a reader sees on the axis: a bar labelled `san roque` because that is
+ * how the fold came out would be the grouping rule leaking onto the screen.
+ *
+ * **Both are `null` for the group of residents with no purok recorded, and
+ * they are null together by construction** rather than by a caller remembering
+ * to check both — see the aggregate below. That group is §39's optional field
+ * left empty, and it is a *stated* group: the widget names it in the registry's
+ * own vocabulary (`src/app/dashboard/purok-population.tsx`), because "the
+ * residents this barangay has not located" is a figure a captain acts on.
+ *
+ * There is no id, which is the whole difference from `BarangayPopulation`
+ * beside it: a barangay is a row and a purok is a value in a column, so the
+ * fold *is* its identity and there is nothing else to name it by.
+ */
+export type PurokPopulation = {
+  /** The grouping key: trimmed and lower-cased. `null` when none is recorded. */
+  readonly purok: string | null;
+  /** A spelling the register holds, for the axis. `null` exactly when `purok` is. */
+  readonly name: string | null;
+  readonly total: number;
+};
+
+/**
+ * §49's distribution one level below the barangay: how this caller's barangay
+ * is spread across its puroks (PRD §22.1, §39, §47, §49, §61, §82; #123).
+ *
+ * **The grouping rule is fixed here and is exactly two operations: trimmed and
+ * case-folded.** `San Roque`, `san roque` and ` San Roque ` are one purok and
+ * one bar; nothing further is attempted. Not accent folding, not abbreviation
+ * matching, and deliberately **not** the trigram similarity the registry uses
+ * for names — `src/modules/residents/normalization.ts` and ADR-0007 are right
+ * there and are the obvious thing to reach for, and reaching for them would be
+ * a category error. That machinery is *duplicate detection*: it exists to
+ * propose that two records might be one person, for a human to decide (§42,
+ * §44, ADR-0006). This is a **grouping**, which nobody reviews — a bar simply
+ * appears, and a reader has to be able to predict which residents are behind
+ * it. `Purok 3` and `Purok Tres` are two bars here, and that is the right
+ * answer: a rule a reader cannot predict is worse than a rule that occasionally
+ * splits.
+ *
+ * **The fold is applied in SQL, not in TypeScript**, which is the same rule
+ * every other aggregate here follows (CODING_STANDARDS 4.7): a query that
+ * selected every resident's purok to group them in the process would pull a
+ * barangay's whole population through to answer with a handful of integers.
+ *
+ * **`nullif(..., '')` is what makes "no purok recorded" one group rather than
+ * two.** §39 leaves the field optional, so an absent purok is a `NULL`; but a
+ * clerk who typed a space left `' '`, which trims to the empty string and is
+ * not null. Both mean the same thing to a reader, so both fold to `NULL` and
+ * land in one group. A `coalesce` to a sentinel string would have been the
+ * other way to write it and is worse: the sentinel is a value a clerk could
+ * conceivably type, and then a real purok would merge into the unrecorded pile.
+ *
+ * **The label is a spelling the register holds, chosen by `min`.** Once two
+ * spellings are one group there is no "correct" capitalization to recover —
+ * only spellings a clerk actually wrote — so this picks one of those rather
+ * than inventing a title case the register does not contain. `min` over the
+ * *trimmed, non-empty* values is what makes it null exactly when the key is:
+ * a group with a key has at least one non-empty spelling in it, and the
+ * unrecorded group has none, so `min` over nulls is null. That is the
+ * `PurokPopulation` docstring's "null together by construction".
+ *
+ * Which spelling `min` lands on depends on the database's collation, which is
+ * fine for a label and is deliberately not asserted on: what a caller is
+ * promised is *a spelling this barangay's register holds*, stable between two
+ * loads of the same page, not a particular one.
+ *
+ * **The entries sum to `countResidentsInCirculation` for the same caller**,
+ * and here that is by construction rather than by a join being written
+ * carefully: one `GROUP BY` over one row set, with the same `actorScoped` and
+ * the same `residentsInCirculation()` predicate, so every resident the total
+ * counts lands in exactly one group and none lands in two. That equation is
+ * the acceptance criterion — the purok figures plus the unrecorded group are
+ * the barangay's total — and `tests/integration/dashboard-purok.test.ts`
+ * asserts it against the total endpoint's own answer.
+ *
+ * **The unrecorded group is ordered by its size like any other**, rather than
+ * pinned to the bottom as "not really a purok". That is the ticket's own
+ * framing made visible: the widget is a data-quality signal as well as a
+ * planning one, and a barangay with half its records unlocated should see that
+ * bar at the *top* where it cannot be missed. Largest first, then by the
+ * folded key so the order is total — two puroks of equal size must not swap
+ * places between two loads of the same page — and Postgres' `NULLS LAST` puts
+ * the unrecorded group after a purok it ties with.
+ *
+ * **No index serves the grouping, and that is expected rather than a finding.**
+ * `purok_sitio` carries none, and `lower(trim(...))` is a function applied to
+ * the column in any case, so no index could be used for the `GROUP BY` as
+ * written. What *is* index-served is the row set being grouped: the `WHERE` is
+ * the predicate `residents_municipality_id_barangay_id_in_circulation_idx` is
+ * partial on, with both of its columns bound for the barangay-scoped caller
+ * this aggregate is for — so the plan is an index scan of one barangay's
+ * residents feeding a hash aggregate over a few hundred rows, not a scan of
+ * the municipality (#80, #81, #124). An expression index on
+ * `lower(trim(purok_sitio))` would buy nothing at that size and would have to
+ * be maintained on every registration.
+ *
+ * **It answers a barangay-scoped caller, and the route refuses any other.** A
+ * purok is a subdivision *of a barangay* and its name is unique only inside
+ * one: every barangay in a municipality has a `Purok 1`, so folding across a
+ * municipality would report one bar of several thousand people who live in
+ * thirty different places. That is not an unhelpful answer, it is a false one,
+ * which is why the refusal is at the route rather than this being left to
+ * whatever scope arrives (`src/app/api/dashboard/authorize.ts`). This function
+ * still takes the ordinary `ScopedRequestContext` and narrows through
+ * `actorScoped` exactly as every aggregate here does — the scope is the
+ * caller's, never a parameter — and the narrowing to *one* barangay is the
+ * boundary's decision, stated where boundaries are.
+ */
+export async function residentsByPurok(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+): Promise<PurokPopulation[]> {
+  // The grouping rule, written once and read three times — select, group and
+  // order. A second spelling of it in the `GROUP BY` is how a fold and its
+  // label start disagreeing about which rows are one bar.
+  const purok = sql<string | null>`nullif(lower(trim(${residents.purokSitio})), '')`;
+  const label = sql<string | null>`min(nullif(trim(${residents.purokSitio}), ''))`;
+  const population = count();
+
+  const rows = await db
+    .select({ purok, name: label, total: population })
+    .from(residents)
+    // The tenant and the actor's barangay first, the lifecycle second, as every
+    // figure above: the grouping narrows inside that predicate and never past
+    // it (§61, CODING_STANDARDS 1.2).
+    .where(actorScoped(context, residents, residentsInCirculation()))
+    .groupBy(purok)
+    .orderBy(desc(population), asc(purok));
+
+  return rows.map((row) => ({ ...row, total: Number(row.total) }));
+}
+
+/**
  * **§48's two activity figures** — how many residents this caller's scope
  * registered inside a window, and how many of its records were changed inside
  * it (§48, §52; #120).

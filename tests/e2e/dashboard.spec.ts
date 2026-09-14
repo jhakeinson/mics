@@ -254,8 +254,22 @@ const SEX_CHART = "Population by sex";
 const CIVIL_STATUS_CHART = "Population by civil status";
 
 /**
- * The nine headings §49's dashboard must carry, and the two it must not
- * (#122).
+ * #123's card — the one figure the barangay dashboard has and the
+ * municipality's does not, and the mirror of the two it goes without.
+ *
+ * A purok is free text below the barangay (§39) and nothing makes it unique, so
+ * a municipality-wide fold would be one bar over as many different places as
+ * there are barangays. The endpoint refuses that caller and the page never
+ * composes the card for them, which is why this appears in `BARANGAY_FIGURES`
+ * below and is asserted absent above.
+ */
+const PUROK_CHART = "Population by purok";
+
+/**
+ * The headings §49's dashboard must carry, and the two it must not (#122, #123).
+ *
+ * Nine of them are §48's, read at a barangay's scope; the tenth is #123's
+ * population by purok, which the municipality dashboard does not carry.
  *
  * Spelled here rather than imported, for `ARCHIVED_FIGURE`'s reason: the
  * constants beside each widget are the *page's* copy, and a test asserting on
@@ -264,6 +278,8 @@ const CIVIL_STATUS_CHART = "Population by civil status";
 const BARANGAY_FIGURES = [
   FIGURE,
   AGE_GROUPS_CARD,
+  // #123's, which is this dashboard's alone.
+  PUROK_CHART,
   AGE_GROUP_CHART,
   SEX_CHART,
   CIVIL_STATUS_CHART,
@@ -562,6 +578,14 @@ test.describe("the municipality dashboard", () => {
 
       await expect(page.getByText(COVERAGE)).toBeVisible();
       await expect(page.getByText(DISTRIBUTION)).toBeVisible();
+
+      /*
+        And not #123's, which is the barangay dashboard's alone: a purok name is
+        unique only inside a barangay, so folding one across a municipality
+        would be a false figure rather than a coarse one. Absent rather than
+        empty — no card, no heading and no chart (§63; #123).
+      */
+      await expect(page.getByText(PUROK_CHART)).toHaveCount(0);
 
       /*
         The bars, which is the claim no other suite can make: recharts emits
@@ -887,9 +911,9 @@ test.describe("the municipality dashboard", () => {
         await expect(page.getByText(BARANGAY_SUBTITLE)).toBeVisible();
         await expect(page.getByText(MUNICIPALITY_SUBTITLE)).toHaveCount(0);
 
-        // All nine figures with a barangay counterpart, by the headings a
-        // reader sees. Not the headline ones: the acceptance criterion is that
-        // a barangay employee gets the whole dashboard.
+        // Every figure with a barangay counterpart, by the headings a reader
+        // sees, plus #123's own. Not the headline ones: the acceptance
+        // criterion is that a barangay employee gets the whole dashboard.
         for (const figure of BARANGAY_FIGURES) {
           await expect(heading(page, figure), figure).toBeVisible();
         }
@@ -915,6 +939,41 @@ test.describe("the municipality dashboard", () => {
         await expect(page.locator("select")).toHaveCount(0);
         await expect(page.getByRole("combobox")).toHaveCount(0);
         await expect(page.locator("form")).toHaveCount(0);
+
+        /*
+          #123's card, drawn rather than only headed. A `ResponsiveContainer`
+          measures the DOM before recharts emits any geometry, so a rendered
+          rectangle inside this card is the proof that the aggregate resolved
+          and the chart painted — which a heading assertion cannot make, and
+          which is the claim no other suite can make at all. The fixture gives
+          both of its barangays a purok for exactly this
+          (`tests/e2e/fixtures/registry.ts`).
+
+          Scoped to the card: three other charts are on this page, so an
+          unscoped `.recharts-bar-rectangle` would be satisfied by any of them.
+        */
+        const purokCard = page
+          .locator('[data-slot="card"]')
+          .filter({ hasText: PUROK_CHART });
+
+        await expect(
+          purokCard.locator(".recharts-bar-rectangle").first(),
+        ).toBeVisible();
+
+        /*
+          And **nothing on it is a link** — ticket 123's headline decision,
+          stated where a person would notice it failing. §50's list has no purok
+          filter and this phase adds none, so an anchor here would either
+          fabricate a filter language for one widget or open a list that ignores
+          the thing clicked. Every other distribution on this page renders one
+          anchor per entry, which is exactly why this is worth asserting: the
+          way to break it is to copy the card beside it.
+
+          Instance-independent, unlike a claim about which puroks are on the
+          chart: whichever barangay this instance's clerk is posted to, and
+          whatever its register holds, the card carries no anchor.
+        */
+        await expect(purokCard.getByRole("link")).toHaveCount(0);
 
         /*
           The figure opens the records it counted, already narrowed. The address
