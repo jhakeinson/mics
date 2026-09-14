@@ -137,6 +137,18 @@ export const RESIDENT_STATUSES_OUT_OF_CIRCULATION: readonly ResidentStatus[] =
   );
 
 /**
+ * §44's and §47's operating state, named once.
+ *
+ * `satisfies ResidentStatus` rather than a bare string: the day the enum above
+ * is rewritten, every reader of this constant is a compile error rather than a
+ * predicate that silently matches nothing. `residentActive` below is the SQL
+ * fragment built from it, and `pairInCirculation`
+ * (`src/modules/duplicates/repository.ts`) is the predicate that fragment's
+ * index has to match.
+ */
+export const RESIDENT_STATUS_ACTIVE = "ACTIVE" satisfies ResidentStatus;
+
+/**
  * **The exclusion, as one SQL fragment used by both the predicate and the
  * index** (#91, #81, #80's first finding).
  *
@@ -184,6 +196,35 @@ export function residentInCirculation(column: PgColumn): SQL {
     : sql`${column} not in (${sql.raw(
         excluded.map((status) => `'${status}'`).join(", "),
       )})`;
+}
+
+/**
+ * **§44's stricter test: the record is `ACTIVE`, not merely circulating** —
+ * one fragment shared by the predicate that asks it and the index that answers
+ * it (#121, #124; PRD §44, §47).
+ *
+ * `residentInCirculation` above is the *registry's* exclusion, and it excludes
+ * only `MERGED` because §47's archive leaves through `deleted_at` instead.
+ * §44's review queue asks for something narrower on both sides of a pair: the
+ * record a reviewer is being asked to judge must be the one the registry is
+ * still operating on, so `pairInCirculation` in
+ * `src/modules/duplicates/repository.ts` tests the status itself
+ * (`src/db/schema/residents.ts`'s invariant makes the two agree on every row
+ * the application writes — this does not lean on that).
+ *
+ * It exists as a function for `residentInCirculation`'s reason and not for a
+ * weaker one. `residents_municipality_id_id_barangay_id_active_idx` below is
+ * partial on exactly this, and that index is only ever index-**only** while
+ * the query's clause is the index's own: `status` is not a column of it, so a
+ * clause the predicate cannot imply away is a heap visit per entry and the
+ * plan the index was added to remove. Two spellings in two files is how that
+ * happens without anybody noticing (#91).
+ *
+ * A literal rather than a bound parameter, for the reason above it: a `Const`
+ * is what the implication proof can match against the index's own.
+ */
+export function residentActive(column: PgColumn): SQL {
+  return sql`${column} = ${sql.raw(`'${RESIDENT_STATUS_ACTIVE}'`)}`;
 }
 
 /**
@@ -589,6 +630,167 @@ export const residents = pgTable(
         sql`${table.deletedAt} is null and ${residentInCirculation(table.status)}`,
       ),
     /**
+     * **The two indexes §49's closed-set distributions are answered from** —
+     * #124's first finding, measured there and fixed here (PRD §39, §48, §49,
+     * §82, §83).
+     *
+     * `countResidentsBySex` and `countResidentsByCivilStatus` are one grouped
+     * pass each: the caller's scope in circulation, `GROUP BY` one column.
+     * Nothing narrows on the grouped column — the sex divides a municipality
+     * in two and the civil status into six, so there is no selective predicate
+     * for an index to *answer*, and that is what #119 read the comment this
+     * pair replaces off. It was the wrong question. What makes an index worth
+     * having here is not selectivity but **coverage**: the statement needs
+     * every in-circulation resident's one value and nothing else, so an index
+     * holding the scope and that value answers it from its own pages and never
+     * touches the table.
+     *
+     * Without them #124 measured a sequential scan of the **whole** table —
+     * 15,000 rows read to group 9,613, the other municipality's 5,387 read and
+     * discarded on every load of the card, at 2.3 ms against the age-group
+     * card's 0.89 ms. That is #80's first finding in a third and fourth query,
+     * and for the third and fourth time the cost was the deployment's rather
+     * than the tenant's. With them it is an index-only scan of the tenant's
+     * own entries: `Heap Fetches: 0`, 11 buffers where the scan read 441.
+     *
+     * **The cost is two more indexes maintained on every registration, and it
+     * was accepted deliberately.** #124 refused to take that decision on
+     * #119's behalf and recorded the measurement instead; the decision has
+     * since been taken with those numbers in hand. An index nobody can find a
+     * reason for is an index the next person deletes, so the reason is here:
+     * two of §48's eleven cards were reading every other municipality's
+     * register, and these are what stop them.
+     *
+     * **The grouped column is second and `barangay_id` third, and that order
+     * is the one thing here that was arrived at by measuring rather than by
+     * reasoning.** Three shapes were tried.
+     *
+     * `(municipality_id, sex)` — what the runbook first proposed — answers a
+     * municipal reader perfectly and cannot cover §49's, because `actorScoped`
+     * writes `barangay_id` into a barangay reader's predicate: that reader
+     * stays on a bitmap heap scan at 297 buffers.
+     *
+     * `(municipality_id, barangay_id, sex)` covers both and **took three of
+     * #81's index's plans**: it is partial on the same predicate and leads
+     * with the same two columns, so the planner reached it for §49's total,
+     * §49's purok fold and §48's population-by-barangay chart — every one of
+     * them correct and every one of them through a wider index than the one
+     * built for it, and the assertions that name #81's index by name failed.
+     * An index that answers a query it was not added for is an index the next
+     * measurement cannot interpret.
+     *
+     * This shape is the one that does neither. The grouped column second means
+     * the entries arrive already grouped — a `GroupAggregate` over the index's
+     * own order, with no hash table and no sort — and it means a query that
+     * binds `barangay_id` alone cannot use this index as a *range*, so #81's
+     * narrower pair keeps every plan it had. (A query that binds the grouped
+     * column *as well* can, and one does: see below.) `barangay_id` last is
+     * still read off the entry, which is what makes §49's card index-only —
+     * 11 buffers, against 297 for the two-column shape and 5 for the one that
+     * cost #81's index its work. Paying six buffers on one card to keep five
+     * other plans interpretable is the trade, and it is the one taken.
+     *
+     * **The names are shortened and that is not a style choice.** The literal
+     * drizzle shape — `residents_municipality_id_civil_status_barangay_id_…`
+     * — runs past the 63 characters PostgreSQL truncates an identifier at,
+     * which would leave the created index under a name no migration and no
+     * test could predict. `scoped` is the two columns `actorScoped` binds,
+     * named once here rather than spelled out past the limit.
+     *
+     * **One plan outside this dashboard moved, and it moved the right way.**
+     * §52's filtered list total names a sex, so all three of the first index's
+     * columns bind and it reaches this instead of #81's pair — the same
+     * figure, from a bitmap half the size (1,196 entries against 2,408, 293
+     * buffers against 297). `tests/scale/resident-registry-scale.test.ts`
+     * records it. The index below moved one more, also for the better;
+     * nothing else in either proof did.
+     *
+     * Partial on the same predicate as the two indexes above, built from the
+     * same `residentInCirculation` so the three cannot drift apart into the
+     * state #91 documents. `pnpm test:scale` holds both cards to these indexes
+     * by name and to `Heap Fetches: 0`, under both scopes, and holds #81's
+     * index to its own five plans — which is what would catch the second shape
+     * above being reintroduced.
+     */
+    index("residents_scoped_sex_in_circulation_idx")
+      .on(table.municipalityId, table.sex, table.barangayId)
+      .where(
+        sql`${table.deletedAt} is null and ${residentInCirculation(table.status)}`,
+      ),
+    index("residents_scoped_civil_status_in_circulation_idx")
+      .on(table.municipalityId, table.civilStatus, table.barangayId)
+      .where(
+        sql`${table.deletedAt} is null and ${residentInCirculation(table.status)}`,
+      ),
+    /**
+     * **The index §44's candidate pairs are resolved to their residents
+     * through** — #124's second finding, and the one index on this table whose
+     * reader is not the registry (PRD §44, §47, §48, §82; #121).
+     *
+     * A duplicate candidate names two residents and carries neither one's
+     * lifecycle nor their barangay, so every read of §44's queue — the page,
+     * its total, and §48's "Potential duplicates" card — joins both resident
+     * rows to ask "are both still in the register, and are both inside this
+     * reader's scope" (`pairInCirculation`, `pairWithinScope` in
+     * `src/modules/duplicates/repository.ts`). That is a lookup by
+     * `(municipality_id, id)` returning `barangay_id` and a lifecycle test,
+     * and before this index there was nothing that could serve it from an
+     * index alone: `residents_municipality_id_id_key` above holds the two join
+     * columns but is not partial, so the lifecycle needs a heap visit, and the
+     * planner read `residents_pkey` — which leads with `id` and therefore is
+     * **not** narrowed by the tenant at all — with the municipality, the
+     * status and `deleted_at` all applied as heap filters. #124 measured that
+     * at 176 buffers for one integer on a dashboard, the tenant's register
+     * read twice through a deployment-wide index.
+     *
+     * With this one both sides are index-only over the tenant's own active
+     * entries: 60 buffers for a municipal reader against 176, 58 for a
+     * barangay reader against 168, `Heap Fetches: 0` on both. `barangay_id` is
+     * the third column and carries no predicate of its own — it is there so
+     * `pairWithinScope` is answered from the entry rather than from the row,
+     * which is the whole of the difference for §49's reader. It is the largest
+     * of the three indexes this migration adds, at three uuids per entry, and
+     * that is the price of a lookup key that has to be a whole id.
+     *
+     * **The predicate is `ACTIVE` and not `residentInCirculation`, and the two
+     * are not interchangeable here.** §44's queue asks for the *active* record
+     * on both sides — `pairInCirculation` is `status = 'ACTIVE' and deleted_at
+     * is null`, which withdraws a pair whose record has been archived as well
+     * as one whose record has been merged, and §47's restore puts it back. An
+     * index partial on the registry's weaker exclusion would still be usable
+     * and would stop being index-*only*, because `status` would then have to
+     * be rechecked and is not a column here — #91's failure exactly. It is
+     * built from `residentActive` below so that the predicate and this index
+     * are one spelling, which is the same discipline `residentInCirculation`
+     * exists for.
+     *
+     * **It answers a second query nobody added it for, and that is now one of
+     * its reasons.** §52's status filter narrowed to `ACTIVE` is
+     * `residentLifecycle`'s ACTIVE arm — `status = 'ACTIVE' and deleted_at is
+     * null` — which is exactly this predicate, and no index carried both
+     * halves before: #81's pair is partial on the weaker exclusion, so
+     * `status` was left to a heap visit and the planner read the table. That
+     * count was a **sequential scan of the whole table** at 441 buffers and is
+     * now an index-only scan at 82. It was found reviewing #125 rather than by
+     * either proof, and `tests/scale/resident-registry-scale.test.ts` now
+     * measures it — an index with an undocumented second reader is one
+     * somebody narrows without knowing.
+     *
+     * **What it does not fix, deliberately.** The join itself stays: the
+     * lifecycle and the barangay live on `residents`, and copying them onto
+     * `duplicate_candidates` would buy a cheaper count at the price of a
+     * denormalisation that archive, restore, merge and transfer all have to
+     * maintain — which is precisely the drift §48's card was written to be
+     * incapable of. So the pending count still reads the tenant's register,
+     * once per side, and the plan that would read the *backlog* instead was
+     * measured at 1,358 buffers against this one's 60: a pass over a compact
+     * partial index is cheaper than a B-tree descent per pending pair past
+     * roughly twenty of them. `docs/runbooks/scale-proof.md` has both plans.
+     */
+    index("residents_municipality_id_id_barangay_id_active_idx")
+      .on(table.municipalityId, table.id, table.barangayId)
+      .where(sql`${table.deletedAt} is null and ${residentActive(table.status)}`),
+    /**
      * §52's registration and update date ranges, which #79 made filterable
      * and §83 asks for by name.
      *
@@ -600,15 +802,14 @@ export const residents = pgTable(
      * usable — a predicate written as `date(created_at) = …` would not reach
      * either of them.
      *
-     * There is deliberately no index for the sex or the civil status. They
-     * divide a municipality into two and six, so there is no selective
-     * predicate for an index to answer and the values themselves have to be
-     * read — #119's decision, and #124 is the ticket that read the plan rather
-     * than the guess. It is a scan of the *table*, not of "the rows the tenant
-     * predicate already narrowed to" as this comment used to claim: the
-     * predicate is a heap filter, so the other municipalities' rows are read
-     * and discarded. `src/modules/dashboard/repository.ts` carries the
-     * measurement and what it would cost to fix.
+     * The sex and the civil status have indexes of their own, two up. This
+     * comment used to say they deliberately did not, on the grounds that
+     * neither divides a municipality finely enough to be worth one — and #124
+     * read the plan behind that guess: a sequential scan of the *table*, the
+     * other municipalities' rows read and discarded on every load of the card.
+     * Selectivity was the wrong test for an aggregate that has to read every
+     * value anyway; coverage was the right one. The pair above is the fix and
+     * carries the argument.
      *
      * The age group is a range over `date_of_birth` and does have indexes —
      * both above: the non-partial one for §52's filter, and #124's partial

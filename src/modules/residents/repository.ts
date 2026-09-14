@@ -20,6 +20,7 @@ import {
   DEFAULT_CITIZENSHIP,
   barangays,
   residentAddressText,
+  residentActive,
   residentCodeCounters,
   residentInCirculation,
   residents,
@@ -1002,6 +1003,15 @@ export function residentsArchived(): SQL {
  * `pnpm test:scale` and `docs/runbooks/scale-proof.md` are where that is
  * measured.
  *
+ * **The ACTIVE arm has an index of its own now, and it is not this module's**
+ * (#125). `residents_municipality_id_id_barangay_id_active_idx` was added for
+ * §48's duplicates card, whose `pairInCirculation` asks the same question, and
+ * it is partial on exactly that arm's two clauses — so §52's status filter
+ * narrowed to ACTIVE is answered from it rather than by the sequential scan of
+ * the whole table it was before. That index is built from `residentActive`
+ * and so is the arm, for the reason above: two spellings that agree today are
+ * how the proof stops being provable later.
+ *
  * **`findResident` no longer excludes the soft-deleted, and #97 is where the
  * asymmetry #79 recorded was closed.** It was deliberate rather than an
  * oversight: this list could name an archived resident while
@@ -1036,7 +1046,22 @@ function residentLifecycle(
     case undefined:
       return residentsInCirculation();
     case "ACTIVE":
-      return and(eq(residents.status, "ACTIVE"), isNull(residents.deletedAt));
+      /*
+        `residentActive` and not `eq(residents.status, "ACTIVE")`, for the
+        reason that function exists (#91, #125). This arm is word for word
+        `residents_municipality_id_id_barangay_id_active_idx`'s predicate —
+        #125 added that index for §48's duplicates card and found this filter
+        served by it too, which is why the index has two documented readers
+        rather than one. An index-*only* scan needs PostgreSQL to prove the
+        index's `WHERE` from the query's, and `eq()` binds the status as `$n`:
+        a `Param` the proof cannot match against the index's `Const`. It held
+        only while the statement was planned as a custom plan with the value
+        folded back in — a property of *when* it is planned, not of the query,
+        and one a `.prepare()` or a pooler reusing a named statement takes
+        away silently, leaving §52's ACTIVE total back on a sequential scan of
+        the whole table with the gate green.
+      */
+      return and(residentActive(residents.status), isNull(residents.deletedAt));
     case "ARCHIVED":
       return residentsArchived();
     default: {

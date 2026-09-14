@@ -128,6 +128,7 @@ const OBSERVED = {
   "a search": { rows: 4.6, total: 4.2, call: 5.2 },
   "a filtered page": { rows: 0.2, total: 0.5, call: 0.9 },
   "a barangay page": { rows: 0.3, total: 0.3, call: 0.9 },
+  "a status filter": { rows: 0.3, total: 0.8, call: 1.2 },
 } as const;
 
 /** §40's thresholds and the day to read them against — the population's own
@@ -155,19 +156,29 @@ const BASIS = {
 const OTHER_MUNICIPALITY_RESIDENT_COUNT = 5_000;
 
 /**
- * The two indexes that begin `(municipality_id, barangay_id)` — §83's and
- * #81's partial one (#81).
+ * The indexes that can find a barangay's rows by index condition rather than
+ * by heap filter — §83's, #81's partial one, and #125's sex distribution index
+ * (#81, #125).
  *
- * Named as a set because §52's filtered total may be served by either: it
- * carries `deleted_at is null`, so both find the same rows and the choice
- * between them is a tie the planner breaks on size. A plan that reached
- * *neither* is the regression worth failing on, and the two counts that
- * genuinely depend on the partial index — the list's and a barangay
- * employee's — name it on its own further down.
+ * Named as a set because §52's filtered total may be served by any of them and
+ * the choice is the planner's. The first two begin `(municipality_id,
+ * barangay_id)` and, since the filter carries `deleted_at is null`, find
+ * exactly the same rows — a tie broken on size. The third carries
+ * `barangay_id` after the grouped column, so a filter that names the *sex* as
+ * well binds all three of its columns and is the tightest bitmap of the three:
+ * 1,196 entries against 2,408, 293 buffers against 297. It is in this set
+ * because it is the same claim — the filtered total reaches an index that
+ * narrows to the tenant and the barangay, rather than a scan.
+ *
+ * A plan that reached *none* of them is the regression worth failing on, and
+ * the two counts that genuinely depend on the partial index — the list's and a
+ * barangay employee's — name it on its own further down. Neither of those
+ * mentions a sex, so neither can reach #125's index.
  */
 const TENANT_BARANGAY_INDEXES: ReadonlySet<string> = new Set([
   "residents_municipality_id_barangay_id_idx",
   "residents_municipality_id_barangay_id_in_circulation_idx",
+  "residents_scoped_sex_in_circulation_idx",
 ]);
 
 const READ = "org:resident:read";
@@ -420,7 +431,7 @@ beforeAll(async () => {
   };
 
   /*
-    The four queries measured, once each. Each `it` below reads its own
+    The five queries measured, once each. Each `it` below reads its own
     measurement by name, so no test depends on another having run and a single
     `-t` run reports what it claims to.
   */
@@ -439,14 +450,21 @@ beforeAll(async () => {
     what #81 needs measured is the predicate it writes (§22.1, §61).
   */
   await measure("a barangay page", { ...FIRST_PAGE }, barangayContext);
+  /*
+    §52's status filter on its own, which #125 added because until then it had
+    no plan in either proof and was the last whole-table scan on the registry
+    — see that suite's `it` below for what it was and what it is.
+  */
+  await measure("a status filter", { ...FIRST_PAGE, status: "ACTIVE" });
 }, 300_000);
 
 afterAll(async () => {
   if (measurements.size > 0) {
     /*
       The figures, printed. The assertions already carry each budget, so this
-      is not how a regression is caught — it is how the run is *read*: six
-      plans and their execution times, next to each other, is what tells
+      is not how a regression is caught — it is how the run is *read*: ten
+      plans and their execution times — the rows and the total of each of the
+      five queries — next to each other, is what tells
       somebody changing an index whether they moved anything.
     */
     console.info(
@@ -699,6 +717,70 @@ describe("a search: §51's one box (§51, §82)", () => {
   });
 });
 
+describe("a status filter on its own: §52's ACTIVE arm (§47, §52, §82; #125)", () => {
+  /**
+   * **The last whole-table scan on the registry, and it was found by a code
+   * review rather than by this suite** (#125).
+   *
+   * §52's status filter narrowed to `ACTIVE` is `residentLifecycle`'s ACTIVE
+   * arm — `status = 'ACTIVE' and deleted_at is null` — and until #125 no index
+   * carried both halves: #81's pair is partial on the registry's *weaker*
+   * exclusion, so `status` was left to a heap visit, and the planner priced
+   * that above reading the table and read the table. 441 buffers, 3.9 ms, a
+   * sequential scan of all 15,000 rows to count the tenant's 9,613. It is
+   * #80's first finding a fifth time, in the one §52 filter neither proof had
+   * a plan for.
+   *
+   * `residents_municipality_id_id_barangay_id_active_idx` was added for §48's
+   * duplicates card and is partial on exactly this predicate, so it answers
+   * this too: 82 buffers, 1.2 ms, `Heap Fetches: 0`. The index was not added
+   * for this query and this query is now a second reason to keep it, which is
+   * why it is asserted here rather than left as a note — an index with an
+   * undocumented second reader is one somebody narrows without knowing.
+   *
+   * The *page* of rows is not asserted against it and should not be: twenty
+   * rows in §50's order stop after twenty, so `residents_last_name_idx` is the
+   * right plan there and a composite would be the worse one. That is the same
+   * split the filtered page above makes.
+   */
+  it("answers §52's ACTIVE total from the index alone rather than a scan", () => {
+    const filtered = measured("a status filter");
+
+    expect(filtered.matched).toBeGreaterThan(0);
+
+    expect(
+      indexesUsed(filtered.total),
+      withPlan(
+        "§52's ACTIVE total must reach the index partial on that exact arm — " +
+          "without it the planner reads the whole table",
+        filtered.total,
+      ),
+    ).toContain("residents_municipality_id_id_barangay_id_active_idx");
+    expect(
+      scansOf(filtered.total, "residents"),
+      withPlan("the total must be answered from the index alone", filtered.total),
+    ).toEqual(["Index Only Scan"]);
+    expect(
+      heapFetchesOf(filtered.total, "residents"),
+      withPlan(
+        "a heap fetch per entry is what cost this count the index before #125",
+        filtered.total,
+      ),
+    ).toBe(0);
+
+    for (const plan of [filtered.rows, filtered.total]) {
+      expect(
+        scansOf(plan, "residents"),
+        withPlan("neither half may scan the registry", plan),
+      ).not.toContain("Seq Scan");
+    }
+  });
+
+  it("stays within §82's budget", () => {
+    expectWithinBudget("a status filter");
+  });
+});
+
 describe("a filtered page: §52's filters together (§52, §82)", () => {
   it("reaches a composite tenant index, and no filter costs a scan", () => {
     const filtered = measured("a filtered page");
@@ -714,16 +796,20 @@ describe("a filtered page: §52's filters together (§52, §82)", () => {
       each for what it actually does — asserting a composite on the page of
       rows would be asserting a worse plan.
 
-      **Either of the two, and deliberately not one by name.** This filter
+      **Any of the three, and deliberately not one by name.** This filter
       carries `deleted_at is null` (`residentLifecycle`), so §83's
       `residents_municipality_id_barangay_id_idx` and #81's partial index find
-      exactly the same rows; the partial one is smaller, so PostgreSQL prices
-      it a little cheaper and chooses it, but the two measured the same figure
-      because the work here is the heap visit for the sex, the age and the
-      status, which neither avoids. Pinning the winner of a tie would make this
-      test report a regression the day the statistics move it, and there would
-      be no regression: what this page needs is *a* tenant-and-barangay index
-      rather than a scan, and that is what is asserted. The counts that have to
+      exactly the same rows and the choice between them is a tie broken on
+      size. #125's `residents_scoped_sex_in_circulation_idx` joined the set and
+      now wins it, because this filter names a sex and that index carries the
+      barangay *after* the sex — all three columns bind, and the bitmap is half
+      the size (1,196 entries against 2,408, 293 buffers against 297). The work
+      is still the heap visit for the age and the status, which none of them
+      avoids, and the figure is the same. Pinning the winner of a tie would
+      make this test report a regression the day the statistics move it, and
+      there would be no regression: what this page needs is *an* index that
+      narrows to the tenant and the barangay rather than a scan, and that is
+      what is asserted. The counts that have to
       name #81's index by name are the two that can be answered from it
       alone — the list's and the barangay employee's — and they do.
     */

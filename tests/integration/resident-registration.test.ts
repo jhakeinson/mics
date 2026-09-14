@@ -1040,6 +1040,15 @@ describe("§83's indexes are on the table, not only in the schema file", () => {
         // is answered from, and the reason the card is not a sequential scan
         // of the whole table — same runbook.
         "residents_municipality_id_date_of_birth_in_circulation_idx",
+        // #125's pair, the same shape again over §39's two closed sets: what
+        // §49's sex and civil-status cards are answered from, under both a
+        // municipal and a barangay scope — same runbook.
+        "residents_scoped_sex_in_circulation_idx",
+        "residents_scoped_civil_status_in_circulation_idx",
+        // #125's third, partial on §44's stricter test rather than on the
+        // registry's: what §48's duplicates card resolves each candidate pair's
+        // two residents through, instead of the deployment-wide primary key.
+        "residents_municipality_id_id_barangay_id_active_idx",
         // §60's scoped unique, which is also the index the code is looked up
         // by (§51's "Resident ID" search field).
         "residents_municipality_id_resident_code_key",
@@ -1067,20 +1076,63 @@ describe("§83's indexes are on the table, not only in the schema file", () => {
       index scan in every plan and passing every other assertion here.
     */
     /*
-      Both of the partial indexes, and the same `WHERE` on each (#124). They
-      are partial on one predicate because they are partial on one *function* —
-      `residentInCirculation`, called by the query and by both declarations —
-      and `tests/unit/resident-circulation.test.ts` is what holds the
-      migrations to its text. This is the half that reads the database, so it
-      is also what catches a migration generated and never applied.
+      All four of them, and the same `WHERE` on each (#124, #125). They are
+      partial on one predicate because they are partial on one *function* —
+      `residentInCirculation`, called by the query and by every one of the
+      declarations — and `tests/unit/resident-circulation.test.ts` is what
+      holds the migrations to its text. This is the half that reads the
+      database, so it is also what catches a migration generated and never
+      applied.
     */
     for (const index of [
       "residents_municipality_id_barangay_id_in_circulation_idx",
       "residents_municipality_id_date_of_birth_in_circulation_idx",
+      "residents_scoped_sex_in_circulation_idx",
+      "residents_scoped_civil_status_in_circulation_idx",
     ]) {
       expect(byName.get(index), index).toContain(
         "WHERE ((deleted_at IS NULL) AND (status <> 'MERGED'::resident_status))",
       );
     }
+
+    /*
+      §44's index is partial on the *stricter* test and is asserted separately
+      for that reason (#125). `pairInCirculation` asks for the active record on
+      both sides of a pair — an archived one is withdrawn from the queue and
+      §47's restore puts it back — so an index partial on the registry's weaker
+      exclusion would still be usable here and would stop being index-*only*,
+      because `status` would then have to be rechecked against a column this
+      index does not carry. Asserting it against the loop above would be
+      asserting the wrong predicate and passing.
+    */
+    expect(
+      byName.get("residents_municipality_id_id_barangay_id_active_idx"),
+    ).toContain(
+      "WHERE ((deleted_at IS NULL) AND (status = 'ACTIVE'::resident_status))",
+    );
+
+    /*
+      **The column order, for the two indexes whose names stopped carrying it**
+      (#125). Every other index on this table is named for its columns in
+      order, so the name check above is also an order check; these two are
+      shortened to `scoped` because the literal drizzle name runs past the 63
+      characters PostgreSQL truncates an identifier at, and `scoped` says which
+      two columns without saying where they sit.
+
+      Order is the one decision in #125 that was arrived at by measuring rather
+      than by reasoning, and the wrong one passes every assertion above.
+      `(municipality_id, barangay_id, sex)` covers both readers, is partial on
+      the same predicate and carries the same name — and takes three of #81's
+      index's plans, which only `pnpm test:scale` sees and which the gate
+      deliberately does not run. The grouped column is second so that the
+      aggregate arrives already grouped and so that a query binding
+      `barangay_id` alone cannot reach this index as a range.
+    */
+    expect(byName.get("residents_scoped_sex_in_circulation_idx")).toContain(
+      "(municipality_id, sex, barangay_id)",
+    );
+    expect(
+      byName.get("residents_scoped_civil_status_in_circulation_idx"),
+    ).toContain("(municipality_id, civil_status, barangay_id)");
   });
 });
