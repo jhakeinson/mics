@@ -1,4 +1,4 @@
-import type { Browser, BrowserContext, Locator } from "@playwright/test";
+import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 
 import { DASHBOARD_FLAG } from "../../src/modules/dashboard/capability";
 import { DUPLICATE_DETECTION_FLAG } from "../../src/modules/duplicates/capability";
@@ -12,6 +12,12 @@ import {
   signedInAtPlatform,
   writeMunicipalityFlag,
 } from "./fixtures/clerk-session";
+import {
+  registryRegistrar,
+  removeRegistryFixture,
+  seedRegistryFixture,
+  type RegistryFixture,
+} from "./fixtures/registry";
 
 /**
  * Tickets #116, #117, #118 and #120 in a browser (PRD §33, §40, §48, §50, §52,
@@ -32,6 +38,24 @@ import {
  * one widget's failure is contained to its own card while the header and every
  * sibling are already on screen.
  *
+ * ## The register these figures are about is this file's own
+ *
+ * **`pnpm db:seed` creates no residents.** Every figure here was therefore zero
+ * on a correctly set-up worktree, and the assertions below were either failing
+ * outright — recharts draws no rectangle for a zero-height bar, so #118's bars
+ * never appeared — or passing against nothing. The one that appeared to pass
+ * was the worse of the two: a municipality with no senior citizens is a real
+ * answer that §50's list states in words, so the age-group test took that
+ * branch and proved only that an empty registry is empty.
+ *
+ * So `beforeAll` registers the population the tests assert on, through the API
+ * and as the barangay actors a registration actually comes from, and `afterAll`
+ * takes it back out. `./fixtures/registry.ts` is that fixture and argues its
+ * own shape — two populated barangays and one deliberately empty, residents on
+ * both sides of both of §40's boundaries, one record corrected and one archived
+ * — and every assertion below that compares a figure to a list is written
+ * against a figure that fixture guarantees is non-zero.
+ *
  * ## What it needs, and why the nightly run does not have it
  *
  * `.github/workflows/e2e.yml` holds no credential on purpose, so this file
@@ -39,16 +63,39 @@ import {
  *
  * 1. A fixture user that is a `super_admin` (§21.1, Clerk public metadata
  *    `micsPlatformRole`) and an `org:municipal_admin` of both municipalities'
- *    organizations — the platform role to write the flags, the organization
- *    role for `org:report:read` and `org:resident:read`, which are what the
- *    dashboard and the list it links to read with.
- * 2. Both municipalities seeded (`pnpm db:seed`) and attached to those Clerk
+ *    organizations — the platform role to write the flags, and the organization
+ *    role for `org:report:read` and `org:resident:read`, which the dashboard
+ *    and the list it links to read with, and for the `org:user:update` and
+ *    `org:resident:update`/`org:resident:archive` the fixture assigns, corrects
+ *    and withdraws with.
+ * 2. **The barangay account the runbook already describes** for
+ *    `resident-registration.spec.ts`, named by `E2E_BARANGAY_CLERK_USER_EMAIL`
+ *    and mirrored (§16.2) — no extra account. Barangay-scoped, because
+ *    registering is a barangay's own act: the body has no field naming one, so
+ *    a record's barangay is the actor's scope and a municipality-wide
+ *    administrator is refused. The fixture posts that one account to each of
+ *    two barangays in turn through §56.1's assignment, files a share in each,
+ *    and puts it back where it found it — which is how §48's distribution gets
+ *    more than a single bar without a second account and without leaving the
+ *    instance changed.
+ *
+ *    That posting is **shared state while this hook runs**, which is one more
+ *    reason not to run this file beside the other tenant specs: `fullyParallel`
+ *    is on, `mode: "serial"` only orders the tests *within* a file, and every
+ *    test here also switches the enabled municipality's capabilities off when
+ *    it finishes. A whole-suite run that interleaves this file with
+ *    `resident-registration.spec.ts` or `duplicate-dialog.spec.ts` can see
+ *    either of those refused with `FEATURE_DISABLED` or filing into a barangay
+ *    they did not choose. Run this file on its own, as
+ *    `pnpm test:e2e tests/e2e/dashboard.spec.ts`.
+ * 3. Both municipalities seeded (`pnpm db:seed`) and attached to those Clerk
  *    organizations — the seed leaves `clerk_org_id` null, and §20 refuses a
- *    tenant that has none.
- * 3. `E2E_CLERK_USER_EMAIL`, `E2E_ENABLED_TENANT_HOSTNAME` and
+ *    tenant that has none. The enabled one needs **three active barangays**,
+ *    which is what the seed creates: two to populate and one to leave empty.
+ * 4. `E2E_CLERK_USER_EMAIL`, `E2E_ENABLED_TENANT_HOSTNAME` and
  *    `E2E_DISABLED_TENANT_HOSTNAME` in `.env` or `.env.local`, and the Clerk
  *    CLI authenticated on the machine (`clerk whoami`).
- * 4. A webhook relay running beside the run, as every authenticated spec needs:
+ * 5. A webhook relay running beside the run, as every authenticated spec needs:
  *    `pnpm webhooks`, or `pnpm webhooks:fanout` in the main checkout when
  *    worktrees exist. The mirror's only writer is unreachable from Clerk
  *    otherwise.
@@ -116,6 +163,22 @@ async function figureOn(link: Locator): Promise<number> {
 }
 
 /**
+ * One entry of §48's distribution, by the accessible name the card composes
+ * from a barangay's name and its figure.
+ *
+ * The two together rather than the name alone, because the claim is about the
+ * number *beside* that barangay — a name found next to somebody else's figure
+ * would satisfy a looser locator. Anchored at both ends, so `Barangay 1 0` is
+ * not also a match for a barangay whose figure is ten.
+ *
+ * `figureOn` cannot serve here: it reads the digits left after stripping the
+ * label, and a barangay called "Barangay 1" carries one of its own.
+ */
+function entryName(barangay: string, figure: RegExp): RegExp {
+  return new RegExp(`^${barangay.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} ${figure.source}$`);
+}
+
+/**
  * The probe that makes one widget throw — §48's counterpart to
  * `/diagnostics?fail=render`, and the only way to observe the error boundary
  * from outside the process. See `TotalResidentsWidget`.
@@ -125,6 +188,26 @@ const FAILING_WIDGET = `${SURFACE}?fail=total-residents`;
 /** §48's two activity figures (#120), by the headings a reader sees. */
 const NEW_REGISTRATIONS = "New registrations";
 const RECENTLY_UPDATED = "Recently updated";
+
+/**
+ * The same two figures as links, by the accessible name each carries.
+ *
+ * **The number comes first.** A figure is one anchor around the count and the
+ * words under it (`WidgetFigure`), so the name a reader's screen reader
+ * announces is `11 Registered Aug 16 – Sep 14, 2026` — and a locator anchored
+ * at the verb matches nothing. It matched nothing before this ticket too; the
+ * test using it had simply never run, because the one above it failed first on
+ * a registry nothing seeded.
+ *
+ * The window is left unmatched past the verb: which days it names is the
+ * widget's arithmetic and is asserted from the `href` below, where it is two
+ * parseable dates rather than a formatted range in a reader's locale.
+ */
+const REGISTERED_FIGURE = /^\d[\d,]* Registered /;
+const UPDATED_FIGURE = /^\d[\d,]* Updated /;
+
+/** The same names, narrowed to a figure that is not a zero. */
+const NON_ZERO_FIGURE = /^[1-9]/;
 
 /** The same probe aimed at one of #120's widgets, so a *sibling* figure is the
  * thing observed to survive it. */
@@ -139,13 +222,33 @@ const FAILING_ACTIVITY_WIDGET = `${SURFACE}?fail=new-registrations`;
 const ARCHIVED_FIGURE = "Archived records";
 const DUPLICATES_FIGURE = "Potential duplicates";
 
+/**
+ * One of those headings, matched as a whole line rather than as a substring.
+ *
+ * `getByText` is a substring match by default, and "Archived records" is inside
+ * two other things on this page: the link under the figure reads "View archived
+ * records", and the total residents card explains itself as "Everyone on the
+ * register, excluding merged and archived records". A loose match therefore
+ * resolves to three elements and fails as a strict-mode violation — which is
+ * how this read *did* fail, the first time the test using it was ever reached.
+ *
+ * Exact, and not scoped to `[data-slot="card-title"]`: what the assertion is
+ * about is that a reader sees those words as a heading, and pinning the slot
+ * would make it about the card component instead.
+ */
+function heading(page: Page, title: string): Locator {
+  return page.getByText(title, { exact: true });
+}
+
 const config = clerkSessionConfig(process.env);
+const registrar = registryRegistrar(process.env);
 
 test.describe("the municipality dashboard", () => {
   test.skip(
-    config === null,
+    config === null || registrar === null,
     "needs a Clerk development instance: set E2E_CLERK_USER_EMAIL, " +
-      "E2E_ENABLED_TENANT_HOSTNAME and E2E_DISABLED_TENANT_HOSTNAME " +
+      "E2E_ENABLED_TENANT_HOSTNAME, E2E_DISABLED_TENANT_HOSTNAME and " +
+      "E2E_BARANGAY_CLERK_USER_EMAIL " +
       "(see the header of this file). The nightly workflow holds no credential.",
   );
 
@@ -167,6 +270,43 @@ test.describe("the municipality dashboard", () => {
 
   /** Narrowed for the tests below; `test.skip` above is what makes it safe. */
   const session = config!;
+
+  /**
+   * The register every figure below is about, established once for the file.
+   *
+   * Once rather than per test, and that is what `mode: "serial"` already buys:
+   * six registrations, two sign-ins and an assignment apiece is a minute the
+   * nine tests would otherwise each pay for a population none of them changes.
+   * Nothing below writes a resident, so one fixture is enough for all of them.
+   */
+  let registry: RegistryFixture;
+
+  test.beforeAll(async ({ browser }) => {
+    /*
+      Its own timeout, because `describe.configure` sets the *tests*' and a
+      hook keeps Playwright's default thirty seconds. Three sign-ins, an
+      assignment apiece and eight writes do not fit in that, and the failure
+      when they do not is a hook timeout followed by a cascade of "target page
+      has been closed" — which reads like a browser fault rather than a budget.
+    */
+    test.setTimeout(300_000);
+
+    registry = await seedRegistryFixture(browser, session, registrar!);
+  });
+
+  /**
+   * And out again, so a second consecutive run asserts on its own register
+   * rather than on this one's as well. See `removeRegistryFixture` for why the
+   * removal is the one thing here that goes below the API, and for what it
+   * deliberately leaves behind.
+   */
+  test.afterAll(async () => {
+    test.setTimeout(60_000);
+
+    if (registry !== undefined) {
+      await removeRegistryFixture(registry);
+    }
+  });
 
   /**
    * Switches both capabilities on for the municipality under test, hands the
@@ -239,6 +379,17 @@ test.describe("the municipality dashboard", () => {
       await expect(figure).toBeVisible();
       await expect(figure).toContainText(/\d/);
 
+      /*
+        And the number is at least the register this run built. `toContainText`
+        on a digit is satisfied by a zero, which is what the whole page rendered
+        before `beforeAll` existed — so the figure is compared against something
+        rather than only shown to be a figure. "At least" and not "exactly",
+        because the municipality may hold records this run did not write, and a
+        spec that demanded the tenant be empty apart from its own fixture would
+        fail on any database somebody had worked in.
+      */
+      expect(await figureOn(figure)).toBeGreaterThanOrEqual(registry.inCirculation);
+
       // Clicking it lands on §50's list, at the address the pure mapping built
       // (`src/app/dashboard/metric-links.ts`). The count itself is the
       // integration suite's claim; what a browser adds is that the link is one
@@ -272,18 +423,18 @@ test.describe("the municipality dashboard", () => {
         exactly — `date_of_birth` is not nullable and a residual group would be
         a bug.
 
-        It is also what keeps the assertion below from resting on a zero. A
-        tenant whose registry holds no senior citizens is a legitimate answer
-        and the list says so in words, so "the list agreed with a zero" is
-        checked but proves little on its own; the sum is what says this card
-        rendered a real partition of a real total rather than three blanks.
-
-        Not asserted to be non-zero, deliberately: an empty registry is a
-        configuration of the fixture tenant rather than a fault in the page, and
-        a spec that failed on one would be reporting the runbook's job as this
-        code's (`docs/runbooks/e2e.md`).
+        A partition of nothing satisfies that too, which is why it is no longer
+        the only thing asserted. The fixture put residents on both sides of both
+        of this municipality's boundaries, so all three groups have something in
+        them and the sum below is a real partition of a real total rather than
+        three blanks agreeing on zero — which is exactly what this assertion was
+        checking before `beforeAll` existed.
       */
       expect(minors + adults + seniors).toBe(total);
+      expect(minors).toBeGreaterThanOrEqual(registry.minors);
+      expect(adults).toBeGreaterThanOrEqual(registry.adults);
+      expect(seniors).toBeGreaterThanOrEqual(registry.seniors);
+      expect(total).toBeGreaterThanOrEqual(registry.inCirculation);
 
       const counted = seniors;
 
@@ -303,7 +454,11 @@ test.describe("the municipality dashboard", () => {
 
         An empty group is a real answer on a municipality whose registry holds
         no senior citizens, and the list says so in words rather than with a
-        zero, so both readings are accepted.
+        zero, so both readings are kept. The fixture guarantees the second one
+        here — `registry.seniors` is not zero, and the assertion above says the
+        page agreed — so it is the branch this run takes; the first stays for the
+        tenant that legitimately has nobody, and reads the pagination line rather
+        than the empty table.
       */
       if (counted === 0) {
         /*
@@ -343,6 +498,20 @@ test.describe("the municipality dashboard", () => {
       const bars = page.locator(".recharts-bar-rectangle");
 
       await expect(bars.first()).toBeVisible();
+
+      /*
+        More than one of them, which is the assertion the fixture's second
+        barangay exists for. A chart with a single bar draws the same rectangle
+        whether the distribution has one entry or the component dropped the
+        rest, and a zero-population municipality draws none at all — which is
+        how this test failed before `beforeAll` existed, at the line above.
+
+        By the second rectangle's visibility rather than by `count()`: a count
+        is one snapshot, and recharts measures its container and then paints, so
+        an assertion taken between the first bar and the second would fail on
+        the animation rather than on the distribution.
+      */
+      await expect(bars.nth(1)).toBeVisible();
 
       /*
         ADR-0025 in a browser. The bar's `fill` is `var(--color-total)`, which
@@ -388,6 +557,30 @@ test.describe("the municipality dashboard", () => {
       // it opens are one filter language (`src/modules/residents/list-contract.ts`).
       expect(new URL(href!, page.url()).searchParams.get("barangayId")).toBeTruthy();
 
+      /*
+        And #118's own criterion, which is about the barangay that is *not* on
+        the chart: a unit that has registered nobody is still listed, at zero.
+        The fixture left one active barangay empty precisely so this has
+        something to be about — it is the entry a consolidator opens the card
+        looking for, and a component that filtered its zeroes back out would
+        pass every other assertion here.
+
+        By the link's accessible name, which the card composes from the
+        barangay's name and its figure, so the two are asserted together rather
+        than a name being found beside somebody else's number.
+      */
+      await expect(card.getByRole("link", { name: entryName(registry.empty.name, /0/) }))
+        .toBeVisible();
+
+      // The populated two are on it as well, each at a figure that is not a
+      // zero — so the entries are distinguishable rather than a roster of
+      // identical blanks, and the chart's two bars are these two rows.
+      for (const barangay of registry.populated) {
+        await expect(
+          card.getByRole("link", { name: entryName(barangay.name, /[1-9][\d,]*/) }),
+        ).toBeVisible();
+      }
+
       await entry.click();
       await page.waitForURL(/\/residents\?/);
       expect(new URL(page.url()).pathname).toBe("/residents");
@@ -404,8 +597,8 @@ test.describe("the municipality dashboard", () => {
       expect((await page.goto(SURFACE))?.status()).toBe(200);
 
       for (const [heading, label, parameter] of [
-        [NEW_REGISTRATIONS, /^Registered /, "registeredFrom"],
-        [RECENTLY_UPDATED, /^Updated /, "updatedFrom"],
+        [NEW_REGISTRATIONS, REGISTERED_FIGURE, "registeredFrom"],
+        [RECENTLY_UPDATED, UPDATED_FIGURE, "updatedFrom"],
       ] as const) {
         // The card, by its own heading — scoped to the card rather than walked
         // to through the DOM, so the assertion survives a change of markup.
@@ -421,7 +614,16 @@ test.describe("the municipality dashboard", () => {
         const figure = card.getByRole("link", { name: label });
 
         await expect(figure).toBeVisible();
-        await expect(figure).toContainText(/\d/);
+
+        /*
+          And a figure rather than a zero. The fixture registered its whole
+          population minutes ago and corrected one of the records, so both
+          windows have something in them — and the two deliberately overlap,
+          because a record registered and then corrected inside the window is
+          counted by each (§48). A zero here would satisfy every other assertion
+          in this loop, which is what it did on a registry nothing seeded.
+        */
+        await expect(figure).toHaveAccessibleName(NON_ZERO_FIGURE);
 
         // And the link carries that same window into §50's list, so the number
         // and the records behind it describe one span. The equality of the two
@@ -434,7 +636,7 @@ test.describe("the municipality dashboard", () => {
         );
       }
 
-      await page.getByRole("link", { name: /^Registered / }).click();
+      await page.getByRole("link", { name: REGISTERED_FIGURE }).click();
       await page.waitForURL(/\/residents\?/);
       expect(new URL(page.url()).searchParams.get("registeredFrom")).toMatch(
         /^\d{4}-\d{2}-\d{2}$/,
@@ -462,7 +664,7 @@ test.describe("the municipality dashboard", () => {
       await expect(failedCard).toContainText(NEW_REGISTRATIONS);
 
       await expect(page.getByRole("link", { name: /View these residents/ })).toBeVisible();
-      await expect(page.getByRole("link", { name: /^Updated / })).toBeVisible();
+      await expect(page.getByRole("link", { name: UPDATED_FIGURE })).toBeVisible();
     });
   });
 
@@ -476,13 +678,22 @@ test.describe("the municipality dashboard", () => {
 
       // Both cards are there, beside the population figure, each with a
       // number its own read returned.
-      await expect(page.getByText(ARCHIVED_FIGURE)).toBeVisible();
-      await expect(page.getByText(DUPLICATES_FIGURE)).toBeVisible();
+      await expect(heading(page, ARCHIVED_FIGURE)).toBeVisible();
+      await expect(heading(page, DUPLICATES_FIGURE)).toBeVisible();
 
       const archived = page.getByRole("link", { name: /View archived records/ });
 
       await expect(archived).toBeVisible();
       await expect(archived).toContainText(/\d/);
+
+      /*
+        And not a zero: the fixture withdrew one of the records it registered
+        (§47), so this figure has something to count and the list its link opens
+        below is not the empty one. A zero here is what every worktree showed
+        before — the figure rendered, the assertion above passed, and nothing
+        about §47's exclusion had been exercised at all.
+      */
+      expect(await figureOn(archived)).toBeGreaterThanOrEqual(registry.archived);
 
       const duplicates = page.getByRole("link", { name: /Review these pairs/ });
 
@@ -523,8 +734,8 @@ test.describe("the municipality dashboard", () => {
         */
         expect(response?.status()).toBe(200);
         await expect(page.getByText(FIGURE)).toBeVisible();
-        await expect(page.getByText(ARCHIVED_FIGURE)).toBeVisible();
-        await expect(page.getByText(DUPLICATES_FIGURE)).toHaveCount(0);
+        await expect(heading(page, ARCHIVED_FIGURE)).toBeVisible();
+        await expect(heading(page, DUPLICATES_FIGURE)).toHaveCount(0);
         await expect(
           page.getByRole("link", { name: /Review these pairs/ }),
         ).toHaveCount(0);
