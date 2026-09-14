@@ -10,6 +10,11 @@ import { ACTIVE_BARANGAYS_PROBE } from "@/app/dashboard/active-barangays";
 import { AGE_GROUPS_PROBE } from "@/app/dashboard/age-groups";
 import { BARANGAY_POPULATION_PROBE } from "@/app/dashboard/barangay-population";
 import {
+  AGE_GROUP_DISTRIBUTION_PROBE,
+  CIVIL_STATUS_DISTRIBUTION_PROBE,
+  SEX_DISTRIBUTION_PROBE,
+} from "@/app/dashboard/distributions";
+import {
   NEW_REGISTRATIONS_PROBE,
   RECENTLY_UPDATED_PROBE,
 } from "@/app/dashboard/recent-activity";
@@ -131,6 +136,33 @@ vi.mock("@/app/dashboard/barangay-population", (importOriginal) =>
     importOriginal as () => Promise<Record<string, unknown>>,
   ),
 );
+
+/**
+ * #119's three distributions, stubbed together because they live in one module
+ * — the same arrangement as ticket 120's two activity figures below.
+ */
+vi.mock("@/app/dashboard/distributions", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+
+  return {
+    ...actual,
+    AgeGroupDistributionWidget: (props: Record<string, unknown>) => {
+      widgetProps.calls.push({ figure: "age group distribution", props });
+
+      return <span>the age group distribution figure</span>;
+    },
+    SexDistributionWidget: (props: Record<string, unknown>) => {
+      widgetProps.calls.push({ figure: "sex distribution", props });
+
+      return <span>the sex distribution figure</span>;
+    },
+    CivilStatusDistributionWidget: (props: Record<string, unknown>) => {
+      widgetProps.calls.push({ figure: "civil status distribution", props });
+
+      return <span>the civil status distribution figure</span>;
+    },
+  };
+});
 
 vi.mock("@/app/dashboard/recent-activity", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -324,6 +356,9 @@ describe("a municipality that has the dashboard", () => {
       "age groups",
       "active barangays",
       "barangay population",
+      "age group distribution",
+      "sex distribution",
+      "civil status distribution",
       "new registrations",
       "recently updated",
       "archived records",
@@ -403,12 +438,15 @@ describe("the widget that carries a capability of its own (§33, §63; #121)", (
       "age groups",
       "active barangays",
       "barangay population",
+      "age group distribution",
+      "sex distribution",
+      "civil status distribution",
       "new registrations",
       "recently updated",
       "archived records",
     ]);
     expect(markup).not.toContain(POTENTIAL_DUPLICATES_TITLE);
-    expect(slotProps.calls).toHaveLength(7);
+    expect(slotProps.calls).toHaveLength(10);
   });
 
   it("leaves the ungated widgets on the page beside it", async () => {
@@ -443,10 +481,17 @@ describe("the failure probe (§85)", () => {
     { figure: "age groups", probe: AGE_GROUPS_PROBE, slot: 1 },
     { figure: "active barangays", probe: ACTIVE_BARANGAYS_PROBE, slot: 2 },
     { figure: "barangay population", probe: BARANGAY_POPULATION_PROBE, slot: 3 },
-    { figure: "new registrations", probe: NEW_REGISTRATIONS_PROBE, slot: 4 },
-    { figure: "recently updated", probe: RECENTLY_UPDATED_PROBE, slot: 5 },
-    { figure: "archived records", probe: ARCHIVED_RESIDENTS_PROBE, slot: 6 },
-    { figure: "potential duplicates", probe: POTENTIAL_DUPLICATES_PROBE, slot: 7 },
+    { figure: "age group distribution", probe: AGE_GROUP_DISTRIBUTION_PROBE, slot: 4 },
+    { figure: "sex distribution", probe: SEX_DISTRIBUTION_PROBE, slot: 5 },
+    {
+      figure: "civil status distribution",
+      probe: CIVIL_STATUS_DISTRIBUTION_PROBE,
+      slot: 6,
+    },
+    { figure: "new registrations", probe: NEW_REGISTRATIONS_PROBE, slot: 7 },
+    { figure: "recently updated", probe: RECENTLY_UPDATED_PROBE, slot: 8 },
+    { figure: "archived records", probe: ARCHIVED_RESIDENTS_PROBE, slot: 9 },
+    { figure: "potential duplicates", probe: POTENTIAL_DUPLICATES_PROBE, slot: 10 },
   ];
 
   it.each(PROBES)(

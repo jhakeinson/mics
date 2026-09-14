@@ -1,4 +1,5 @@
 import { residentListParams } from "@/app/residents/query";
+import type { CivilStatus, ResidentSex } from "@/modules/residents";
 import type { AgeGroup } from "@/modules/residents/classification";
 
 import type { RecentActivityWindow } from "@/modules/dashboard/recent-activity";
@@ -11,7 +12,7 @@ import {
 
 /**
  * Where a figure on §48's dashboard takes you (PRD §40, §44, §47, §48, §50,
- * §50.1, §52; tickets 116, 117, 118, 120 and 121).
+ * §50.1, §52; tickets 116, 117, 118, 119, 120 and 121).
  *
  * **One mapping, onto the registry's existing URL contract, and no parallel
  * filter language.** A figure is a count of a set of residents, and the only
@@ -38,7 +39,7 @@ import {
  * said so.
  *
  * A function per figure, which is what ticket 116 predicted and tickets 117,
- * 118, 120 and 121 are: each names the §52 filters its own metric is a count
+ * 118, 119, 120 and 121 are: each names the §52 filters its own metric is a count
  * of, and none takes an arbitrary bag of them. An address builder taking one
  * would be generality no caller has asked for, and it would put the decision
  * "which filters does this number mean" at the call site — the one place it
@@ -145,6 +146,46 @@ export function barangayResidentsHref(barangayId: string): string {
  */
 export function ageGroupHref(ageGroup: AgeGroup): string {
   return residentListHref({ ageGroup });
+}
+
+/**
+ * §49's population by sex: the registry filtered to one of §39's two values
+ * (§39, §52; #119).
+ *
+ * **`sex` and nothing else**, which is the whole agreement between a segment
+ * and the page it opens. The count is `residentsInCirculation()` under the
+ * caller's scope grouped by `residents.sex`; §52's `sex` filter is
+ * `eq(residents.sex, …)` over the same fragment. So the list's total is the
+ * segment's figure, for the same reason the age groups' is.
+ *
+ * The value is `ResidentSex` — the column's own type, which is also what §52's
+ * filter parses — so a value §39 stops declaring is a compile error here rather
+ * than an address whose filter the list silently drops and which therefore
+ * opens the whole registry.
+ *
+ * Built on the same cleared query as every figure above, so a filter §52 grows
+ * cannot start narrowing this address unnoticed, and the window and the order
+ * are the contract's defaults.
+ */
+export function sexResidentsHref(sex: ResidentSex): string {
+  return residentListHref({ sex });
+}
+
+/**
+ * §49's population by civil status: the registry filtered to one of §39's six
+ * instruments (§39, §52; #119).
+ *
+ * `civilStatus` and nothing else, and otherwise word for word the argument
+ * above.
+ *
+ * **A segment at zero links too, and its link is the point rather than a
+ * courtesy.** "Nobody here is widowed" is a claim, and the address is where a
+ * reader checks it: the list opens, filtered, and answers with the empty state
+ * that proves the figure. A zero rendered as plain text would leave them
+ * nothing to verify it against.
+ */
+export function civilStatusResidentsHref(civilStatus: CivilStatus): string {
+  return residentListHref({ civilStatus });
 }
 
 /**

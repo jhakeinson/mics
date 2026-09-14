@@ -1,4 +1,5 @@
 import type { RecentActivityWindow } from "@/modules/dashboard/recent-activity";
+import type { CivilStatus, ResidentSex } from "@/modules/residents";
 import type { AgeGroup } from "@/modules/residents/classification";
 
 /**
@@ -44,9 +45,62 @@ export type DashboardCountPayload = {
  * beside it would invite a second surface to classify against a stale copy of
  * it.
  */
-export type DashboardAgeGroupsPayload = {
-  readonly counts: Readonly<Record<AgeGroup, number>>;
+export type DashboardAgeGroupsPayload = DashboardBreakdownPayload<AgeGroup>;
+
+/**
+ * §49's shape for a distribution over a *closed* value set — one count per
+ * declared value, keyed by the value (PRD §39, §40, §48, §49; #119).
+ *
+ * The age-group payload above is one instance of it, and #119's two registry
+ * distributions are the others. Generic over the value set rather than three
+ * near-identical records, because the three carry one promise and it is easier
+ * to keep as one type than as three: **the keys are the domain's declared
+ * values, all of them, and a value nobody holds is `0` rather than absent.** A
+ * reader of any of these payloads may walk the domain's own tuple and find
+ * every key there.
+ *
+ * That promise is what a `Record` over a closed union buys and a list of
+ * `{ value, total }` pairs does not: a pair list has no shape that says whether
+ * a missing entry means nobody, and a value added to §39 would silently stop
+ * being charted instead of failing to compile.
+ *
+ * **Distinct from `DashboardDistributionPayload`, which is for an *open* set.**
+ * The barangays are rows, so their distribution is a list of entries carrying
+ * an id and a name; §39's sexes and civil statuses are a column's declared
+ * values, known at compile time and needing neither. One type for both would be
+ * a record keyed by an arbitrary string, which is exactly the shape that cannot
+ * promise the paragraph above.
+ *
+ * The labels are deliberately not in it: `src/app/residents/labels.ts` is the
+ * registry's vocabulary, and a payload that published its own copy would be
+ * where a chart and the list it opens start calling a value two things.
+ */
+export type DashboardBreakdownPayload<Value extends string> = {
+  readonly counts: Readonly<Record<Value, number>>;
 };
+
+/**
+ * §49's population by sex, as one endpoint answers it (PRD §39, §48, §49;
+ * #119).
+ *
+ * Both of §39's values, always — a municipality that has registered no women
+ * answers `{ MALE: n, FEMALE: 0 }` rather than omitting the key, which is what
+ * lets the chart say so rather than leave a reader to guess whether the
+ * segment was dropped or the column was never filled.
+ */
+export type DashboardSexPayload = DashboardBreakdownPayload<ResidentSex>;
+
+/**
+ * §49's population by civil status, likewise — all six of §39's instruments
+ * (#119).
+ *
+ * Six keys and not the ones in use, for the reason above and one that is
+ * sharper here: `SEPARATED`, `ANNULLED` and `DIVORCED` are rare enough in a
+ * small municipality that "no rows" is the ordinary case, and a chart that
+ * dropped them would look identical whether the register holds none or the
+ * question was never asked.
+ */
+export type DashboardCivilStatusPayload = DashboardBreakdownPayload<CivilStatus>;
 
 /**
  * What a §48 widget answers with when its aggregate is a *distribution* rather
