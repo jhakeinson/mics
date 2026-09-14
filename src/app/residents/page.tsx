@@ -6,7 +6,7 @@ import type { ResidentListPayload } from "@/app/api/residents/payload";
 import { ApiErrorAlert } from "@/components/failure/api-error-alert";
 import { FailureState } from "@/components/failure/failure-state";
 import { Button } from "@/components/ui/button";
-import { serverApiFetch } from "@/lib/api/server-fetch";
+import { currentScopeKey, serverApiFetch } from "@/lib/api/server-fetch";
 import {
   residentFiltersApplied,
   residentListQuery,
@@ -14,6 +14,7 @@ import {
 } from "@/modules/residents/list-contract";
 
 import { residentRegistryAccess } from "./access";
+import { ResidentExportLink } from "./export-link";
 import { residentListParams, residentListAddress } from "./query";
 import { ResidentFilters } from "./resident-filters";
 import { ResidentPagination } from "./resident-pagination";
@@ -98,10 +99,22 @@ export default async function ResidentsPage({
   // one written yesterday would serve yesterday's derived ages (§40). No
   // section tag either, because an uncached read is not something a later
   // write has to invalidate.
-  const list = await serverApiFetch<ResidentListPayload>(
-    `/api/residents${residentListParams(query)}`,
-    { cache: "no-store" },
-  );
+  const [list, exportScopeKey] = await Promise.all([
+    serverApiFetch<ResidentListPayload>(
+      `/api/residents${residentListParams(query)}`,
+      { cache: "no-store" },
+    ),
+    /*
+      ADR-0004's key for §54's export link, minted here rather than inside the
+      control so the control stays synchronous and this page keeps its awaiting
+      in one place (ticket 128).
+
+      Only for a reader who is offered the link at all — not because minting one
+      is expensive (the resolution behind it is memoized for the request) but
+      because a key on a page with no control is a value nothing reads.
+    */
+    access.mayExport ? currentScopeKey() : null,
+  ]);
 
   return (
     <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-8 px-6 py-16">
@@ -131,11 +144,31 @@ export default async function ResidentsPage({
           CODING_STANDARDS 1.3). The route refuses independently either way
           (§63, 1.6).
         */}
-        {access.mayRegister ? (
-          <Button asChild>
-            <Link href="/residents/new">Register a resident</Link>
-          </Button>
-        ) : null}
+        <div className="flex flex-wrap items-center gap-3">
+          {/*
+            §54's export, beside registration because both are the screen's
+            actions rather than a row's — and after it, because registering is
+            what a clerk comes here to do and exporting is what a consolidator
+            does with what is already here. The two are never offered to the
+            same person today: §21.3 gives `org:resident:create` to the barangay
+            roles and `org:report:export` to the municipal ones, so one or other
+            of these is absent for every role but the municipal administrator.
+
+            It carries the address the reader is looking at, so the file is the
+            filtered list rather than the whole registry — `./export-link.tsx`
+            is where that is argued, and `requireResidentExporter` is what
+            refuses a direct call whatever this renders (§63,
+            CODING_STANDARDS 1.6).
+          */}
+          {access.mayExport ? (
+            <ResidentExportLink query={query} scopeKey={exportScopeKey} />
+          ) : null}
+          {access.mayRegister ? (
+            <Button asChild>
+              <Link href="/residents/new">Register a resident</Link>
+            </Button>
+          ) : null}
+        </div>
       </header>
 
       {/*

@@ -668,4 +668,32 @@ describe("§50's columns and what may be hidden (§50.1, #79)", () => {
     // about columns, and nothing about the browser's storage.
     expect(address).toEqual(["@/modules/residents/list-contract"]);
   });
+
+  /**
+   * The same separation, extended to the surface that makes it matter most:
+   * §54's export (#128).
+   *
+   * A hidden column on screen must not change the file, and this is the
+   * structural half of that claim — the *value* half is
+   * `tests/unit/resident-list-page.test.tsx` (the control's href carries
+   * nothing about columns) and the *rule* half is
+   * `tests/unit/resident-export-columns.test.ts` (the header comes from
+   * §21.3). What is pinned here is that no refactor can quietly wire the two
+   * together: the control that builds the download's address has no import
+   * that reaches the browser's column state, and nothing about columns is in
+   * its module graph to be tidied into a parameter.
+   */
+  it("shares no import between the column state and §54's export control", () => {
+    const exportControl = importsOf("export-link.tsx");
+
+    // ADR-0004's key, a button, the contract it carries, and the address
+    // builder already asserted above. No `./columns`, no
+    // `./use-visible-columns`, and nothing from the browser.
+    expect(exportControl).toEqual([
+      "@/lib/api/scope-key",
+      "@/components/ui/button",
+      "@/modules/residents/list-contract",
+      "./query",
+    ]);
+  });
 });

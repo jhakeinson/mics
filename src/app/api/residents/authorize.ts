@@ -218,6 +218,113 @@ export async function requireResidentRestorer(
 }
 
 /**
+ * Taking the registry out of the platform as a file: §21.3's
+ * `org:report:export`, the read's own permission, and whatever scope the actor
+ * has (§53, §54, §73; #128).
+ *
+ * ## Why this is a permission of its own and not the read's
+ *
+ * An export is the one action in the MVP that moves resident data outside
+ * everything the platform can enforce afterwards. A page of twenty residents
+ * read on a screen is bounded by the screen; a file of ten thousand is bounded
+ * by whatever the person who downloaded it does next. §21.3 declares
+ * `org:report:export` separately for that reason, and the matrix grants it to
+ * the municipal employee and the municipal administrator and to neither
+ * barangay role (`src/lib/authorization/role-matrix.ts`). A barangay employee
+ * who may read and correct their barangay's records is refused here, and that
+ * is the matrix working rather than a rule invented in this file.
+ *
+ * ## Both permissions, and the second is not belt and braces
+ *
+ * `requireResidentReader` is required as well, for the reason
+ * `requireResidentHistoryReader` requires it: the rows in the file *are*
+ * resident data (§73), so an export served to somebody who may not read a
+ * resident — or in a municipality whose registry is switched off — would be
+ * §21.3's read and §33's gate answered differently by two routes about the same
+ * rows. Every role §21.3 grants `org:report:export` today also holds
+ * `org:resident:read`, so this refuses nobody the ticket meant to admit; it is
+ * written down rather than assumed because the matrix is reconciled
+ * configuration (ADR-0014).
+ *
+ * `org:report:export` is checked **first**, before the read's own three, so the
+ * refusal a barangay employee meets names the thing they actually lack.
+ *
+ * ## A MICS-deactivated actor is already refused, and not by a check here
+ *
+ * §54 asks for the permission to be checked against the database as well as the
+ * session, so somebody deactivated in MICS is refused now rather than at their
+ * next token refresh. That is `resolveSession`'s, and it already holds for
+ * every route built on `apiRoute`: `readAccountStatus` runs before the hostname
+ * resolves and `isActiveMembership` again against the membership serving the
+ * request (`src/modules/auth/account-status.ts`, which argues at length that a
+ * *parallel* check reading a different source is precisely what
+ * CODING_STANDARDS 1.8 forbids). So there is deliberately no second
+ * `users.status` read in this file. What this ticket adds for that requirement
+ * is the **test** — see `tests/integration/resident-export.test.ts`.
+ *
+ * ## The capability is `resident_registry`, not `advanced_reports`
+ *
+ * A decision, and #127 owns the other side of it, so here is the reasoning
+ * rather than a silent pick.
+ *
+ * §53 lists ten reports; this is not one of them. It is §50's list — the same
+ * query contract, the same predicate, the same order — written to a file. A
+ * municipality without `resident_registry` has no registry page, no
+ * `GET /api/residents` and no rows to put in a file; gating the export on
+ * anything else would leave a route that exports a list that does not exist.
+ * So the capability question this surface answers is the registry's, and
+ * `RESIDENT_REGISTRY_FLAG` is the honest answer to it.
+ *
+ * `advanced_reports` is the wrong gate twice over. It is `defaultEnabled: false`
+ * and `delegable: true` (`src/lib/feature-flags/registry.ts`), so gating on it
+ * would make §54's export absent by default in every municipality — a
+ * capability §50 implies exists wherever the registry does, withheld until
+ * somebody switches on a flag whose subject is §53's reporting depth. And it
+ * would tie the registry's export to a rollout #127 is using for something
+ * else, so turning the reports on would turn the export on with them.
+ *
+ * The flag is last, after both permissions, which is §33's order and
+ * ADR-0013's: an actor without `org:report:export` is refused whether
+ * `resident_registry` is on or off, which is what proves the flag granted
+ * nothing (CODING_STANDARDS 1.5). `requireResidentReader` awaits it, so this
+ * function does not ask a second time — one gate, asked once.
+ */
+export async function requireResidentExporter(
+  context: RequestContext,
+): Promise<ScopedRequestContext> {
+  const tenant = requireTenant(context);
+
+  requirePermission(tenant, "org:report:export");
+
+  return await requireResidentReader(context);
+}
+
+/**
+ * The export's pairing as a question, for the screen that decides whether to
+ * offer the control (§63, §54; #128).
+ *
+ * `requireResidentExporter`'s checks minus the capability, exactly as
+ * `mayReadResidents` is `requireResidentReader`'s: the page has already asked
+ * the gate for itself and collapses its answer into a 404
+ * (`src/app/residents/access.ts`).
+ *
+ * **Hiding the control is a courtesy; the route is the enforcement.** A reader
+ * without the grant who constructs the address by hand is refused by the
+ * function above, with nothing written and no row disclosed
+ * (CODING_STANDARDS 1.6). The reason to hide it anyway is that an *Export*
+ * button which always answers 403 teaches a barangay employee that the registry
+ * is broken.
+ *
+ * Both permissions and the scope, so the offer and the refusal cannot disagree
+ * (CODING_STANDARDS 1.3): a control shown to somebody holding
+ * `org:report:export` with no scope assigned yet (§56.1) would be a download
+ * the route refuses.
+ */
+export function mayExportResidents(context: RequestContext): boolean {
+  return hasPermission(context, "org:report:export") && mayReadResidents(context);
+}
+
+/**
  * Reading one resident's change history: §21.3's `org:audit:read` **and** the
  * read's own three checks (§46, §79; #105).
  *
