@@ -88,7 +88,11 @@ _Avoid_: Age limits, cut-offs, config (says nothing about whose)
 The thresholds that apply plus the calendar day a derivation is read against,
 resolved **once per request** and applied to every row of it. What keeps a page
 of residents from becoming a page of queries, and what keeps a list rendered
-across midnight from showing two answers to one resident's age.
+across midnight from showing two answers to one resident's age. An aggregate
+applies one the same way and never row by row: §48's age-group figures compile
+the basis into three ranges of dates of birth and count them in the database
+(§52's filter is the same translation), so the figure, the list it opens and the
+group on a resident's own page are three readings of one basis.
 _Avoid_: Settings, context (that is the **request context**), options
 
 **Role Permission Matrix**:
@@ -139,7 +143,12 @@ _Avoid_: Feature check as authorization, flag guard, feature permission
 What a municipality without a capability is shown: no surface and a 404, never
 a disabled control or an explanation. A user is never offered something that
 would fail, and the refusal reads exactly as a page that does not exist, so the
-platform's rollout cannot be mapped by trying URLs (§33, §63).
+platform's rollout cannot be mapped by trying URLs (§33, §63). Where the
+capability gates part of a surface rather than the whole of it — a widget on a
+dashboard the tenant does have — absence is that card never being rendered: no
+heading, no skeleton, no zero. A zero is the answer this rules out most
+specifically, because it is the one that reads as a finding rather than as a
+capability nobody adopted.
 _Avoid_: Disabled feature, hidden feature, greyed out
 
 **Rollout Status**:
@@ -275,4 +284,39 @@ request (§16.5) — the revocation is the convergence, it is attempted after th
 closure has committed, and its failure is reported rather than allowed to reopen
 the account (ADR-0016).
 _Avoid_: Deletion (nothing is deleted), removal, offboarding
+
+**Widget**:
+One §48 figure, end to end: a single aggregate, one endpoint that answers it,
+and one server-rendered card with its own suspense boundary and error boundary.
+§77 asks for reusable widgets and leaves the shape open; this is the shape. A
+widget resolves independently — a slow one delays its own card and a failing one
+replaces its own card's contents, while the page around it is already on screen.
+It does not know which dashboard it is on: the aggregate is computed under
+whatever scope the caller's context carries, which is what lets §49's barangay
+dashboard reuse §48's widgets unchanged. A widget may still be *composed* onto
+only one of them — the page decides that and the endpoint enforces it — but it
+is never told which, and it holds no branch on the answer.
+_Avoid_: Card (the frame a widget sits in, not the unit), tile, panel
+
+**Purok**:
+The unit below the barangay on a resident's address (§39), and the level a
+barangay captain plans at. Free text and optional: the registry neither
+normalizes it nor requires it, so the register holds several spellings of one
+place and residents with none recorded at all.
+
+Where it is **grouped** — §49's population-by-purok figure is the only place so
+far — the rule is fixed and is exactly two operations: **trimmed and
+case-folded, in SQL**. `San Roque`, `san roque` and ` San Roque ` are one purok.
+Nothing further is applied: not accent folding, not abbreviation matching, and
+deliberately not §42's trigram similarity, which exists to *propose* that two
+records are one person for a human to decide (ADR-0007, ADR-0022). A grouping
+nobody reviews has to be one a reader can predict, so `Purok 3` and
+`Purok Tres` are two puroks.
+
+A purok name is unique only **inside a barangay** — every barangay has a
+`Purok 1` — so it is not a municipality-wide unit and no figure may fold it
+across barangays. Residents with none recorded are a *stated group*, never a
+silent omission: the puroks plus that group are the barangay's whole population.
+_Avoid_: Sitio (the same field, and the label pairs them: "Purok / Sitio"),
+zone, sub-barangay, village
 

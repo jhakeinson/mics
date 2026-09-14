@@ -37,7 +37,28 @@ function checkable(
 // Every component, not only `src/components/ui`: the owned shadcn source is
 // where a literal is most likely to arrive, but a page or a failure state that
 // names its own colour breaks white-labelling just as thoroughly.
-const files = checkable(sourceDirectory, [".tsx"]);
+const CHART_COMPONENT = "components/ui/chart.tsx";
+
+/**
+ * The one component whose hex literals are not colours (#115, CODING_STANDARDS
+ * 8.5).
+ *
+ * recharts hard-codes `stroke="#ccc"` onto its own grid lines and `#fff` onto
+ * its own dots and sectors. shadcn's owned `chart` source overrides them with
+ * `[&_.recharts-cartesian-grid_line[stroke='#ccc']]:stroke-border` — the hex
+ * appears inside an *attribute selector*, as the thing being matched and
+ * replaced by a token. Exempting the file wholesale would hide a real literal
+ * arriving later, so the exemption is the shape rather than the file: strip
+ * every `[stroke='#…']` and the remainder is held to the same rule as every
+ * other component.
+ *
+ * Not a `/g` regex: `RegExp.test` leaves `lastIndex` behind on a global one, so
+ * sharing it between the `replace` and the `toMatch` below would make a retried
+ * run resume mid-file and report no selector in a file that has five.
+ */
+const RECHARTS_DEFAULT_SELECTOR = /\[stroke='#[0-9a-fA-F]{3,8}'\]/;
+
+const files = checkable(sourceDirectory, [".tsx"], [CHART_COMPONENT]);
 
 const brandingDirectory = `${sourceDirectory}/modules/branding`;
 
@@ -66,6 +87,31 @@ describe("every component resolves colour through tokens", () => {
 
   it.each(files)("%s contains no Tailwind palette class", (_name, path) => {
     expect(readFileSync(path, "utf8")).not.toMatch(PALETTE_CLASS);
+  });
+});
+
+describe("the chart component names recharts' defaults only to replace them", () => {
+  const source = () => readFileSync(`${sourceDirectory}/${CHART_COMPONENT}`, "utf8");
+
+  it("says why it is exempt", () => {
+    expect(source()).toContain("exempt from the colour-literal guard");
+  });
+
+  it("spells out a hex only inside a [stroke='…'] selector", () => {
+    const withoutSelectors = source().replace(
+      new RegExp(RECHARTS_DEFAULT_SELECTOR, "g"),
+      "",
+    );
+
+    expect(withoutSelectors).not.toMatch(HEX_LITERAL);
+  });
+
+  it("still has such a selector to exempt", () => {
+    expect(source()).toMatch(RECHARTS_DEFAULT_SELECTOR);
+  });
+
+  it("contains no Tailwind palette class", () => {
+    expect(source()).not.toMatch(PALETTE_CLASS);
   });
 });
 

@@ -20,6 +20,7 @@ import {
   DEFAULT_CITIZENSHIP,
   barangays,
   residentAddressText,
+  residentActive,
   residentCodeCounters,
   residentInCirculation,
   residents,
@@ -45,6 +46,7 @@ import {
 import { calendarDayStart, nextCalendarDayStart } from "./calendar";
 import {
   birthDateRangeForAgeGroup,
+  type BirthDateRange,
   type ResidentClassificationBasis,
 } from "./classification";
 import {
@@ -795,12 +797,11 @@ function residentBarangayFilter(
  * export exists to prevent, and it would drift the first time §40's rule or a
  * municipality's threshold moved (#76).
  *
- * Two comparisons against the bare `date_of_birth` column, so §83's
- * `(municipality_id, date_of_birth)` index can serve them — the other reason
- * the group is translated into a range rather than classified per row. Either
- * end may be open: the minors have no earliest date of birth and the senior
- * citizens no latest, which `BirthDateRange`'s `null` says and the missing
- * comparison expresses.
+ * The translation from a range to SQL is `residentsBornWithin`'s, below, for
+ * the reason the boundary arithmetic is `birthDateRangeForAgeGroup`'s: §48's
+ * age-group figures ask the same question of the same column, and a second
+ * reading of an open end would be a figure and the list it links to disagreeing
+ * about which residents a group holds (#117).
  */
 function residentAgeGroupFilter(
   query: ResidentListQuery,
@@ -810,12 +811,39 @@ function residentAgeGroupFilter(
     return undefined;
   }
 
-  const range = birthDateRangeForAgeGroup(
-    query.ageGroup,
-    basis.thresholds,
-    basis.asOf,
+  return residentsBornWithin(
+    birthDateRangeForAgeGroup(query.ageGroup, basis.thresholds, basis.asOf),
   );
+}
 
+/**
+ * A range of dates of birth as a condition on the column (#79, #117).
+ *
+ * Two comparisons against the bare `date_of_birth`, so §83's
+ * `(municipality_id, date_of_birth)` index can serve them — which is the whole
+ * reason §40's groups are translated into ranges rather than classified per
+ * row, and what keeps `age(date_of_birth)` out of the registry's SQL.
+ *
+ * **Exported because two callers ask it, and one reading is the point.** §52's
+ * age-group filter above and §48's age-group figures
+ * (`countResidentsByAgeGroup` in `@/modules/dashboard`) are one question asked
+ * of a page and of a count; composing this fragment is what makes the figure
+ * and the list it opens unable to disagree, exactly as composing
+ * `residentsInCirculation` does for §47's lifecycle.
+ *
+ * Either end may be open — the minors have no earliest date of birth and the
+ * senior citizens no latest — which `BirthDateRange`'s `null` says and the
+ * missing comparison expresses. A range open at *both* ends is every date of
+ * birth and therefore no condition at all, which is what `undefined` means to
+ * `and()` and to a `where`; §40's three groups never produce one, and a caller
+ * that needs a condition rather than a filter has to say what it wants of that
+ * case rather than assume it away.
+ *
+ * `from` after `to` is a legitimate range meaning "no dates of birth at all" —
+ * the adult range of an overlapping pair of thresholds — and the two
+ * comparisons are then unsatisfiable, which is the answer `classifyAge` gives.
+ */
+export function residentsBornWithin(range: BirthDateRange): SQL | undefined {
   return and(
     range.from === null ? undefined : gte(residents.dateOfBirth, range.from),
     range.to === null ? undefined : lte(residents.dateOfBirth, range.to),
@@ -830,6 +858,14 @@ function residentAgeGroupFilter(
  * between" are one rule read against two columns and two spellings of it would
  * eventually disagree about whether the closing day is included.
  *
+ * Exported for the reason `residentsInCirculation` is (#120): §48's activity
+ * figures count the registrations and the edits inside a window and link that
+ * count at this list over the same window, so the aggregate and the list have
+ * to read the two days identically — including whether the closing day is in.
+ * A second spelling in the dashboard's repository would be the one that wrote
+ * `<=` against the closing midnight and quietly lost everybody edited after
+ * breakfast.
+ *
  * The lower bound is `>= the opening day's midnight` and the upper is
  * `< the day after the closing day's midnight`. The asymmetry is what makes
  * both ends inclusive over an instant: a resident registered at 14:30 on the
@@ -843,7 +879,7 @@ function residentAgeGroupFilter(
  * process running in UTC must not answer "registered today" with yesterday's
  * registrations for the first eight hours of every Philippine day.
  */
-function residentDayRange(
+export function residentDayRange(
   column: PgColumn,
   from: string | undefined,
   to: string | undefined,
@@ -852,6 +888,61 @@ function residentDayRange(
     from === undefined ? undefined : gte(column, calendarDayStart(from)),
     to === undefined ? undefined : lt(column, nextCalendarDayStart(to)),
   );
+}
+
+/**
+ * **The population the registry counts** — §47's lifecycle with nothing
+ * filtered on top of it: the rows that are in circulation and not soft-deleted
+ * (#116).
+ *
+ * Exported because it is the one predicate the registry and the figures *about*
+ * the registry have to agree on. §48's dashboard counts a municipality's
+ * residents and links that count at §50's list; if the two spelled the
+ * exclusion separately, a figure and the page it opens could disagree about how
+ * many people live in the municipality, and neither would be wrong on its own
+ * terms. So the count composes this and `actorScoped`, exactly as the list's
+ * own total does below (`src/modules/dashboard/repository.ts`).
+ *
+ * It is `residentLifecycle`'s absent-filter arm rather than a second reading of
+ * it, which is what makes that agreement structural: a state reclassified in
+ * `RESIDENT_STATUS_IN_CIRCULATION` moves the list and every figure at once.
+ *
+ * The fragment is also the one
+ * `residents_municipality_id_barangay_id_in_circulation_idx` is partial on
+ * (#81), and `tests/unit/resident-circulation.test.ts` holds the two to the
+ * same text — so the count reaches that index rather than the sequential scan
+ * #80 found.
+ */
+export function residentsInCirculation(): SQL {
+  // `and()` is only undefined when every argument is; neither of these is.
+  return and(isNull(residents.deletedAt), residentInCirculation(residents.status))!;
+}
+
+/**
+ * **The records §47 has withdrawn** — the other half of the registry's
+ * lifecycle, and the one §52 offers as a filter (#121).
+ *
+ * Exported for `residentsInCirculation`'s reason and no other: §48's
+ * archived-records figure counts this set and links at the list filtered to it,
+ * so the count and the page it opens have to be one predicate read from two
+ * files rather than two spellings that agree today.
+ *
+ * **The status alone, with no `deleted_at is null` beside it** — deliberate,
+ * and the one predicate in this module that reaches past that column. §47's
+ * archive *is* the soft delete — `markResidentArchived` writes the status and
+ * the timestamp in one transaction (CODING_STANDARDS 4.5) — so a predicate that
+ * excluded the soft-deleted here would be a filter that can never match
+ * anything. `residentLifecycle`'s `ARCHIVED` arm says the same at greater
+ * length and is now this function, so the two cannot drift.
+ *
+ * Not the complement of `residentsInCirculation`: §44's `MERGED` records are
+ * out of circulation and are not archived, and a municipality's figures should
+ * not report a consolidated record as one somebody filed away.
+ *
+ * `residents_municipality_id_status_idx` is what answers a count over it.
+ */
+export function residentsArchived(): SQL {
+  return eq(residents.status, "ARCHIVED");
 }
 
 /**
@@ -876,7 +967,11 @@ function residentDayRange(
  *   that also excluded the soft-deleted would be a control that can never
  *   answer with anything. `org:resident:read` is what governs it; Phase 7 owns
  *   the archive and restore operations, and an actor who may read a resident
- *   may read that a resident was archived.
+ *   may read that a resident was archived. Since #121 it is
+ *   `residentsArchived` above rather than a condition written here, for the
+ *   reason the absent arm became `residentsInCirculation` in #116: §48 counts
+ *   this set and links at the list filtered to it, so the figure and the page
+ *   it opens must be the same predicate rather than two spellings of it.
  *
  * **Why the absent arm needed `MERGED` saying out loud** (#91, §44). §47's
  * archived record is soft-deleted, so `deleted_at is null` removes it; §44's
@@ -907,6 +1002,15 @@ function residentDayRange(
  * sequential scan of the whole table again, with nothing in the gate failing.
  * `pnpm test:scale` and `docs/runbooks/scale-proof.md` are where that is
  * measured.
+ *
+ * **The ACTIVE arm has an index of its own now, and it is not this module's**
+ * (#125). `residents_municipality_id_id_barangay_id_active_idx` was added for
+ * §48's duplicates card, whose `pairInCirculation` asks the same question, and
+ * it is partial on exactly that arm's two clauses — so §52's status filter
+ * narrowed to ACTIVE is answered from it rather than by the sequential scan of
+ * the whole table it was before. That index is built from `residentActive`
+ * and so is the arm, for the reason above: two spellings that agree today are
+ * how the proof stops being provable later.
  *
  * **`findResident` no longer excludes the soft-deleted, and #97 is where the
  * asymmetry #79 recorded was closed.** It was deliberate rather than an
@@ -940,14 +1044,26 @@ function residentLifecycle(
 ): SQL | undefined {
   switch (status) {
     case undefined:
-      return and(
-        isNull(residents.deletedAt),
-        residentInCirculation(residents.status),
-      );
+      return residentsInCirculation();
     case "ACTIVE":
-      return and(eq(residents.status, "ACTIVE"), isNull(residents.deletedAt));
+      /*
+        `residentActive` and not `eq(residents.status, "ACTIVE")`, for the
+        reason that function exists (#91, #125). This arm is word for word
+        `residents_municipality_id_id_barangay_id_active_idx`'s predicate —
+        #125 added that index for §48's duplicates card and found this filter
+        served by it too, which is why the index has two documented readers
+        rather than one. An index-*only* scan needs PostgreSQL to prove the
+        index's `WHERE` from the query's, and `eq()` binds the status as `$n`:
+        a `Param` the proof cannot match against the index's `Const`. It held
+        only while the statement was planned as a custom plan with the value
+        folded back in — a property of *when* it is planned, not of the query,
+        and one a `.prepare()` or a pooler reusing a named statement takes
+        away silently, leaving §52's ACTIVE total back on a sequential scan of
+        the whole table with the gate green.
+      */
+      return and(residentActive(residents.status), isNull(residents.deletedAt));
     case "ARCHIVED":
-      return eq(residents.status, "ARCHIVED");
+      return residentsArchived();
     default: {
       /*
         The switch is total or this does not compile. The return type admits

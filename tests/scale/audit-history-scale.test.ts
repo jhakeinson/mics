@@ -13,10 +13,20 @@ import {
 import type { ScopedRequestContext } from "@/lib/auth/tenant-request-context";
 
 import {
+  budgetFor,
+  CALL_MS,
+  DATABASE_MS,
+  median,
+  REGRESSION_FACTOR,
+  SAMPLES,
+  WARMUPS,
+} from "./helpers/budget";
+import {
   explain,
   indexesUsed,
   scansOf,
   statementsDuring,
+  withPlan,
   type QueryPlan,
 } from "./helpers/query-plan";
 import {
@@ -63,15 +73,6 @@ const { seed, DEMO_MUNICIPALITIES } = await import("@/db/seed");
 const { listEntityAuditLogs } = await import("@/modules/audit");
 
 /**
- * §82's ceiling for one statement, in milliseconds, and the wall clock of the
- * whole call — `../resident-registry-scale.test.ts`'s two figures, read the
- * same way. These are the floor under the budget; `OBSERVED` is what makes it
- * bite.
- */
-const DATABASE_MS = 50;
-const CALL_MS = 250;
-
-/**
  * **What was measured, written down.**
  *
  * Taken from `EXPLAIN (ANALYZE)`'s own `Execution Time` on a local Postgres 16
@@ -83,16 +84,6 @@ const CALL_MS = 250;
 const OBSERVED = {
   "a record's history": { rows: 0.1, total: 0.2, call: 1.0 },
 } as const;
-
-const REGRESSION_FACTOR = 10;
-const JITTER_FLOOR_MS = 5;
-
-function budgetFor(observedMs: number, ceilingMs: number): number {
-  return Math.min(Math.max(observedMs * REGRESSION_FACTOR, JITTER_FLOOR_MS), ceilingMs);
-}
-
-const WARMUPS = 3;
-const SAMPLES = 9;
 
 /**
  * The index this ticket added, named rather than inferred.
@@ -140,10 +131,6 @@ function measured(query: keyof typeof OBSERVED): Measurement {
   }
 
   return measurement;
-}
-
-function median(values: readonly number[]): number {
-  return [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]!;
 }
 
 const FIRST_PAGE = { limit: 20, offset: 0 } as const;
@@ -195,11 +182,6 @@ async function measure(
     callMs: median(samples),
     matched: result.total,
   });
-}
-
-/** A failure worth reading: the claim, then the plan PostgreSQL printed. */
-function withPlan(claim: string, plan: QueryPlan): string {
-  return `${claim}\n\n${plan.text}`;
 }
 
 beforeAll(async () => {

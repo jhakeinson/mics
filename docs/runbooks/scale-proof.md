@@ -20,10 +20,19 @@ pnpm test:scale
 workflows do not pick it up, and `tests/unit/scale-suite-boundary.test.ts`
 fails if that ever stops being true.
 
-`pnpm test:scale` runs **two** files. The registry's proof is the whole of the
-next few sections; §46's audit trail has its own, added by #105 and described
-under [The audit trail's per-entity history](#the-audit-trails-per-entity-history-105).
-Run one on its own with a filter — `pnpm test:scale audit-history`.
+`pnpm test:scale` runs **four** files, and the registry's proof is only the
+first of them. §46's audit trail has two — the per-entity history (#105) and
+the filters (#107) — and §48's dashboard has one (#124). Each is described in
+its own section below:
+
+| File | Section |
+| --- | --- |
+| `resident-registry-scale.test.ts` | the next few sections (#80, #81, #91) |
+| `audit-history-scale.test.ts` | [The audit trail's per-entity history](#the-audit-trails-per-entity-history-105) |
+| `audit-filter-scale.test.ts` | [The audit trail's filters](#the-audit-trails-filters-107) |
+| `dashboard-scale.test.ts` | [The dashboard's aggregates](#the-dashboards-aggregates-124-125) |
+
+Run one on its own with a filter — `pnpm test:scale dashboard`.
 
 ## What it measures
 
@@ -540,6 +549,451 @@ escape hatch when it matters is a recursive-CTE skip scan or a materialized
 roster — neither of which is worth writing before a municipality has millions
 of entries.
 
+## The dashboard's aggregates (#124, #125)
+
+`tests/scale/dashboard-scale.test.ts` is the fourth proof, and §48's dashboard
+is the surface where a sequential scan costs the most and shows the least.
+Every figure on it is an aggregate — a count of a municipality, a distribution
+across it, a grouping below a barangay — and not one of them returns a row a
+reader could notice was missing. A figure computed by reading the whole table
+looks exactly like a figure computed from an index, is identical on the
+integration suite's seven-row roster, and fails nothing anywhere in the
+pull-request gate.
+
+It uses the registry's own population unchanged — 10,000 residents in the
+tenant and 5,000 outside it, the same archived and merged minorities, the same
+fixed `SCALE_AS_OF` — because a dashboard figure and a list total are the same
+predicate reached from two places and measuring them against two populations
+would make the one comparison worth having impossible. One table is added:
+§44's backlog, 1,000 candidate pairs with a third of them still pending
+(`tests/scale/helpers/duplicate-backlog-population.ts`), because §48's
+"Potential duplicates" is the one card whose aggregate is neither
+`@/modules/dashboard`'s nor over `residents`.
+
+```bash
+pnpm test:scale dashboard
+```
+
+Fifteen aggregates are measured: the eleven §48 puts on a municipal reader's
+page, and the five §49 reads differently for a barangay reader — the total,
+the age groups, the sex distribution, the duplicates card and the puroks —
+four of which are the same function measured twice under two scopes.
+
+### The plans, as measured
+
+Local Postgres 16 (`docker compose`, default `random_page_cost`), 15,000
+residents and 1,000 candidate pairs, figures from `EXPLAIN (ANALYZE)`'s own
+`Execution Time`.
+
+| Aggregate | Scan | Index | ms |
+| --- | --- | --- | --- |
+| total residents | Index **Only** Scan | `residents_municipality_id_barangay_id_in_circulation_idx` | 0.65 |
+| archived records | Index **Only** Scan | `residents_municipality_id_status_idx` | 0.04 |
+| age groups | Index **Only** Scan | `residents_municipality_id_date_of_birth_in_circulation_idx` | 0.89 |
+| by sex | Index **Only** Scan | `residents_scoped_sex_in_circulation_idx` | 0.78 |
+| by civil status | Index **Only** Scan | `residents_scoped_civil_status_in_circulation_idx` | 0.80 |
+| active barangays | Bitmap Heap Scan | `barangays_municipality_id_idx` | 0.02 |
+| by barangay | Nested Loop + Index **Only** Scan | `barangays_municipality_id_idx`, `residents_municipality_id_barangay_id_in_circulation_idx` | 1.6-2.9 |
+| new registrations | Index Scan | `residents_municipality_id_created_at_idx` | 0.09 |
+| recently updated | Index Scan | `residents_municipality_id_updated_at_idx` | 0.08 |
+| potential duplicates | Merge Join + Index **Only** Scan ×2 | `duplicate_candidates_municipality_id_status_idx`, `residents_municipality_id_id_barangay_id_active_idx` ×2 | 0.64 |
+| a barangay's total | Index **Only** Scan | `residents_municipality_id_barangay_id_in_circulation_idx` | 0.17 |
+| a barangay's age groups | Bitmap Heap Scan | `residents_municipality_id_barangay_id_in_circulation_idx` | 0.40 |
+| a barangay's by sex | Index **Only** Scan | `residents_scoped_sex_in_circulation_idx` | 0.22 |
+| a barangay's potential duplicates | Merge Join + Index **Only** Scan ×2 | `duplicate_candidates_municipality_id_status_idx`, `residents_municipality_id_id_barangay_id_active_idx` ×2 | 0.33 |
+| by purok | Bitmap Heap Scan | `residents_municipality_id_barangay_id_in_circulation_idx` | 1.06 |
+
+The suite prints this table itself on every run, green or not, with the
+whole-call median beside each statement.
+
+Three things are worth reading off it before the findings.
+
+**#81's partial index answers five of the fifteen**, which is more of this
+dashboard than any other index and more than it was built for: §50's list total
+was one query, and the barangay column it grew for one reader. Most §49 figures
+land on it, because `actorScoped` binds both of its columns for a barangay
+reader and there is then nothing left to reach — the exceptions are the two
+cards #125 gave indexes of their own.
+
+**The archived card is the one count that cannot use it**, and that is the
+demonstration §83's non-partial composites were waiting for. §47's archive
+*is* the soft delete, so `residentsArchived` carries precisely the predicate
+#81's index excludes; `residents_municipality_id_status_idx` answers it from
+the index alone instead. An index that looked redundant after #81 has a query
+that needs it.
+
+**Every figure is index-served, and two of them only became so after this
+proof was first written.** #124 recorded the sex and civil-status cards as
+sequential scans it had decided not to fix, and the duplicates card's access to
+the register as a cost it had decided not to take a view on; #125 took both
+decisions. Findings 3 and 4 below are those, and "What this proof deliberately
+does not claim" is what is left.
+
+### Finding 1: the age-group card was a sequential scan of the whole table
+
+§48 asks how a municipality divides into §40's three groups, and
+`countResidentsByAgeGroup` asks it as one statement: three
+`count(*) filter (where date_of_birth …)` over the tenant's residents in
+circulation, with the thresholds already turned into ranges of dates of birth
+before the statement is sent (`birthDateRangeForAgeGroup`). The ranges are in
+the aggregates and **not** in the `WHERE`, so what the statement needs is every
+in-circulation resident's date of birth and nothing else.
+
+As #124 first measured it:
+
+```
+Aggregate  (cost=834.07..834.08 rows=1) (actual time=1.906..1.906 rows=1)
+  ->  Seq Scan on residents  (cost=0.00..666.00 rows=9604) (actual rows=9613)
+        Filter: ((deleted_at IS NULL) AND (status <> 'MERGED') AND (municipality_id = '…'))
+        Rows Removed by Filter: 5387
+```
+
+This is finding 1 of #80 in a second query, and for the same reason.
+`residents_municipality_id_date_of_birth_idx` holds exactly the two columns the
+statement reads and still could not answer it: it is not partial, so
+`deleted_at` and `status` are not in it, every entry found would need a heap
+visit to be tested, and the planner priced that above reading the table. #81's
+partial index cannot help either — it carries no date of birth.
+
+**Why it was worth an index rather than a note**, which is the same argument
+#81 made: the cost is linear in the *whole* `residents` table and not in the
+tenant's slice of it. The scan above read 15,000 rows to count 9,613, so one
+large municipality's dashboard reads every other municipality's residents on
+every load.
+
+`0021_residents_age_group_index.sql` is the partial twin, built in the schema
+from the same `residentInCirculation` the repository composes its predicate
+from, so the two cannot drift into the state #91 documents:
+
+```sql
+CREATE INDEX "residents_municipality_id_date_of_birth_in_circulation_idx"
+    ON "residents" USING btree ("municipality_id","date_of_birth")
+ WHERE "residents"."deleted_at" is null
+   and "residents"."status" not in ('MERGED');
+```
+
+The same statement, with it:
+
+```
+Aggregate  (cost=524.43..524.44 rows=1) (actual time=1.533..1.533 rows=1)
+  Buffers: shared hit=46
+  ->  Index Only Scan using residents_municipality_id_date_of_birth_in_circulation_idx
+        (cost=0.29..356.36 rows=9604) (actual rows=9613)
+        Index Cond: (municipality_id = '…')
+        Heap Fetches: 0
+```
+
+1.91 ms to 0.89 ms is the least interesting half of it. **46 buffers against
+441** is the rest: the scan read 441 pages of the table, the index-only scan
+reads 46 pages of the tenant's own entries, and only the second is bounded by
+the municipality rather than by the deployment.
+
+**It takes no other query's work, which was measured rather than assumed.**
+Every plan in the registry proof was re-read with the index in place and none
+moved: §50's unfiltered total still reaches #81's pair, which deduplicates to
+114 KB against this index's 565 KB and is therefore still the cheaper answer to
+a count that needs no date of birth, and §52's age-group *filter* still reaches
+the non-partial `residents_municipality_id_date_of_birth_idx`, which is the one
+that can see §47's archived records.
+
+**A barangay reader's card does not use it and should not.** `actorScoped`
+adds `barangay_id`, which this index does not carry, so §49's age-group card is
+answered from #81's pair over one unit's entries — a couple of thousand rows
+rather than the municipality's ten thousand. Both plans are asserted, because
+"one dashboard fast and the other scanning, with the same function behind both"
+is a regression nobody would go looking for.
+
+### Finding 2: the population-by-barangay chart asked for a column its own index does not carry
+
+`residentsByBarangay` is a `LEFT JOIN` from `barangays`, with the residents'
+whole predicate in the `ON` clause so that an empty barangay still appears at
+zero (#118). Both of #81's index columns are bound there — the tenant to the
+context, the barangay to the row being joined — which is exactly the shape that
+index was built for. The repository's docstring said so, and named this ticket
+as what would check it.
+
+It did not hold. As #124 first measured it:
+
+```
+Sort  (actual time=4.170..4.171 rows=4)
+  ->  GroupAggregate  (actual rows=4)
+        ->  Sort  (actual rows=9613)            Sort Method: quicksort  Memory: 1060kB
+              ->  Hash Right Join  (actual rows=9613)
+                    ->  Seq Scan on residents  (actual rows=9613)
+                          Filter: ((deleted_at IS NULL) AND (status <> 'MERGED') AND (municipality_id = '…'))
+                          Rows Removed by Filter: 5387
+                    ->  Hash  ->  Bitmap Heap Scan on barangays  (actual rows=4)
+```
+
+The cause is one column in the `SELECT` and is invisible in the join: the chart
+counted `residents.id`, and `id` is not in the index the join's predicate is
+partial on. One column outside it is enough to cost the plan the index
+entirely — every entry found would need a heap visit, which the planner prices
+above reading the table, so it read the table, and then sorted the tenant's
+9,613 rows to group four barangays.
+
+`count(residents.barangay_id)` answers the identical figure. Both columns are
+`not null` on `residents`, so both are null exactly for the barangay that
+matched nobody, which is the property `count(<column>)` was chosen for in the
+first place — and `barangay_id` is the column the join has *already* matched
+on, so nothing is left outside the index:
+
+```
+Sort  (cost=98.41..98.41 rows=2) (actual time=1.449..1.449 rows=4)
+  ->  HashAggregate  (actual rows=4)
+        ->  Nested Loop Left Join  (actual rows=9613)
+              ->  Bitmap Heap Scan on barangays  (actual rows=4)
+              ->  Index Only Scan using residents_municipality_id_barangay_id_in_circulation_idx
+                    (actual rows=2403 loops=4)
+                    Index Cond: ((municipality_id = '…') AND (barangay_id = barangays.id))
+                    Heap Fetches: 0
+```
+
+5.12 ms to 1.61 ms, **15 buffers against 441**, and the 9,613-row `Sort` gone
+entirely — that node was the one that grew with the municipality rather than
+with the number of barangays. The suite asserts all four properties, because no
+single one covers the conjunction: the index by name, the scan being
+index-*only*, `Heap Fetches: 0`, and the absence of a sort over the residents.
+
+This is the finding the ticket existed to catch, in the shape it warned about:
+it cost nothing at seed size, it was already *documented* as the opposite of
+what it was, and nothing in the gate could have failed.
+
+### Finding 3: §49's closed-set distributions were the same scan again
+
+`countResidentsBySex` and `countResidentsByCivilStatus` are one grouped pass
+each — the caller's scope in circulation, `GROUP BY` one column. #119 declared
+both unindexable when it built them, and the reasoning was sound as far as it
+went: the sex divides a municipality in two and the civil status into six, so
+there is no selective predicate for an index to *answer*.
+
+#124 read the plan behind that and found #80's first finding for the third and
+fourth time:
+
+```
+HashAggregate  (actual time=2.276..2.277 rows=2)
+  Buffers: shared hit=441
+  ->  Seq Scan on residents  (actual rows=9613)
+        Filter: ((deleted_at IS NULL) AND (status <> 'MERGED') AND (municipality_id = '…'))
+        Rows Removed by Filter: 5387
+```
+
+**Selectivity was the wrong test.** An aggregate that has to read every value
+is not helped by an index that can *find* rows; it is helped by an index that
+already *holds* what it needs. The statement wants every in-circulation
+resident's one value and nothing else, which is exactly what a partial index
+over the scope and that column contains. With the pair `0022` adds:
+
+```
+GroupAggregate  (cost=0.29..260.39 rows=2) (actual time=0.420..0.790 rows=2)
+  Group Key: sex
+  Buffers: shared hit=11
+  ->  Index Only Scan using residents_scoped_sex_in_circulation_idx on residents
+        (cost=0.29..212.35 rows=9604) (actual rows=9613)
+        Index Cond: (municipality_id = '…')
+        Heap Fetches: 0
+        Buffers: shared hit=11
+```
+
+**11 buffers against 441**, 2.3 ms to 0.78 ms, and `Heap Fetches: 0`. The
+`GroupAggregate` is not a worse plan than the `HashAggregate` it replaces: the
+grouped column is the index's second, so the entries arrive already ordered and
+there is no hash table to build at all.
+
+**The cost is two more indexes maintained on every registration, and it was
+taken deliberately.** #124 refused to take that decision on #119's behalf and
+recorded the measurement instead; #125 is the decision, made with those numbers
+in hand. Two of §48's eleven cards were reading every other municipality's
+register on every load, which is the coupling #81 exists to remove.
+
+**The column order was measured, and two of the three candidates were wrong.**
+
+`(municipality_id, sex)` is what this runbook proposed before the work started.
+It answers a municipal reader exactly as well as the shape below — 11 buffers,
+`Heap Fetches: 0`, 120 kB against 128 — and cannot cover §49's reader at all,
+because `actorScoped` writes `barangay_id` into their predicate. That reader
+stays on a bitmap heap scan at 297 buffers, which is the whole municipality's
+table pages for one barangay's chart.
+
+`(municipality_id, barangay_id, sex)` covers both, and **took three of #81's
+index's plans**: §49's total, §49's purok fold and §48's population-by-barangay
+chart. It is partial on the same predicate and leads with the same two columns,
+so the planner reached it for every query #81's pair was built for — each time
+correctly, and each time through a wider index. The suite failed on the three
+assertions that name #81's index, which is exactly what those assertions are
+for.
+
+`(municipality_id, sex, barangay_id)` is what landed. The grouped column second
+is what makes the aggregate a `GroupAggregate` over the index's own order, and
+it is also what keeps the index away from #81's work: a query that binds
+`barangay_id` and not the sex cannot use this as a range, so the narrower index
+stays the cheaper answer and keeps all five of its plans. `barangay_id` last is
+still read off the entry, so §49's card is index-only at 11 buffers — a scan of
+the municipality's entries with one column tested, rather than a range over one
+barangay's. That is six buffers more than the shape that cost #81's index its
+work, and 286 fewer than the shape that has no barangay at all.
+
+One plan outside this dashboard moved, and it moved the right way: §52's
+filtered list total names a sex, so all three columns bind and it reaches this
+index instead of #81's pair — the same figure from a bitmap half the size
+(1,196 entries against 2,408, 293 buffers against 297).
+`tests/scale/resident-registry-scale.test.ts` records it in the set of indexes
+that total may be served by. Finding 4's index moved one more; nothing else in
+either proof did.
+
+### Finding 4: the duplicates card resolved its pairs through the primary key
+
+§48's "Potential duplicates" counts §44's pending pairs, and a candidate
+carries neither resident's lifecycle nor their barangay — so `pairInCirculation`
+and `pairWithinScope` are predicates over the two resident rows, and the count
+joins both. #124 measured what that cost:
+
+```
+Merge Join  (actual rows=334)
+  Buffers: shared hit=176
+  ->  Index Scan using residents_pkey on residents ra  (actual rows=2156)
+        Filter: ((deleted_at IS NULL) AND (municipality_id = '…') AND (status = 'ACTIVE'))
+  ->  Sort  ->  Merge Join
+        ->  Index Scan using residents_pkey on residents rb  (actual rows=2163)
+              Filter: ((deleted_at IS NULL) AND (municipality_id = '…') AND (status = 'ACTIVE'))
+```
+
+`residents_pkey` leads with `id`, so it is narrowed by **no tenant at all**:
+the municipality, the status and `deleted_at` were applied as heap filters, a
+heap visit per entry, twice, for one integer on a dashboard.
+`residents_municipality_id_id_key` holds the two join columns but is not
+partial, so it could not have answered the lifecycle either.
+
+`0022`'s third index is that lookup made partial on `pairInCirculation` and
+carrying the `barangay_id` `pairWithinScope` asks for:
+
+```
+Aggregate  (cost=222.65..222.66 rows=1) (actual time=0.757..0.757 rows=1)
+  Buffers: shared hit=60
+  ->  Merge Join  (actual rows=334)
+        Merge Cond: (dc.resident_a_id = ra.id)
+        ->  Sort  ->  Merge Join
+              ->  Sort  ->  Bitmap Heap Scan on duplicate_candidates dc  (actual rows=334)
+                    ->  Bitmap Index Scan on duplicate_candidates_municipality_id_status_idx
+              ->  Index Only Scan using residents_municipality_id_id_barangay_id_active_idx
+                    on residents rb  (actual rows=2162)
+                    Index Cond: (municipality_id = '…')
+                    Heap Fetches: 0
+        ->  Index Only Scan using residents_municipality_id_id_barangay_id_active_idx
+              on residents ra  (actual rows=2155)
+              Index Cond: (municipality_id = '…')
+              Heap Fetches: 0
+```
+
+**60 buffers against 176** municipally and **58 against 168** under §49's
+scope, `Heap Fetches: 0` on both sides of both plans. It is the largest of the
+three indexes `0022` adds, at three uuids per entry, and that is the price of a
+lookup key that has to be a whole id.
+
+**The predicate is `status = 'ACTIVE'` and not the registry's exclusion**, and
+the two are not interchangeable. §44's queue asks for the active record on both
+sides — an archived one is withdrawn from the queue and §47's restore puts it
+back — so an index partial on `status <> 'MERGED'` would still be *usable* and
+would stop being index-**only**, because `status` would then have to be
+rechecked against a column this index does not carry. That is #91's failure
+exactly, so the index is built in the schema from the same `residentActive`
+`pairInCirculation` composes.
+
+**What was not fixed, and why that is the answer rather than an omission.** Two
+directions were tried before the index.
+
+*Answering the predicates without the join.* Everything they need — the
+lifecycle, the barangay — lives on `residents`. Copying it onto
+`duplicate_candidates` would buy a count with no join at the price of a
+denormalisation that §47's archive, §47's restore, §53's merge and every
+barangay transfer would each have to maintain, and getting one of them wrong
+would leave the card reporting a backlog the queue does not show. That drift is
+precisely what `countPendingDuplicateCandidates` was written to be incapable of
+— it is the queue's own predicate and its own statement — so this was refused.
+
+*Driving the join from the backlog instead of the register*, which is the shape
+#124 imagined when it wrote that "a handful of pending pairs loops". It was
+measured, with the new index in place and the merge join disabled:
+
+```
+Nested Loop  (actual rows=334)
+  Buffers: shared hit=1358
+  ->  Nested Loop  (actual rows=334)
+        ->  Bitmap Heap Scan on duplicate_candidates dc  (actual rows=334)
+        ->  Index Only Scan using residents_…_active_idx on residents ra
+              (actual rows=1 loops=334)   Buffers: shared hit=669
+  ->  Index Only Scan using residents_…_active_idx on residents rb
+        (actual rows=1 loops=334)   Buffers: shared hit=669
+```
+
+**1,358 buffers against the merge's 60.** The shape that scales with the
+backlog is the more expensive one here, and the arithmetic says why: a B-tree
+descent costs about two pages per pair, and a full pass over a compact partial
+index of one tenant's entries costs twenty. The loop is cheaper only below
+roughly twenty pending pairs, and the planner's cost model agrees — it prices
+the merge at 222 and the loop at 1,163 and picks the merge without being told
+to.
+
+So the count still reads the tenant's register, once per side, index-only. That
+is O(register) with a constant small enough that at 10,000 residents it is
+twenty pages, and the plan that would be O(backlog) is measurably worse until
+the register is very much larger — at which point the planner switches to it on
+its own. Which one it picks remains a decision about the ratio, both remain
+correct, and the suite still asserts neither: what it asserts is the index by
+name and `Heap Fetches: 0`, under both scopes.
+
+**It fixed a fifth finding by accident, in the other proof.** §52's status
+filter narrowed to `ACTIVE` is `residentLifecycle`'s ACTIVE arm — `status =
+'ACTIVE' and deleted_at is null` — and no index carried both halves before
+this one: #81's pair is partial on the registry's *weaker* exclusion, so
+`status` was left to a heap visit and the planner read the table instead. 441
+buffers and 3.9 ms, a sequential scan of all 15,000 rows to count the tenant's
+9,613 — #80's first finding a fifth time, in the one §52 filter neither proof
+had a plan for. This index is partial on exactly that predicate, so the count
+is now an index-only scan at 82 buffers and 1.2 ms with `Heap Fetches: 0`. The
+registry proof measures it as "a status filter" and asserts it by name, because
+an index with an undocumented second reader is one somebody narrows without
+knowing. It was found by a review of #125 rather than by either suite, which is
+the honest provenance and the reason the measurement is now in one.
+
+### What this proof deliberately does not claim
+
+**The two paragraphs that stood here are gone, because #125 fixed what they
+described.** They said §49's closed-set distributions were a sequential scan
+the suite pinned as one, and that the duplicates card reached the register
+through `residents_pkey` twice. Both were true when #124 measured them and
+neither is now: findings 3 and 4 above are what replaced them, with the plans.
+The paragraph below is the one claim of that kind still standing.
+
+**The duplicates card's join shape is not pinned, only its access paths.**
+`countPendingDuplicateCandidates` reaches §44's pending pairs through
+`duplicate_candidates_municipality_id_status_idx` and then joins both of the
+residents each pair names, because `pairInCirculation` and `pairWithinScope`
+are predicates over *those* rows. Whether the planner merges the backlog
+against the register or loops over the pairs is a decision about the ratio
+between them, and both are correct; asserting one would be asserting a
+statistic. What finding 4 adds is that the ratio has been measured rather than
+guessed at — at 334 pending pairs the merge is twenty-two times cheaper in
+buffers than the loop — so "it merges" is a plan the planner is right about and
+not one somebody should go and change. Both sides are index-only either way,
+which is what the suite does assert.
+
+**The purok grouping is not index-served, and is deliberately left that way.**
+`residentsByPurok` groups on `lower(trim(purok_sitio))` — a function applied to
+a free-text column, so nothing but an expression index could answer it. What
+the plan shows is that the grouping is not what costs anything: the row set is
+*one barangay's* residents, found through #81's index, and the fold is a hash
+aggregate over 2,478 rows into eleven groups at 1.06 ms. An expression index on
+`lower(trim(purok_sitio))` would buy nothing at that size and would be
+maintained on every registration in the municipality. The aggregate is refused
+to any wider scope at the route, for a better reason than this one — a purok
+name is unique only inside a barangay — and that refusal is what keeps the
+argument true.
+
+**The `pg_trgm` caveat of finding 2 above applies to this population too**, and
+is unchanged: the fixture ends with `VACUUM ANALYZE` for that reason, and so
+must any bulk load of a real register.
+
 ## When a run fails
 
 **A named index is missing from a plan.** Read the printed plan in the failure
@@ -558,6 +1012,53 @@ constants in the test.
 
 **Everything is slow and no index is named.** Vacuum the table and run again;
 see finding 2.
+
+**A distribution card stops naming its own index, or names it and fetches heap
+tuples.** #125's finding 3 has come back. Two ordinary causes before suspecting
+the planner. The card's predicate may have stopped matching the index's
+`WHERE`: it is answerable from the index alone only while the query carries the
+whole of `residentsInCirculation` — `deleted_at is null` **and** the exclusion
+of the states the registry does not circulate — and a clause on one side that
+is not on the other costs the *only*, not the usability (#91). Or a column
+outside the index has joined the `SELECT` or the `GROUP BY`, which is finding
+2's failure in a second place. A `Sort` node under the aggregate is the third
+shape to look for: it means the grouped column has stopped being the index's
+second and the municipality is being carried into memory before it is folded.
+
+**The duplicates card names `residents_pkey` again, or §52's status filter
+falls back to `Seq Scan`.** #125's finding 4 has come back, and
+`residents_municipality_id_id_barangay_id_active_idx` is the index that stopped
+being reachable — by both of its readers, which is why the second symptom is in
+a different suite. The likely cause is a predicate that stopped matching its
+`WHERE`. The index has **two** readers and both are built from `residentActive`
+in `src/db/schema/residents.ts` precisely so they cannot drift from it —
+`pairInCirculation` (`src/modules/duplicates/repository.ts`), which is the
+first symptom, and `residentLifecycle`'s ACTIVE arm
+(`src/modules/residents/repository.ts`), which is the second. So the thing to
+check is whether the one that moved still *calls* it: `eq(status, "ACTIVE")`
+renders `$1`, and a `Param` is not something the implication proof can match
+against the index's `Const`. That is what stood in both places before #125, and
+`tests/unit/resident-circulation.test.ts` is what now fails on the fragment
+itself. (Hand-written `status = 'ACTIVE'` clauses elsewhere —
+`findSimilarResidents` has one — read rows rather than count them and are
+unrelated to this index.) A predicate that grew a column the index does not
+carry is the other cause.
+
+**The dashboard's age-group card stops naming a date-of-birth index.** §40's
+classification has moved onto the column. The card is only index-served while
+the groups are expressed as *ranges of dates of birth* computed before the
+statement is sent (`birthDateRangeForAgeGroup`); a predicate written as
+`age(date_of_birth)`, `extract(year from …)` or a subtraction against `now()`
+returns the same three numbers, costs the same on the seed, and is a function
+call per row that no index can answer. That assertion is the only thing in the
+repository that fails when it happens — see the dashboard's finding 1.
+
+**The population-by-barangay chart falls back to a hash join over a scan.** A
+column outside
+`residents_municipality_id_barangay_id_in_circulation_idx` has been added to
+that `SELECT`. One is enough: the index stops covering the query, every entry
+found needs a heap visit, and the planner reads the table instead. The
+dashboard's finding 2 is the same failure, measured.
 
 **A total falls back to `Seq Scan`, or to an index scan that fetches heap
 tuples.** Finding 1 has come back, and the assertions that name

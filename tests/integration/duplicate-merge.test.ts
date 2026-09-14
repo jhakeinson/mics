@@ -54,8 +54,17 @@ vi.mock("next/headers", () => ({
   headers: async () => request.headers,
 }));
 
+/**
+ * ADR-0004's invalidation, captured rather than discarded: #113 makes a merge
+ * declare `dashboard` alongside the two sections it already named, and a no-op
+ * mock would leave that the one thing nothing asserts.
+ */
+const revalidated = vi.hoisted(() => [] as string[]);
+
 vi.mock("next/cache", () => ({
-  revalidateTag: () => {},
+  revalidateTag: (tag: string) => {
+    revalidated.push(tag);
+  },
 }));
 
 vi.mock("react", async (importOriginal) => {
@@ -535,6 +544,8 @@ beforeEach(async () => {
   await capability(sanRoqueId, DUPLICATE_DETECTION_FLAG, true);
   await capability(exampleCityId, RESIDENT_REGISTRY_FLAG, true);
   await capability(exampleCityId, DUPLICATE_DETECTION_FLAG, true);
+
+  revalidated.length = 0;
 });
 
 afterEach(() => {
@@ -1048,6 +1059,31 @@ describe("what a merge leaves behind (§44, §47, §53; ADR-0006)", () => {
       saying its record left the register.
     */
     expect(entry!.barangayId).toBeNull();
+  });
+
+  it("flushes the registry's, the queue's and the dashboard's cached reads (ADR-0004)", async () => {
+    const { candidateId, one, other } = await confirmedPair();
+
+    await asBarangayOneAdmin();
+    revalidated.length = 0;
+
+    await merge(candidateId, { survivorId: one, choices: { lastName: one, street: other } });
+
+    // All three sections plus the tenant-wide tag: the queue loses the pair,
+    // §50's registry loses the absorbed record, and every figure counted over
+    // the records in circulation loses a head with it (#113).
+    //
+    // The exact list rather than a `some(...)` over it: the tenant-wide tag is
+    // revalidated on every call whatever sections the handler named, so a
+    // loose assertion would pass with `dashboard` dropped from the call site
+    // (CODING_STANDARDS 8.5).
+    expect(revalidated).toEqual([
+      `t:${sanRoqueId}`,
+      `t:${sanRoqueId}:residents`,
+      `t:${sanRoqueId}:duplicates`,
+      `t:${sanRoqueId}:dashboard`,
+    ]);
+    expect(revalidated.every((tag) => !tag.includes(exampleCityId))).toBe(true);
   });
 
   it("rolls the whole consolidation back when any part of it fails (§84)", async () => {

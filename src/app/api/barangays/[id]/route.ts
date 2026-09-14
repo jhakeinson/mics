@@ -36,7 +36,9 @@ export const PATCH = apiRoute(
     const patch = updateBarangayInput.parse(await readJsonBody(request));
     const barangay = await updateBarangay(tenant, transactionalDb(), id, patch);
 
-    revalidateTenantCache(tenant);
+    // `dashboard` because §48's population-by-barangay chart labels each bar
+    // with the barangay's name, so a rename is a stale label (#118).
+    revalidateTenantCache(tenant, ["dashboard"]);
 
     return apiSuccess<BarangayPayload>(barangayPayload(barangay));
   },

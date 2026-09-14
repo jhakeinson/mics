@@ -44,7 +44,9 @@ export const PUT = apiRoute(
       status,
     );
 
-    revalidateTenantCache(tenant);
+    // `dashboard` because §48's coverage figure counts the *active* barangays,
+    // so this write moves it by definition (#118).
+    revalidateTenantCache(tenant, ["dashboard"]);
 
     return apiSuccess<BarangayPayload>(barangayPayload(barangay));
   },

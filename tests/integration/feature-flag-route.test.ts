@@ -247,6 +247,9 @@ describe("the hostname decides the answer (§29, §31)", () => {
     expect(Object.keys(flags).sort()).toEqual([
       "advanced_reports",
       "bulk_import",
+      // §48's dashboard, which the platform switches on per municipality
+      // (#116) — sorted, so it lands here rather than beside `new_dashboard`.
+      "dashboard",
       // §42's matching, which a municipality switches on for itself (#92).
       "duplicate_detection",
       "household_registry",

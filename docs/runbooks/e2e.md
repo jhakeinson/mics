@@ -43,6 +43,7 @@ carries a numbered "What it needs" list, and the lists differ:
 | `duplicate-dialog.spec.ts` | the same two accounts; it switches **both** `resident_registry` and `duplicate_detection` on, and turns the second back off to prove §33's other half |
 | `resident-history.spec.ts` | the same `super_admin`, the same `org:barangay_employee`, **and a third account** (`E2E_BARANGAY_ADMIN_CLERK_USER_EMAIL`): an `org:barangay_admin` of the enabled municipality whose mirror row carries a `barangay_id` |
 | `audit-filters.spec.ts` | the same `super_admin` and the same `org:barangay_admin` — no fourth account. It registers a resident and then narrows §46's viewer by that actor and by the day, so it needs the one role holding both `org:resident:create` with a barangay scope and `org:audit:read` |
+| `dashboard.spec.ts` | the same `super_admin` *and* `org:municipal_admin` of **two** municipalities, **plus the `org:barangay_employee` above** (`E2E_BARANGAY_CLERK_USER_EMAIL`, mirrored **and carrying a `barangay_id`**) — no extra account, and **no hand-seeded residents**. `pnpm db:seed` writes none, so the file registers the register it asserts on: it posts that one account to two of the enabled municipality's **three active barangays** in turn through §56.1, registers a share in each, corrects one record, archives another, leaves the third barangay empty, and then deletes every record it wrote and puts the account back in the barangay it found it in. It switches **both** `dashboard` and `resident_registry` on for the enabled one (the figure links at §50's list, and a 404 there would read as a broken link), reads §48's figures as an ordinary member, and turns both back off. Since ticket 122 it also signs in **as that barangay employee** to read §49's composition — the same page, scoped to one barangay — so the account's mirror row has to name a barangay *at read time* and not only while the fixture is moving it: §22.1's scope is MICS's rather than Clerk's, and an unscoped actor reaches no rows, which renders the page's failure state and fails the spec as a locator timeout. `postingFor` refuses the run with that sentence rather than letting it read as an application fault. **Run it on its own** — it moves that account and toggles the tenant's capabilities, and `fullyParallel` would let another spec file see either mid-flight |
 
 A spec added later will have its own list. The variables the harness reads are
 `clerkSessionConfig`'s, and a spec skips — rather than fails — when any is
@@ -143,6 +144,15 @@ psql "$DATABASE_URL_UNPOOLED" -c \
      where clerk_user_id = '<user_id>'"
 ```
 
+That one-liner puts *every* barangay account in the same unit, and
+`resident-history.spec.ts` depends on it: its barangay administrator registers a
+record and its barangay employee opens it, which is a `200` only while the two
+share a barangay. `dashboard.spec.ts` needs two barangays with different
+populations, so it moves the **employee** between them for the length of its
+`beforeAll` — carrying the role the mirror already holds, so nothing is written
+to the shared Clerk instance — and puts it back where it found it. Nothing it
+does outlives the run.
+
 ## 4. Always run the relay beside the suite
 
 ```bash
@@ -173,7 +183,8 @@ port:
 E2E_CLERK_USER_EMAIL=<the address you verified>
 E2E_ENABLED_TENANT_HOSTNAME=<hostname>
 E2E_DISABLED_TENANT_HOSTNAME=<a second hostname>
-# Read by `resident-registration.spec.ts` and `duplicate-dialog.spec.ts`.
+# Read by `resident-registration.spec.ts`, `duplicate-dialog.spec.ts` and
+# `dashboard.spec.ts`.
 E2E_BARANGAY_CLERK_USER_EMAIL=<a barangay employee of the enabled municipality>
 # Read by `resident-history.spec.ts` and `audit-filters.spec.ts`, which need
 # the one role that both registers a resident and reads §46's trail — see the

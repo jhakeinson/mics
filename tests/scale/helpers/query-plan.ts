@@ -98,6 +98,22 @@ export type PlanNode = {
    * visit the heap for every row — the name of the fix without the fix.
    */
   readonly heapFetches: number | null;
+  /**
+   * How an `Aggregate` node grouped — `Plain`, `Hashed`, `Sorted` — and `null`
+   * on every other node type (#124).
+   *
+   * `EXPLAIN`'s two formats disagree about where this lives, which is the
+   * whole reason it is lifted out here: the text format prints
+   * `HashAggregate`, a node type that does not exist in the JSON, where the
+   * node is an `Aggregate` carrying `Strategy: Hashed`. An assertion written
+   * against the printed name would never match the plan the assertions
+   * actually walk.
+   *
+   * It is what tells a distribution that grouped in one pass from one that
+   * sorted the rows first: both say `Aggregate`, and only one of them is the
+   * single pass §49's charts are claimed to be.
+   */
+  readonly strategy: string | null;
 };
 
 export type QueryPlan = {
@@ -117,6 +133,7 @@ type RawPlan = {
   "Relation Name"?: string;
   "Index Name"?: string;
   "Heap Fetches"?: number;
+  Strategy?: string;
   Plans?: RawPlan[];
 };
 
@@ -127,6 +144,7 @@ function flatten(plan: RawPlan): PlanNode[] {
       relationName: plan["Relation Name"] ?? null,
       indexName: plan["Index Name"] ?? null,
       heapFetches: plan["Heap Fetches"] ?? null,
+      strategy: plan.Strategy ?? null,
     },
     ...(plan.Plans ?? []).flatMap(flatten),
   ];
@@ -177,6 +195,18 @@ export async function explain(
   };
 }
 
+/**
+ * A failure worth reading: the claim, then the plan PostgreSQL printed.
+ *
+ * Every assertion in these suites is about a plan, and a bare "expected
+ * [\u2026] to contain \u2026" says nothing about why the planner disagreed. This is
+ * what puts `EXPLAIN`'s own text into the message, so a failing run is a
+ * diagnosis rather than a prompt to go and re-run it by hand.
+ */
+export function withPlan(claim: string, plan: QueryPlan): string {
+  return `${claim}\n\n${plan.text}`;
+}
+
 /** Every index the plan read, by name — what the assertions in
  * `../resident-registry-scale.test.ts` name rather than inferring from the
  * absence of a sequential scan. */
@@ -205,6 +235,22 @@ export function heapFetchesOf(plan: QueryPlan, relation: string): number | null 
   return measured.length === 0
     ? null
     : measured.reduce((total, fetches) => total + fetches, 0);
+}
+
+/**
+ * How each of the plan's aggregate nodes grouped — `Hashed` for the single
+ * pass a `GROUP BY` over a few distinct values gets, `Plain` for an aggregate
+ * with no grouping at all (#124).
+ *
+ * Named as its own function for `heapFetchesOf`'s reason: it is a field the
+ * JSON plan carries and the printed one spells differently, so reading it
+ * anywhere but here would be reading it twice.
+ */
+export function aggregateStrategiesOf(plan: QueryPlan): string[] {
+  return plan.nodes
+    .filter((node) => node.nodeType === "Aggregate")
+    .map((node) => node.strategy)
+    .filter((strategy): strategy is string => strategy !== null);
 }
 
 /** How the plan reached one table — `Index Scan`, `Bitmap Heap Scan`,

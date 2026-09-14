@@ -177,6 +177,8 @@ describe("the summary across §88's registry", () => {
       "household_registry",
       // #92: §42's matching, which a municipality switches on for itself.
       "duplicate_detection",
+      // #116: §48's dashboard, which the platform switches on per municipality.
+      "dashboard",
     ]);
   });
 

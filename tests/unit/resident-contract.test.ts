@@ -1,13 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { residentPayload } from "@/app/api/residents/payload";
+import { civilStatus, residentSex } from "@/db/schema";
 import {
   archiveResidentInput,
+  CIVIL_STATUSES,
   isResidentField,
   MAX_DELETION_REASON_LENGTH,
   registerResidentInput,
   RESIDENT_FIELDS,
   RESIDENT_NAME_FIELDS,
+  RESIDENT_SEXES,
   updateResidentInput,
 } from "@/modules/residents/contract";
 import type { ResidentRecord } from "@/modules/residents/repository";
@@ -481,5 +484,37 @@ describe("§47's reason for archiving (#97)", () => {
     });
 
     expect(Object.keys(parsed)).toEqual(["reason"]);
+  });
+});
+
+/**
+ * §39's two value sets are declared twice — once as the column's `pgEnum` and
+ * once as the contract's tuple — and nothing but this pins them equal (#119).
+ *
+ * The duplication is deliberate and worth keeping: the contract must not import
+ * `@/db/schema`, because it is read by `"use client"` forms and would drag the
+ * driver into the browser bundle (CODING_STANDARDS 6.6). What the duplication
+ * costs is a guarantee several docstrings claim: §48's dashboard folds its
+ * `GROUP BY` onto the *column's* values while the widget, the labels and the
+ * addresses all walk the *contract's* tuple, and "a value §39 adds is a compile
+ * error at every reader" is only true while the two agree.
+ *
+ * They do not fail to compile when they disagree, which is the point of testing
+ * it. A value added to the column and not to the tuple makes the endpoint's
+ * record a *superset* of the widget's, which is assignable — so the chart
+ * silently draws one bar fewer, at the exact spot three files promise it cannot
+ * (`src/modules/dashboard/repository.ts`, `src/app/dashboard/distributions.tsx`).
+ *
+ * Order and all: the tuple is what the form offers and the chart reads down, so
+ * a value reordered in one and not the other is a screen that disagrees with
+ * itself.
+ */
+describe("§39's value sets are one set, declared in two places (#119)", () => {
+  it("declares the same sexes as the column", () => {
+    expect(RESIDENT_SEXES).toEqual(residentSex.enumValues);
+  });
+
+  it("declares the same civil statuses as the column", () => {
+    expect(CIVIL_STATUSES).toEqual(civilStatus.enumValues);
   });
 });

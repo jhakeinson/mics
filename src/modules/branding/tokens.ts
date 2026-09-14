@@ -41,9 +41,18 @@ export const DESIGN_TOKEN_LINES: readonly string[] = ["border", "input", "ring"]
 /**
  * Every token name in the contract, surfaces and foregrounds alike.
  *
- * `--sidebar-*` and `--chart-*` are declared in the stylesheet but are
- * deliberately absent: they belong to components MICS has not built yet, and a
- * name in this list is a promise the branding emitter has to keep.
+ * `--chart-*` and `--sidebar-*` are declared in the stylesheet and are
+ * deliberately absent from here — a name in this list is a promise the
+ * branding emitter has to keep — but not for the same reason, and the
+ * difference decides what a later phase may do about each.
+ *
+ * **`--chart-*` is settled**: charts are tenant-neutral. ADR-0025 is the
+ * argument and names what reversing it would require; it is not restated here.
+ *
+ * **`--sidebar-*` is provisional**: it is out only because MICS has no
+ * navigation shell yet, and the phase that builds one adds it here and to the
+ * emitter together. ADR-0025's last section is why the two do not travel as a
+ * pair.
  */
 export const DESIGN_TOKEN_NAMES: readonly string[] = [
   ...DESIGN_TOKEN_PAIRS.flatMap(({ surface, foreground }) => [surface, foreground]),
