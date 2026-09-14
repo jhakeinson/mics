@@ -293,6 +293,30 @@ widget resolves independently — a slow one delays its own card and a failing o
 replaces its own card's contents, while the page around it is already on screen.
 It does not know which dashboard it is on: the aggregate is computed under
 whatever scope the caller's context carries, which is what lets §49's barangay
-dashboard reuse §48's widgets unchanged.
+dashboard reuse §48's widgets unchanged. A widget may still be *composed* onto
+only one of them — the page decides that and the endpoint enforces it — but it
+is never told which, and it holds no branch on the answer.
 _Avoid_: Card (the frame a widget sits in, not the unit), tile, panel
+
+**Purok**:
+The unit below the barangay on a resident's address (§39), and the level a
+barangay captain plans at. Free text and optional: the registry neither
+normalizes it nor requires it, so the register holds several spellings of one
+place and residents with none recorded at all.
+
+Where it is **grouped** — §49's population-by-purok figure is the only place so
+far — the rule is fixed and is exactly two operations: **trimmed and
+case-folded, in SQL**. `San Roque`, `san roque` and ` San Roque ` are one purok.
+Nothing further is applied: not accent folding, not abbreviation matching, and
+deliberately not §42's trigram similarity, which exists to *propose* that two
+records are one person for a human to decide (ADR-0007, ADR-0022). A grouping
+nobody reviews has to be one a reader can predict, so `Purok 3` and
+`Purok Tres` are two puroks.
+
+A purok name is unique only **inside a barangay** — every barangay has a
+`Purok 1` — so it is not a municipality-wide unit and no figure may fold it
+across barangays. Residents with none recorded are a *stated group*, never a
+silent omission: the puroks plus that group are the barangay's whole population.
+_Avoid_: Sitio (the same field, and the label pairs them: "Purok / Sitio"),
+zone, sub-barangay, village
 

@@ -55,6 +55,14 @@ import {
   ArchivedResidentsWidget,
 } from "./archived-residents";
 import {
+  PUROK_POPULATION_DESCRIPTION,
+  PUROK_POPULATION_PROBE,
+  PUROK_POPULATION_SKELETON_ROWS,
+  PUROK_POPULATION_TITLE,
+  PurokPopulationWidget,
+} from "./purok-population";
+import { PurokPopulationSkeleton } from "./purok-population-chart";
+import {
   POTENTIAL_DUPLICATES_DESCRIPTION,
   POTENTIAL_DUPLICATES_PROBE,
   POTENTIAL_DUPLICATES_TITLE,
@@ -198,6 +206,28 @@ const MUNICIPALITY_SUBTITLE = "Your municipality's register, in figures.";
  * a slot this composition does not render has nothing to make throw. Both
  * failure-isolation specs read as a municipal administrator, where all eleven
  * slots exist.
+ *
+ * **One widget is the barangay dashboard's alone, and it is a swap for one of
+ * those two rather than an addition** (ticket 123). §48's "Population by barangay"
+ * divides a municipality into its units; §49's "Population by purok" divides a
+ * barangay into its own, which is the level a captain distributes aid and
+ * schedules a clean-up at. So the branch below hands a barangay reader that
+ * card in the slot the barangay chart would have taken, and the two
+ * compositions stay the same length.
+ *
+ * It is the first widget that is *not* the same figure at two scopes, and the
+ * reason is about the data rather than about the reader: a purok is free text
+ * below the barangay (§39) and nothing makes it unique, so every barangay in a
+ * municipality has a `Purok 1` and a municipality-wide fold would report one
+ * bar over thirty different places. A false figure, not a coarse one — which is
+ * why `/api/dashboard/residents-by-purok` refuses a municipality-wide caller
+ * outright rather than leaving it to this composition (§63,
+ * CODING_STANDARDS 1.6). Its probe is inert for a municipal reader for the same
+ * reason the two above are inert for a barangay one.
+ *
+ * Its entries carry no links, unlike every other distribution here: §50's list
+ * has no purok filter and this phase adds none, so there is nothing to link at
+ * (`./purok-population.tsx`).
  */
 export default async function DashboardPage({ searchParams }: PageProps<"/dashboard">) {
   const [access, params] = await Promise.all([dashboardAccess(), searchParams]);
@@ -286,7 +316,35 @@ export default async function DashboardPage({ searchParams }: PageProps<"/dashbo
           residents-by-barangay` is what a per-barangay link is built from. The
           page's docstring argues it at length.
         */}
-        {access.scopedToOneBarangay ? null : (
+        {access.scopedToOneBarangay ? (
+          /*
+            The figure that takes their place, and the reason the branch is a
+            swap rather than a subtraction (ticket 123). §48's chart divides a
+            municipality into its barangays; §49's divides a barangay into its
+            puroks — the same question one level down, at the unit a captain
+            actually plans at. It takes the width for the same reason the
+            barangay chart does: it is a row per purok rather than a number.
+
+            Only here, and not on the municipality's dashboard, because a purok
+            name is unique only inside a barangay — every barangay has a
+            `Purok 1`, so a municipality-wide fold would be one bar over thirty
+            different places. That is a false figure rather than a coarse one,
+            which is why the endpoint refuses a municipality-wide caller outright
+            instead of leaving it to this composition (§63,
+            CODING_STANDARDS 1.6; `src/app/api/dashboard/authorize.ts`).
+          */
+          <DashboardWidget
+            title={PUROK_POPULATION_TITLE}
+            description={PUROK_POPULATION_DESCRIPTION}
+            className="sm:col-span-2 lg:col-span-3"
+            failing={fail === PUROK_POPULATION_PROBE}
+            fallback={
+              <PurokPopulationSkeleton rows={PUROK_POPULATION_SKELETON_ROWS} />
+            }
+          >
+            <PurokPopulationWidget />
+          </DashboardWidget>
+        ) : (
           <>
             <DashboardWidget
               title={ACTIVE_BARANGAYS_TITLE}

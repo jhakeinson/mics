@@ -1,7 +1,9 @@
 import type { RequestContext } from "@/lib/auth/request-context";
 import {
+  requireBarangayScope,
   requireScope,
   requireTenant,
+  type BarangayScopedRequestContext,
   type ScopedRequestContext,
 } from "@/lib/auth/tenant-request-context";
 import { hasPermission, requirePermission } from "@/lib/authorization/permissions";
@@ -54,6 +56,64 @@ export async function requireDashboardReader(
   requirePermission(tenant, "org:report:read");
 
   const scoped = requireScope(tenant);
+
+  await requireFeature(tenant, DASHBOARD_FLAG);
+
+  return scoped;
+}
+
+/**
+ * What §49's population-by-purok figure requires instead (PRD §21.3, §22.1,
+ * §33, §39, §49, §78; #123).
+ *
+ * **The same pairing with one check narrowed, and the narrowing is about the
+ * question rather than about the reader.** Every other widget behind
+ * `requireDashboardReader` answers whatever scope arrives: a barangay reader
+ * gets their barangay's figure, a municipal reader gets the municipality's, and
+ * both are true statements about rows the caller may read. This one cannot work
+ * that way. A purok is free text *below* the barangay and §39 puts no
+ * uniqueness on it, so every barangay in a municipality has a `Purok 1` — and a
+ * municipality-wide fold would answer with one bar of several thousand people
+ * who live in thirty different places. A reader has no way to see that from the
+ * chart, which is what makes it worse than a refusal: it is not a coarser
+ * answer, it is a wrong one.
+ *
+ * **So the refusal is a statement about the aggregate, not a permission.** The
+ * actor holds `org:report:read` and is refused anyway; what they are told is
+ * that this figure has no meaning at their scope. `FORBIDDEN` with
+ * `refusalReason: SCOPE_NOT_BARANGAY`, which is `requireBarangayScope`'s own —
+ * reused rather than spelled again here, so the reason code a municipal reader
+ * meets is the one every other single-barangay boundary uses
+ * (CODING_STANDARDS 1.3, 7.2). A municipal *consolidator* who wants this
+ * breakdown is asking for a figure per barangay, which is a different
+ * aggregate and a different ticket.
+ *
+ * **The permission is still asked first, and the capability still last** (§33,
+ * ADR-0013, CODING_STANDARDS 1.5). The scope check moves nothing: an actor
+ * without `org:report:read` is refused for that, whatever their scope, and
+ * turning `dashboard` on hands nobody the figure. `requireBarangayScope` calls
+ * `requireScope` itself, so a barangay role with no barangay assigned yet
+ * (§56.1) is refused there exactly as it is for every other widget — absent
+ * denies rather than widens (1.4).
+ *
+ * It returns the narrowed context, although the aggregate takes the wider
+ * `ScopedRequestContext`: what the repository needs is a scope to compute
+ * *under*, and keeping the narrow type at the boundary is what stops this
+ * authorizer being swapped for `requireDashboardReader` without the compiler
+ * noticing that nothing else changed.
+ *
+ * §63 and CODING_STANDARDS 1.6 as everywhere: `/dashboard` composes the card
+ * only onto a barangay reader's page, and this refuses a municipal caller
+ * whatever the page decided.
+ */
+export async function requireBarangayDashboardReader(
+  context: RequestContext,
+): Promise<BarangayScopedRequestContext> {
+  const tenant = requireTenant(context);
+
+  requirePermission(tenant, "org:report:read");
+
+  const scoped = requireBarangayScope(tenant);
 
   await requireFeature(tenant, DASHBOARD_FLAG);
 

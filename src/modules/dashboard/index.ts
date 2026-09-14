@@ -40,6 +40,24 @@
  * recomputing §40's buckets: §48 asks for the counts and §49 asks for the
  * chart, and one query behind both is what stops them drifting apart.
  *
+ * **A distribution over an *open* set that is not a table answers with the
+ * grouping rule made explicit** (#123). `residentsByPurok` is the first
+ * aggregate whose groups are neither rows nor a declared tuple: a purok is free
+ * text below the barangay, so what makes two spellings one bar is a rule this
+ * module fixes — trimmed and case-folded, in SQL, and nothing else. It is
+ * deliberately *not* ADR-0007's normalization or §42's trigram similarity: that
+ * machinery proposes duplicates for a human to decide, and a grouping nobody
+ * reviews has to be one a reader can predict. `./repository.ts` argues it where
+ * the SQL is.
+ *
+ * That aggregate is also the one whose *scope* is narrower than the others',
+ * and the narrowing is not here. A purok name is unique only inside a barangay
+ * — every barangay has a `Purok 1` — so the figure is meaningless across a
+ * municipality, and `src/app/api/dashboard/authorize.ts` refuses a caller whose
+ * scope is not one barangay. The function itself takes the same
+ * `ScopedRequestContext` every figure here takes, because "which rows" is still
+ * `actorScoped`'s and never a parameter.
+ *
  * `./capability.ts` is imported directly by the Playwright harness rather than
  * through here, for the reason `@/modules/reports`'s is: this barrel
  * re-exports the repository and the database client with it
@@ -61,8 +79,10 @@ export {
   countResidentsRegisteredWithin,
   countResidentsUpdatedWithin,
   residentsByBarangay,
+  residentsByPurok,
   type AgeGroupCounts,
   type BarangayPopulation,
   type CivilStatusCounts,
+  type PurokPopulation,
   type ResidentSexCounts,
 } from "./repository";

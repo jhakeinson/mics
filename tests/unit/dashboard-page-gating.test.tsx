@@ -31,6 +31,10 @@ import {
   POTENTIAL_DUPLICATES_PROBE,
   POTENTIAL_DUPLICATES_TITLE,
 } from "@/app/dashboard/potential-duplicates";
+import {
+  PUROK_POPULATION_PROBE,
+  PUROK_POPULATION_TITLE,
+} from "@/app/dashboard/purok-population";
 
 /**
  * Tickets #116 and #121 (PRD §32, §33, §44, §48, §63, §81): the server-rendered
@@ -204,6 +208,12 @@ vi.mock("@/app/dashboard/archived-residents", (importOriginal) =>
 
 vi.mock("@/app/dashboard/potential-duplicates", (importOriginal) =>
   stubbed("potential duplicates", "PotentialDuplicatesWidget")(
+    importOriginal as () => Promise<Record<string, unknown>>,
+  ),
+);
+
+vi.mock("@/app/dashboard/purok-population", (importOriginal) =>
+  stubbed("purok population", "PurokPopulationWidget")(
     importOriginal as () => Promise<Record<string, unknown>>,
   ),
 );
@@ -437,6 +447,10 @@ describe("§49's barangay dashboard is this page at a different scope (#122)", (
   const BARANGAY_FIGURES = [
     "total residents",
     "age groups",
+    // #123's own figure, in the slot the barangay chart takes on the
+    // municipality's page — a swap rather than an addition, so the two
+    // compositions stay the same length.
+    "purok population",
     "age group distribution",
     "sex distribution",
     "civil status distribution",
@@ -460,10 +474,47 @@ describe("§49's barangay dashboard is this page at a different scope (#122)", (
   it("carries every widget with a barangay counterpart", async () => {
     await render();
 
-    // Nine, and the same nine components the municipality dashboard mounts —
-    // the acceptance criterion stated as the list it is. A tenth entry here
-    // would be a widget written for one dashboard.
+    // Nine of them are the same nine components the municipality dashboard
+    // mounts — the acceptance criterion stated as the list it is — and the
+    // tenth is #123's, which is the one widget written for this dashboard and
+    // is asserted as such below.
     expect(mounted()).toEqual(BARANGAY_FIGURES);
+  });
+
+  it("carries §49's population by purok, which the municipality's does not", async () => {
+    await render();
+
+    /*
+      The first widget that is not the same figure at two scopes, and the reason
+      is about the data rather than about the reader: a purok is free text below
+      the barangay (§39) and nothing makes it unique, so every barangay in a
+      municipality has a `Purok 1` and a municipality-wide fold would be one bar
+      over thirty different places. The endpoint refuses that caller outright
+      (`tests/integration/dashboard-purok.test.ts`); this is the composition
+      half (§63, CODING_STANDARDS 1.6).
+
+      It takes the width, as the barangay chart does on the other page: it is a
+      row per purok rather than a number, and the span is the page's decision
+      arriving as a prop.
+    */
+    const slot = slotProps.calls.find(({ title }) => title === PUROK_POPULATION_TITLE);
+
+    expect(slot).toBeDefined();
+    expect(slot!.className).toBe("sm:col-span-2 lg:col-span-3");
+    // With a fallback of its own, so the card is the size it will settle at
+    // rather than the one-line default.
+    expect(slot!.fallback).toBeDefined();
+  });
+
+  it("hands it its own probe, and the barangay figures' probes stay inert", async () => {
+    const markup = await render({ fail: PUROK_POPULATION_PROBE });
+
+    // Thrown by the slot and not by the page, as every other probe is.
+    expect(markup).toContain("Dashboard");
+    expect(slotProps.calls.filter(({ failing }) => failing === true)).toHaveLength(1);
+    expect(
+      slotProps.calls.find(({ failing }) => failing === true)?.title,
+    ).toBe(PUROK_POPULATION_TITLE);
   });
 
   it("offers neither figure that is about the barangays", async () => {
@@ -612,6 +663,28 @@ describe("the widget that carries a capability of its own (§33, §63; #121)", (
     ]);
     expect(markup).not.toContain(POTENTIAL_DUPLICATES_TITLE);
     expect(slotProps.calls).toHaveLength(10);
+  });
+
+  it("carries no purok figure, because a purok name is a barangay's (#123)", async () => {
+    await render();
+
+    // The mirror of the barangay dashboard's exclusions, and the same kind of
+    // decision: a municipality-wide fold of a free-text field that is unique
+    // only inside a barangay would be a false figure rather than a coarse one.
+    // Absent rather than empty — no card, no heading, no skeleton (§63).
+    expect(mounted()).not.toContain("purok population");
+    expect(slotProps.calls.map(({ title }) => title)).not.toContain(
+      PUROK_POPULATION_TITLE,
+    );
+  });
+
+  it("leaves its probe inert, because the slot is not on this page", async () => {
+    await render({ fail: PUROK_POPULATION_PROBE });
+
+    // A probe names a slot, and a slot this composition does not render has
+    // nothing to make throw — the same reading the two barangay probes get on
+    // the barangay dashboard.
+    expect(slotProps.calls.every(({ failing }) => failing === false)).toBe(true);
   });
 
   it("leaves the ungated widgets on the page beside it", async () => {

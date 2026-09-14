@@ -165,3 +165,64 @@ export type DashboardWindowedCountPayload = DashboardCountPayload & {
   /** The inclusive calendar days the count covers, on the registry's calendar. */
   readonly window: RecentActivityWindow;
 };
+
+/**
+ * §49's distribution one level below the barangay: one purok, and how many of
+ * the barangay's residents it holds (PRD §39, §49; #123).
+ *
+ * **A third distribution shape, and the two beside it are why it is a third.**
+ * `DashboardBreakdownPayload` is for a *closed* set — a record keyed by a
+ * declared tuple, so a value nobody holds is `0` rather than absent.
+ * `DashboardDistributionEntry` is for an open set that is a *table* — a
+ * barangay is a row, so its entry carries the id §52's filter is written from.
+ * A purok is neither: it is free text in a column, so there is no tuple to key
+ * by and no id to name, and the grouping rule is what stands in for an
+ * identity.
+ *
+ * **`purok` is that rule's output and `name` is what a person reads.** The
+ * aggregate groups values trimmed and case-folded, so `purok` is the fold and
+ * is what two spellings of one place have in common; `name` is one of the
+ * spellings the register actually holds. They are separate fields because a bar
+ * labelled `san roque` — the fold, on screen — would be the grouping rule
+ * leaking into the vocabulary (`src/modules/dashboard/repository.ts`).
+ *
+ * **Both are `null` for the residents with no purok recorded, together.** §39
+ * leaves the field optional, so that group is not an omission and is not an
+ * error: it is a *stated* group, and its figure plus the puroks' is the
+ * barangay's whole population. The words a reader sees for it are the widget's
+ * — `src/app/dashboard/purok-population.tsx` — and deliberately not on the
+ * wire, for the reason `DashboardBreakdownPayload` keeps §39's labels off it.
+ *
+ * **There is no `href`, and that is a decision rather than a field not yet
+ * added** (#123). §50's list has no purok filter and this phase adds none, so
+ * an address for a purok would either invent a filter language for one widget
+ * or open a list that ignores the thing clicked. A purok filter for the
+ * registry is a separate ticket; until there is one, the entry is a figure and
+ * not a link.
+ *
+ * `total` keeps its meaning from `DashboardCountPayload` — the word §50's list
+ * uses for the same number.
+ */
+export type DashboardPurokEntry = {
+  /** The grouping key: the value trimmed and lower-cased, or `null` for none. */
+  readonly purok: string | null;
+  /** A spelling the register holds, for the axis. `null` exactly when `purok` is. */
+  readonly name: string | null;
+  readonly total: number;
+};
+
+/**
+ * §49's population by purok, as one endpoint answers it (#123).
+ *
+ * **The entries sum to `/api/dashboard/total-residents`'s figure for the same
+ * caller**, including the group with no purok recorded — one `GROUP BY` over
+ * the row set that figure counts, so every resident is in exactly one entry.
+ * That is what makes the widget a data-quality signal: a barangay where half
+ * the records have no purok reads it off the chart.
+ *
+ * Only ever answered to a caller whose scope is one barangay, because a purok
+ * name is unique only inside one (`src/app/api/dashboard/authorize.ts`).
+ */
+export type DashboardPurokPayload = {
+  readonly entries: readonly DashboardPurokEntry[];
+};
