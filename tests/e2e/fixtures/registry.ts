@@ -324,11 +324,15 @@ async function establish(
         );
       }
 
-      const chosen = await chooseBarangays(admin, scopeKey);
+      // The posting is read *before* the barangays are chosen, because the
+      // choice depends on it: the registrar is put back where it was found, and
+      // §49's barangay dashboard is then read as that account — so the unit it
+      // returns to has to be one this fixture populated, not the one it
+      // deliberately left empty (#122, #123).
+      const posting = await postingFor(admin, scopeKey, registrar);
+      const chosen = await chooseBarangays(admin, scopeKey, posting.original);
       const { populated, empty } = chosen;
       const thresholds = await classificationThresholds(admin, scopeKey);
-
-      const posting = await postingFor(admin, scopeKey, registrar);
       const lastName = surname();
       const today = residentCalendarToday();
       const planned = plan(thresholds.minorMaxAge, thresholds.seniorMinAge);
@@ -450,6 +454,18 @@ async function establish(
 async function chooseBarangays(
   admin: BrowserContext,
   scopeKey: string,
+  /**
+   * The barangay the registrar is posted to and will be restored to, when it
+   * has one.
+   *
+   * It must end up **populated**, because §49's barangay dashboard is read as
+   * that account once this fixture has put it back: a registrar returned to the
+   * unit that was deliberately left empty sees a dashboard of zeros, and
+   * #123's purok chart in particular renders no bar for a barangay with no
+   * residents — which fails as "element not found" rather than as anything a
+   * reader could act on.
+   */
+  registrarBarangayId: string | null,
 ): Promise<{ populated: readonly [Barangay, Barangay]; empty: Barangay }> {
   const { barangays } = await readJson<{
     barangays: { id: string; name: string; status: string }[];
@@ -470,20 +486,39 @@ async function chooseBarangays(
       total: await barangayPopulation(admin, scopeKey, barangay.id),
     })),
   );
-  const vacant = populations.find((entry) => entry.total === 0);
+  // The registrar's own unit is never the empty one, for the reason the
+  // parameter's docstring gives. Every other empty barangay is a candidate, and
+  // the first of them is taken.
+  const vacant = populations.find(
+    (entry) => entry.total === 0 && entry.barangay.id !== registrarBarangayId,
+  );
 
   if (vacant === undefined) {
     throw new Error(
-      "Every active barangay of the enabled municipality already holds a " +
-        "resident, so this fixture has none it can leave empty for #118's " +
-        "'a barangay that registered nobody is still listed, at zero'. " +
+      "No active barangay of the enabled municipality is both empty and not " +
+        "the registrar's own, so this fixture has none it can leave empty for " +
+        "#118's 'a barangay that registered nobody is still listed, at zero'. " +
         "Archive or remove the registry of one, or seed a fresh municipality.",
     );
   }
 
   const rest = active.filter((barangay) => barangay.id !== vacant.barangay.id);
 
-  return { populated: [rest[0]!, rest[1]!], empty: vacant.barangay };
+  /*
+    The registrar's own unit first, so the residents planned for `barangay: 0`
+    — which are the ones carrying #123's two spellings of one purok — land in
+    the barangay whose dashboard the barangay-employee spec then reads. With no
+    posting to honour the roster's own order stands.
+  */
+  const ordered =
+    registrarBarangayId === null
+      ? rest
+      : [
+          ...rest.filter((barangay) => barangay.id === registrarBarangayId),
+          ...rest.filter((barangay) => barangay.id !== registrarBarangayId),
+        ];
+
+  return { populated: [ordered[0]!, ordered[1]!], empty: vacant.barangay };
 }
 
 /**
