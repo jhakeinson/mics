@@ -1,5 +1,8 @@
 import { mayReadDashboard } from "@/app/api/dashboard/authorize";
-import { isTenantRequestContext } from "@/lib/auth/tenant-request-context";
+import {
+  isBarangayScoped,
+  isTenantRequestContext,
+} from "@/lib/auth/tenant-request-context";
 import { resolveRequestContext } from "@/modules/auth";
 import { DASHBOARD_FLAG } from "@/modules/dashboard";
 import { DUPLICATE_DETECTION_FLAG } from "@/modules/duplicates";
@@ -47,6 +50,34 @@ export type DashboardAccess = {
    * `src/app/api/dashboard/authorize.ts`'s `requireDashboardDuplicateReader`).
    */
   readonly hasDuplicateDetection: boolean;
+  /**
+   * Whether this caller's scope names a single barangay — §49's dashboard
+   * rather than §48's (§22.1, §49; #122).
+   *
+   * **The scope, read off the resolved context, and never off the request.**
+   * There is no barangay id here and no parameter for one: a barangay in a
+   * query string, a body or an `x-mics-*` header is untrusted input (§14, §80,
+   * CODING_STANDARDS 1.1), and this field carries *which kind* of scope rather
+   * than which barangay, because the page has no use for the id. Which rows
+   * each figure covers is settled in SQL by `actorScoped`, from the same
+   * context, before any count is taken.
+   *
+   * **What it decides is composition and not scope**, which is the distinction
+   * the whole of #122 rests on. Every widget on this page is already the
+   * caller's: a barangay reader's total, distributions and activity figures
+   * cover their barangay because the aggregate was computed under their scope,
+   * with no widget told which dashboard it is on
+   * (`src/modules/dashboard/repository.ts`). The two figures that are *about*
+   * the barangays — §48's coverage count and its population distribution — are
+   * the only ones whose barangay-scoped answer says nothing their neighbours do
+   * not already say, so the page leaves them out. `./page.tsx` argues that
+   * exclusion where it is made.
+   *
+   * A boolean rather than the `Scope` itself, for that reason: handing the page
+   * a barangay id would give it something to pass down, and the moment a widget
+   * took one the seam would be in the wrong place.
+   */
+  readonly scopedToOneBarangay: boolean;
 };
 
 /**
@@ -116,5 +147,18 @@ export async function dashboardAccess(): Promise<DashboardAccess | null> {
     */
     hasDuplicateDetection:
       (await availableFeature(context, DUPLICATE_DETECTION_FLAG)) !== null,
+    /*
+      The route boundary's own predicate rather than a copy of
+      `scope?.kind === "BARANGAY"` written here (#122,
+      CODING_STANDARDS 1.3, 1.6). A second spelling of the question is the one
+      that drifts, and the drift would be a page composing §48's municipality
+      dashboard for a reader every aggregate behind it answers as a barangay's.
+
+      An actor with no scope at all — a barangay role with no barangay assigned
+      yet (§56.1) — is `false` here and is refused by `mayRead` above, which is
+      the right way round: absent denies rather than widens (1.4), and the page
+      never reaches the composition this would have decided.
+    */
+    scopedToOneBarangay: isBarangayScoped(context),
   };
 }

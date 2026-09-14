@@ -151,7 +151,20 @@ export type BarangayScopedRequestContext = TenantRequestContext & {
  * drifts from the route's rule and offers a form whose every submission the
  * route refuses (CODING_STANDARDS 1.3, 1.6). `requireBarangayScope` below is
  * the same question with the refusal attached.
+ *
+ * §49's dashboard is the second surface to need it: the page composes one set
+ * of widgets differently for a reader whose scope is one barangay, and asks
+ * this rather than reading `scope?.kind` for itself (`src/app/dashboard/
+ * access.ts`, ticket 122).
  */
+export function isBarangayScoped(
+  context: RequestContext,
+): context is BarangayScopedRequestContext {
+  return (
+    isTenantRequestContext(context) && context.scope?.kind === "BARANGAY"
+  );
+}
+
 /**
  * The context a barangay-owned write needs, or the refusal for an actor whose
  * scope names no single barangay (§22.1, CODING_STANDARDS 1.3).
@@ -170,14 +183,6 @@ export type BarangayScopedRequestContext = TenantRequestContext & {
  * barangay assigned yet (§56.1) — is refused by `requireScope` before this,
  * and denies rather than widens (1.4).
  */
-export function isBarangayScoped(
-  context: RequestContext,
-): context is BarangayScopedRequestContext {
-  return (
-    isTenantRequestContext(context) && context.scope?.kind === "BARANGAY"
-  );
-}
-
 export function requireBarangayScope(
   context: TenantRequestContext,
 ): BarangayScopedRequestContext {

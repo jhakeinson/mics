@@ -534,6 +534,28 @@ async function postingFor(
     );
   }
 
+  if (mirrored.barangayId === null) {
+    /*
+      The prerequisite the fixture cannot supply and must not paper over
+      (§22.1, §56.1). The posting is *restored* when this hook finishes, so an
+      account that arrived unscoped is put back unscoped — and a spec that then
+      reads a page as this actor sees `mayReadDashboard` answer false and the
+      failure state rather than the surface, which is a thirty-second locator
+      timeout reading as an application bug (ticket 122).
+
+      Stated here, beside the mirror-row check it mirrors, because both are the
+      same class of gap: the run is configured against an account the runbook
+      describes and this one does not match it.
+    */
+    throw new Error(
+      `${actor} (${clerkUserId}) has a mirror row carrying no barangay, so their ` +
+        "scope reaches no rows: §22.1's scope is MICS's rather than Clerk's, and " +
+        "neither the CLI nor the membership webhook can supply it. Assign one at " +
+        "/settings/users, or with the `update users set barangay_id = …` " +
+        "one-liner in docs/runbooks/e2e.md.",
+    );
+  }
+
   return { id: mirrored.id, role: mirrored.role, original: mirrored.barangayId };
 }
 

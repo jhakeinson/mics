@@ -6,9 +6,15 @@ import type { MaybeScope } from "@/lib/auth/scope";
 import type { SessionResolution } from "@/modules/auth";
 import type { FeatureFlagEvaluation } from "@/modules/feature-flags";
 import { DASHBOARD_FLAG } from "@/modules/dashboard/capability";
-import { ACTIVE_BARANGAYS_PROBE } from "@/app/dashboard/active-barangays";
+import {
+  ACTIVE_BARANGAYS_PROBE,
+  ACTIVE_BARANGAYS_TITLE,
+} from "@/app/dashboard/active-barangays";
 import { AGE_GROUPS_PROBE } from "@/app/dashboard/age-groups";
-import { BARANGAY_POPULATION_PROBE } from "@/app/dashboard/barangay-population";
+import {
+  BARANGAY_POPULATION_PROBE,
+  BARANGAY_POPULATION_TITLE,
+} from "@/app/dashboard/barangay-population";
 import {
   AGE_GROUP_DISTRIBUTION_PROBE,
   CIVIL_STATUS_DISTRIBUTION_PROBE,
@@ -46,6 +52,14 @@ import {
  * The capability keys are imported from the modules' `./capability` files
  * rather than spelled again, so a page that gated on a different flag than the
  * endpoint fails here.
+ *
+ * #122 adds the third thing this file asserts: the page composes *two*
+ * dashboards out of one set of widgets. A barangay-scoped reader gets the nine
+ * figures with a barangay counterpart and neither of the two that are about the
+ * barangays, with no widget told which dashboard it is on and no selector
+ * offered — the composition is the page's only decision, and the scope every
+ * figure is computed under is `actorScoped`'s, which
+ * `tests/integration/dashboard-barangay-scope.test.ts` proves over real rows.
  *
  * #121 adds a second gate one level down and this file is where it is proved:
  * `duplicate_detection` decides whether *one widget* is on the page, so with it
@@ -247,6 +261,7 @@ function resolved(
     municipalityId?: string | null;
     permissions?: string[];
     scope?: MaybeScope;
+    actorRole?: string;
   } = {},
 ): SessionResolution {
   return {
@@ -256,7 +271,9 @@ function resolved(
       clerkUserId: "user_2clerk",
       organizationId: "org_2sanroque",
       actorId: null,
-      actorRole: "org:municipal_employee",
+      // Named by the barangay cases (#122), which must be the role the scope
+      // belongs to rather than a municipal one carrying a barangay predicate.
+      actorRole: options.actorRole ?? "org:municipal_employee",
       permissions: options.permissions ?? ["org:report:read"],
       // `in` rather than `??`, because `null` is the meaningful value here: a
       // barangay role with no barangay assigned yet (§56.1) has an absent
@@ -412,6 +429,154 @@ describe("a municipality that has the dashboard", () => {
     // barangay.
     expect(widgetProps.calls).not.toHaveLength(0);
     expect(JSON.stringify(widgetProps.calls)).not.toContain(BARANGAY_ONE);
+  });
+});
+
+describe("§49's barangay dashboard is this page at a different scope (#122)", () => {
+  /** The nine figures with a barangay counterpart, in the page's own order. */
+  const BARANGAY_FIGURES = [
+    "total residents",
+    "age groups",
+    "age group distribution",
+    "sex distribution",
+    "civil status distribution",
+    "new registrations",
+    "recently updated",
+    "archived records",
+    "potential duplicates",
+  ];
+
+  const asBarangayReader = () => {
+    session.resolve.mockResolvedValue(
+      resolved({
+        actorRole: "org:barangay_employee",
+        scope: { kind: "BARANGAY", barangayId: BARANGAY_ONE },
+      }),
+    );
+  };
+
+  beforeEach(asBarangayReader);
+
+  it("carries every widget with a barangay counterpart", async () => {
+    await render();
+
+    // Nine, and the same nine components the municipality dashboard mounts —
+    // the acceptance criterion stated as the list it is. A tenth entry here
+    // would be a widget written for one dashboard.
+    expect(mounted()).toEqual(BARANGAY_FIGURES);
+  });
+
+  it("offers neither figure that is about the barangays", async () => {
+    await render();
+
+    /*
+      Absent rather than empty, and each assertion rules out one of the things
+      it is not (§63). The component never ran, so there is no single-bar chart
+      and no coverage count of one; its *slot* never ran either, so there is no
+      card, no heading, no sentence under it and no skeleton.
+
+      Asserted on the titles the page handed its slots rather than on the
+      rendered markup: `DashboardWidget` is mocked here and drops `title`, so a
+      `markup` search for a heading can never fail and would be a green line
+      standing in for this one.
+    */
+    expect(mounted()).not.toContain("barangay population");
+    expect(mounted()).not.toContain("active barangays");
+    expect(slotProps.calls.map(({ title }) => title)).not.toContain(
+      BARANGAY_POPULATION_TITLE,
+    );
+    expect(slotProps.calls.map(({ title }) => title)).not.toContain(
+      ACTIVE_BARANGAYS_TITLE,
+    );
+    expect(slotProps.calls).toHaveLength(BARANGAY_FIGURES.length);
+  });
+
+  it("offers no barangay selector, because there is nothing to select", async () => {
+    const markup = await render();
+
+    /*
+      No control of any kind: the scope is the resolved context's, so a page
+      that offered one would be asking a reader to choose something the
+      predicate ignores — and asking it in the one place §14 says a scope may
+      never come from.
+
+      **This is a claim about the page, and the markup here is only the
+      page's.** Every widget is stubbed and the slot is mocked away, so what is
+      searched below is the header, the grid and nothing else — which is where
+      a selector would go, and is what this file is about. That no *widget*
+      renders one is `tests/e2e/dashboard.spec.ts`'s, in a browser, over the
+      real components.
+    */
+    expect(markup).not.toContain("<select");
+    expect(markup).not.toContain("<form");
+    expect(markup).not.toContain("combobox");
+
+    // Nor does the reader's own barangay id reach the document or any slot,
+    // which is what such a control would have to name.
+    expect(markup).not.toContain(BARANGAY_ONE);
+    expect(JSON.stringify(slotProps.calls)).not.toContain(BARANGAY_ONE);
+  });
+
+  it("names the reader's own scope in the sentence under the heading", async () => {
+    expect(await render()).toContain("Your barangay&#x27;s register, in figures.");
+  });
+
+  it("gates the duplicates widget here exactly as on the municipality's", async () => {
+    flags.available.mockImplementation(everythingBut(DUPLICATE_DETECTION_FLAG));
+
+    await render();
+
+    // One rule, and not a second reading of it for a second dashboard: a
+    // barangay without `duplicate_detection` raises no candidates either, so
+    // the card is absent here for the reason it is absent there (#121).
+    expect(mounted()).toEqual(
+      BARANGAY_FIGURES.filter((figure) => figure !== "potential duplicates"),
+    );
+    // The slot's own title, for the reason above: the mocked frame drops it,
+    // so a search of the markup would pass whether the card was there or not.
+    expect(slotProps.calls.map(({ title }) => title)).not.toContain(
+      POTENTIAL_DUPLICATES_TITLE,
+    );
+    expect(gateCalls).toEqual([DASHBOARD_FLAG, DUPLICATE_DETECTION_FLAG]);
+  });
+
+  it("has no dashboard at all where the municipality has none", async () => {
+    // The surface gate is the municipality's and knows nothing about scope: a
+    // barangay of a tenant the rollout has not reached has no dashboard
+    // either, and answers the same 404.
+    flags.available.mockImplementation(everythingBut(DASHBOARD_FLAG));
+
+    await expect(render()).rejects.toThrow(NOT_FOUND);
+    expect(widgetProps.calls).toHaveLength(0);
+  });
+
+  it("refuses a barangay reader who lacks §21.3's permission", async () => {
+    session.resolve.mockResolvedValue(
+      resolved({
+        actorRole: "org:barangay_employee",
+        permissions: [],
+        scope: { kind: "BARANGAY", barangayId: BARANGAY_ONE },
+      }),
+    );
+
+    // The same refusal a municipal reader without it gets, and not a 404: the
+    // permission is the page's one question and the scope decides composition,
+    // not access.
+    expect(await render()).toContain("This page is not available");
+    expect(mounted()).toEqual([]);
+  });
+
+  it("hands the nine widgets the props the municipality's nine get — none", async () => {
+    await render();
+
+    // The whole of #122's claim in one assertion: not one of these components
+    // was told which dashboard it is on, which barangay it is about, or that
+    // its neighbours are missing. What differs between the two pages is the
+    // scope the aggregate behind each figure was computed under, and that never
+    // travels through this file.
+    expect(widgetProps.calls.map(({ props }) => props)).toEqual(
+      BARANGAY_FIGURES.map(() => ({})),
+    );
   });
 });
 

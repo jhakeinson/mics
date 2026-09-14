@@ -245,6 +245,39 @@ const ARCHIVED_FIGURE = "Archived records";
 const DUPLICATES_FIGURE = "Potential duplicates";
 
 /**
+ * #119's three distribution cards, by the headings a reader sees — needed here
+ * because #122 asserts the barangay dashboard carries *all nine* figures rather
+ * than the headline ones.
+ */
+const AGE_GROUP_CHART = "Population by age group";
+const SEX_CHART = "Population by sex";
+const CIVIL_STATUS_CHART = "Population by civil status";
+
+/**
+ * The nine headings §49's dashboard must carry, and the two it must not
+ * (#122).
+ *
+ * Spelled here rather than imported, for `ARCHIVED_FIGURE`'s reason: the
+ * constants beside each widget are the *page's* copy, and a test asserting on
+ * them would pass a rename that changed what is on screen.
+ */
+const BARANGAY_FIGURES = [
+  FIGURE,
+  AGE_GROUPS_CARD,
+  AGE_GROUP_CHART,
+  SEX_CHART,
+  CIVIL_STATUS_CHART,
+  NEW_REGISTRATIONS,
+  RECENTLY_UPDATED,
+  ARCHIVED_FIGURE,
+  DUPLICATES_FIGURE,
+];
+
+/** The sentence under the heading, which names whose register this is. */
+const BARANGAY_SUBTITLE = "Your barangay's register, in figures.";
+const MUNICIPALITY_SUBTITLE = "Your municipality's register, in figures.";
+
+/**
  * One of those headings, matched as a whole line rather than as a substring.
  *
  * `getByText` is a substring match by default, and "Archived records" is inside
@@ -344,6 +377,18 @@ test.describe("the municipality dashboard", () => {
     body: (tenant: BrowserContext) => Promise<void>,
     /** Capabilities to leave *off* for this run - #121's gating test uses it. */
     withheld: readonly string[] = [],
+    /**
+     * Who reads the page. The municipal administrator by default, because the
+     * flags have to be written by a `super_admin` and reading as the same
+     * account costs one sign-in rather than two.
+     *
+     * #122's test passes the barangay clerk instead — the *same* surface, read
+     * by an account whose scope is one barangay. It is a parameter rather than
+     * a second helper because the capability switching around it is identical:
+     * a barangay dashboard is this municipality's dashboard, and there is no
+     * second flag and no second page to roll out.
+     */
+    reader: string = session.actor,
   ): Promise<void> {
     const platform = await signedInAtPlatform(browser, session.actor);
 
@@ -359,7 +404,7 @@ test.describe("the municipality dashboard", () => {
         });
       }
 
-      const tenant = await signedInAt(browser, session.enabledHostname, session.actor);
+      const tenant = await signedInAt(browser, session.enabledHostname, reader);
 
       try {
         await body(tenant);
@@ -821,6 +866,97 @@ test.describe("the municipality dashboard", () => {
         ageGroupsCard(page).getByRole("link", { name: SENIOR_FIGURE }),
       ).toBeVisible();
     });
+  });
+
+  test("is §49's dashboard for a barangay employee, and carries no selector", async ({
+    browser,
+  }) => {
+    await onTheDashboard(
+      browser,
+      async (tenant) => {
+        const page = await tenant.newPage();
+        const response = await page.goto(SURFACE);
+
+        // The same address, and not a second page: there is one dashboard,
+        // composed at the scope the reader's own context carries (#122).
+        expect(response?.status()).toBe(200);
+
+        // Whose register it is, in the reader's own words — and not the
+        // municipality's, which is the sentence this account must never be
+        // shown.
+        await expect(page.getByText(BARANGAY_SUBTITLE)).toBeVisible();
+        await expect(page.getByText(MUNICIPALITY_SUBTITLE)).toHaveCount(0);
+
+        // All nine figures with a barangay counterpart, by the headings a
+        // reader sees. Not the headline ones: the acceptance criterion is that
+        // a barangay employee gets the whole dashboard.
+        for (const figure of BARANGAY_FIGURES) {
+          await expect(heading(page, figure), figure).toBeVisible();
+        }
+
+        /*
+          And neither figure that is *about* the barangays. Absent rather than
+          empty: no card, no heading and no chart — and no bar either, which is
+          the rendering a reader would otherwise see repeating the total above
+          it (§63; `src/app/dashboard/page.tsx`).
+        */
+        await expect(page.getByText(DISTRIBUTION)).toHaveCount(0);
+        await expect(page.getByText(COVERAGE)).toHaveCount(0);
+
+        /*
+          **No barangay selector, because there is nothing to select.** Asserted
+          as the absence of any control at all rather than of a named one: the
+          scope comes from the resolved request context, so a `<select>`, a
+          combobox or a form on this page would be asking a reader to choose
+          something no predicate reads — and asking it in the one place §14 says
+          a scope may never come from. The three charts that *are* here draw
+          SVG and no controls.
+        */
+        await expect(page.locator("select")).toHaveCount(0);
+        await expect(page.getByRole("combobox")).toHaveCount(0);
+        await expect(page.locator("form")).toHaveCount(0);
+
+        /*
+          The figure opens the records it counted, already narrowed. The address
+          is the municipality dashboard's own and names no barangay — what
+          narrows it is §50's repository, under the same scope the aggregate was
+          computed under — so the list's total being this figure is the whole of
+          #122's "every figure links where its counterpart links" claim, stated
+          where a person would notice it failing.
+
+          Both readings kept, as the age-group test keeps them: a barangay whose
+          register is empty is a real answer that §50's list states in words.
+          Which branch this run takes depends on where the instance's barangay
+          clerk is posted, and the spec must not weaken to assume.
+        */
+        const figure = page.getByRole("link", { name: TOTAL_FIGURE });
+
+        await expect(figure).toBeVisible();
+
+        const counted = await figureOn(figure);
+
+        await figure.click();
+        await page.waitForURL(/\/residents\?/);
+        expect(new URL(page.url()).pathname).toBe("/residents");
+        // The address carries no barangay: a link says *which* residents and
+        // never *whose* (`src/app/dashboard/metric-links.ts`).
+        expect(new URL(page.url()).searchParams.get("barangayId")).toBeNull();
+
+        if (counted === 0) {
+          await expect(
+            page.getByRole("status").filter({ hasText: /^No residents$/ }),
+          ).toBeVisible();
+        } else {
+          await expect(
+            page.getByText(new RegExp(`of ${counted} residents?\\b`)),
+          ).toBeVisible();
+        }
+      },
+      [],
+      // The barangay account the registry fixture already needs, read here
+      // rather than written to: nothing below assigns it or moves it.
+      registrar!,
+    );
   });
 
   test("is absent on a municipality the rollout has not reached", async ({ browser }) => {
