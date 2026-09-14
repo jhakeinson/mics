@@ -70,15 +70,52 @@ import { DistributionSkeleton } from "./distribution-chart";
 import { DashboardWidget } from "./widget";
 import { WidgetBreakdownSkeleton } from "./widget-frame";
 
-export const metadata: Metadata = {
-  title: "Dashboard",
-  description: "This municipality's register, in figures.",
-};
+/**
+ * The page's own description, which names whose register it is (§48, §49;
+ * ticket 122).
+ *
+ * `generateMetadata` rather than a static `metadata`, because one page now
+ * serves two compositions and "This municipality's register" is what a barangay
+ * employee's dashboard is *not* — the description and the sentence under the
+ * heading would otherwise disagree about the page they are both on.
+ *
+ * **It costs no second resolution.** `resolveRequestContext` is memoized for
+ * the request (ADR-0002), and this function runs in the same request as the
+ * render below, which asks the same accessor — so getting the possessive right
+ * is a cache hit rather than a session read in front of every navigation.
+ *
+ * A municipality with no dashboard falls back to the neutral sentence and is
+ * never read: the render answers 404 and `src/app/not-found.tsx` carries its
+ * own metadata. Stated rather than thrown, because a `notFound()` here would
+ * decide the response before the page had a chance to.
+ */
+export async function generateMetadata(): Promise<Metadata> {
+  const access = await dashboardAccess();
+
+  return {
+    title: "Dashboard",
+    description:
+      access?.scopedToOneBarangay === true
+        ? BARANGAY_SUBTITLE
+        : MUNICIPALITY_SUBTITLE,
+  };
+}
 
 /**
- * §48's municipality dashboard (PRD §33, §48, §63, §77, §85; ADR-0001,
- * ADR-0013; ticket 116) — the first number a mayor asks for, and the seam the
- * rest of Phase 9 composes.
+ * Whose register the figures are about, in the reader's own words — the one
+ * sentence that differs between §48's dashboard and §49's (ticket 122).
+ *
+ * Declared once and rendered twice, by `generateMetadata` above and by the
+ * header below, so the description a browser tab carries and the sentence a
+ * reader sees cannot drift apart.
+ */
+const BARANGAY_SUBTITLE = "Your barangay's register, in figures.";
+const MUNICIPALITY_SUBTITLE = "Your municipality's register, in figures.";
+
+/**
+ * §48's and §49's dashboard (PRD §22.1, §33, §48, §49, §63, §77, §85;
+ * ADR-0001, ADR-0013; tickets 116 and 122) — the first number a mayor asks
+ * for, and the seam the rest of Phase 9 composes.
  *
  * **A municipality without `dashboard` has no dashboard.** The 404 is what a
  * URL naming a page that does not exist answers, so a capability the platform
@@ -110,6 +147,57 @@ export const metadata: Metadata = {
  * member of this municipality already knows it exists, so telling them their
  * account cannot read its figures discloses nothing (CODING_STANDARDS 7.2), and
  * it is a more useful answer than nine identical error cards.
+ *
+ * ## §49's barangay dashboard is this page, composed at a different scope
+ *
+ * **There is one dashboard, and no second implementation of anything** (ticket 122).
+ * A barangay employee lands here and reads their barangay's total, its age
+ * groups, its three distributions, its new registrations and recently updated
+ * records, its archive and its potential duplicates — nine figures, and not one
+ * of them a query or a component written twice. Nothing below was changed to
+ * make that true: every aggregate is computed under the caller's scope by
+ * `actorScoped` before a count is taken, so the widget that renders a
+ * municipality's total is the widget that renders a barangay's and is told
+ * nothing about which (`src/modules/dashboard/repository.ts`). A widget that
+ * had to know which dashboard it was on would have the seam in the wrong place.
+ *
+ * **There is no barangay selector, because there is nothing to select.** The
+ * scope comes from the resolved request context, never from the request: a
+ * barangay id in a query string, a body or an `x-mics-*` header is untrusted
+ * input, and a barangay reader's figures are their barangay's however the
+ * request is shaped (§14, §80, CODING_STANDARDS 1.1, 1.2). The one shape this
+ * file offers a reader is `?fail=`, which selects a *widget* to throw and
+ * reaches no predicate.
+ *
+ * **No small-cell suppression, deliberately, and its absence is a decision
+ * rather than an oversight.** A barangay of forty residents publishes counts
+ * that a larger unit's would hide inside, and none of them discloses anything
+ * to this reader: the figure is a fact about exactly the rows §50's list opens
+ * for the same account, one click away, with names on them. What makes that
+ * hold is that a figure is computed *under* the caller's scope rather than
+ * computed widely and narrowed afterwards — so there is no aggregate here that
+ * is a side channel onto rows its reader could not already read, and nothing
+ * for a threshold to protect. A municipal reader's figures are equally
+ * unsuppressed for the same reason, and the two agree: the municipality's
+ * totals are the sum of its barangays'
+ * (`tests/integration/dashboard-barangay-scope.test.ts`).
+ *
+ * **Two widgets are left off, and both are figures *about* the barangays**
+ * rather than about residents. §48's "Population by barangay" is the ticket's
+ * own worked case: a distribution over the one unit a barangay reader's scope
+ * reaches is a single bar carrying the number already printed at the top of the
+ * page. "Active barangays" is the same shape one step smaller — a coverage
+ * count over a roster of one, which can only ever answer that the reader's own
+ * barangay is the one they are working in. Neither is withheld: both endpoints
+ * answer this caller, scoped, and `/api/dashboard/residents-by-barangay` is
+ * what §50's per-barangay link is built from. They are simply not figures, for
+ * this reader, and a card is a claim that something is worth looking at.
+ *
+ * Their two `?fail=` probes are therefore inert for a barangay reader, which is
+ * the right reading rather than a gap: the probe names a slot on the page, and
+ * a slot this composition does not render has nothing to make throw. Both
+ * failure-isolation specs read as a municipal administrator, where all eleven
+ * slots exist.
  */
 export default async function DashboardPage({ searchParams }: PageProps<"/dashboard">) {
   const [access, params] = await Promise.all([dashboardAccess(), searchParams]);
@@ -151,8 +239,15 @@ export default async function DashboardPage({ searchParams }: PageProps<"/dashbo
       <header className="flex flex-col gap-2">
         <h1 className="text-3xl font-semibold tracking-tight">Dashboard</h1>
         <p className="text-muted-foreground">
-          Your municipality&apos;s register, in figures. Each one opens the records it
-          counts.
+          {/*
+            A barangay employee's figures are their barangay's — the aggregate
+            said so long before this sentence did — and copy promising them
+            their municipality's would be the page describing rows it is not
+            showing (§49; ticket 122). The second half is true of both, so it is
+            outside the branch rather than written twice.
+          */}
+          {access.scopedToOneBarangay ? BARANGAY_SUBTITLE : MUNICIPALITY_SUBTITLE} Each
+          one opens the records it counts.
         </p>
       </header>
 
@@ -176,28 +271,47 @@ export default async function DashboardPage({ searchParams }: PageProps<"/dashbo
           <AgeGroupsWidget />
         </DashboardWidget>
 
-        <DashboardWidget
-          title={ACTIVE_BARANGAYS_TITLE}
-          description={ACTIVE_BARANGAYS_DESCRIPTION}
-          failing={fail === ACTIVE_BARANGAYS_PROBE}
-        >
-          <ActiveBarangaysWidget />
-        </DashboardWidget>
-
         {/*
-          The distribution is a row per barangay rather than a number, so it
-          takes the width the grid has. The span is the *page's* decision and
-          arrives as a prop: a widget that chose its own would be one that knew
-          what it was rendered beside (`./widget.tsx`).
+          The two figures that are about the *barangays* rather than about
+          residents, and the only ones §49's dashboard leaves out (ticket 122). For a
+          reader whose scope is one barangay, the distribution is a single bar
+          repeating the total above it and the coverage count is a roster of
+          one — so neither is a figure, and a card is a claim that something is
+          worth looking at. Absent rather than rendered empty, for §63's reason
+          and ticket 121's: no card, no heading and no skeleton is sent.
+
+          Withheld here and not by the widgets, which are told nothing and would
+          render a barangay reader's scoped answer perfectly well; and not by
+          the endpoints either, which answer this caller — `/api/dashboard/
+          residents-by-barangay` is what a per-barangay link is built from. The
+          page's docstring argues it at length.
         */}
-        <DashboardWidget
-          title={BARANGAY_POPULATION_TITLE}
-          description={BARANGAY_POPULATION_DESCRIPTION}
-          className="sm:col-span-2 lg:col-span-3"
-          failing={fail === BARANGAY_POPULATION_PROBE}
-        >
-          <BarangayPopulationWidget />
-        </DashboardWidget>
+        {access.scopedToOneBarangay ? null : (
+          <>
+            <DashboardWidget
+              title={ACTIVE_BARANGAYS_TITLE}
+              description={ACTIVE_BARANGAYS_DESCRIPTION}
+              failing={fail === ACTIVE_BARANGAYS_PROBE}
+            >
+              <ActiveBarangaysWidget />
+            </DashboardWidget>
+
+            {/*
+              The distribution is a row per barangay rather than a number, so it
+              takes the width the grid has. The span is the *page's* decision and
+              arrives as a prop: a widget that chose its own would be one that knew
+              what it was rendered beside (`./widget.tsx`).
+            */}
+            <DashboardWidget
+              title={BARANGAY_POPULATION_TITLE}
+              description={BARANGAY_POPULATION_DESCRIPTION}
+              className="sm:col-span-2 lg:col-span-3"
+              failing={fail === BARANGAY_POPULATION_PROBE}
+            >
+              <BarangayPopulationWidget />
+            </DashboardWidget>
+          </>
+        )}
 
         {/*
           §49's three demographic distributions (ticket 119). Each takes one
