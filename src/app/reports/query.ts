@@ -4,6 +4,9 @@ import {
   type ReportSort,
   type ReportSortDirection,
 } from "@/modules/reports/query-contract";
+// The narrow window file and not the module barrel, which re-exports the report
+// readers and the database with them (CODING_STANDARDS 6.6).
+import type { ReportWindowQuery } from "@/modules/reports/window";
 
 /**
  * A report's state, as a query string (PRD §50.1, §53;
@@ -96,4 +99,50 @@ export function nextReportDirection(
   }
 
   return query.direction === ASCENDING ? DESCENDING : ASCENDING;
+}
+
+/**
+ * A windowed report's state, as a query string (#130).
+ *
+ * `reportParams` above with the two window fields appended when they are
+ * present — and **omitted when they are not**, which is the one place this
+ * builder departs from that one's "every field travels" rule and is a
+ * departure with a reason. The ordering has a default that means something
+ * ("largest first") and writing it out keeps a column header's `href` a
+ * one-field replacement. The window's absence *is* a value: it means "§48's
+ * thirty days, ending today", which is a window that moves with the calendar.
+ * Writing today's resolved dates into the address instead would freeze it —
+ * a colleague opening the link next month would read a stale month under a
+ * report that claims to be recent, which is the shared-link failure
+ * `recentActivityWindow` names.
+ *
+ * So an address with no window is the live default, and an address with one is
+ * exactly the period the reader asked for. Both come back as the report they
+ * describe.
+ */
+export function reportWindowParams(query: ReportWindowQuery): string {
+  const params = new URLSearchParams(reportParams(query).slice(1));
+
+  if (query.from !== undefined && query.to !== undefined) {
+    params.set("from", query.from);
+    params.set("to", query.to);
+  }
+
+  return `?${params.toString()}`;
+}
+
+/**
+ * The address one of a windowed report's controls asks for.
+ *
+ * `reportAddress`'s `Partial` override for the same reason, and the same
+ * caveat: an explicit `undefined` clears a field and an omitted key leaves it
+ * alone. Clearing *both* window fields is how a control offers "back to the
+ * last 30 days" — the parse accepts neither end and `resolveReportWindow`
+ * answers §48's window, so there is no "reset" value to spell.
+ */
+export function reportWindowAddress(
+  query: ReportWindowQuery,
+  overrides: Partial<ReportWindowQuery>,
+): string {
+  return reportWindowParams({ ...query, ...overrides });
 }

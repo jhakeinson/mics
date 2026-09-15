@@ -45,6 +45,19 @@ export {
   countPendingDuplicateCandidates,
   findDuplicateCandidate,
   listDuplicateCandidates,
+  /**
+   * §53's potential-duplicates report (#130).
+   *
+   * Here although the two lists above deliberately fix their status, and the
+   * function's own docstring is where the difference is argued: #95's
+   * objection to a status parameter was that the review queue and the
+   * consolidation list sit behind two different grants, so one read reachable
+   * at either would disclose the second screen's rows to the first screen's
+   * reader. §53's reports are all behind `org:report:read`, so there is no
+   * second authorization for the parameter to escape into — and the columns
+   * disclosed are the queue's own minimized set whatever status is asked for.
+   */
+  listDuplicateCandidatesByStatus,
   listDuplicateMerges,
   recordDuplicateDecisions,
   type DuplicateCandidatePage,

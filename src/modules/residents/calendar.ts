@@ -156,3 +156,35 @@ export function calendarDaysBefore(day: string, days: number): string {
     new Date(calendarDayStart(day).getTime() - days * DAY_IN_MILLISECONDS),
   );
 }
+
+/**
+ * How many calendar days a range covers, both ends inclusive (#130).
+ *
+ * The inverse of `calendarDaysBefore` beside it, and here for the same reason:
+ * a span of days is arithmetic on the registry's calendar, and this file is
+ * where that arithmetic lives. §53's activity reports let a reader choose the
+ * window rather than take §48's fixed thirty days, so something has to say how
+ * wide the window they chose actually is — and a report that measured its own
+ * span against `Date.now()` would be a second reading of "which day is it"
+ * (`@/modules/reports/window` is the caller, and states why the ceiling
+ * exists).
+ *
+ * Inclusive of both ends, which is the same reading `residentDayRange` gives
+ * the two bounds it compares: a range whose `from` and `to` are one day is one
+ * day wide, not zero. So `RECENT_ACTIVITY_DAYS` days back from today measures
+ * as exactly `RECENT_ACTIVITY_DAYS`.
+ *
+ * Exact for `calendarDaysBefore`'s reason — with no daylight saving every
+ * Philippine day is 24 hours long — and `Math.round` rather than a division
+ * left bare, so a floating-point remainder can never make a whole number of
+ * days come back one short.
+ *
+ * A backwards range measures negative rather than throwing. The caller that
+ * cares is the one rejecting it, and a helper that threw would take the
+ * decision about *which* refusal the reader is shown away from it.
+ */
+export function calendarDaysBetween(from: string, to: string): number {
+  const span = calendarDayStart(to).getTime() - calendarDayStart(from).getTime();
+
+  return Math.round(span / DAY_IN_MILLISECONDS) + 1;
+}

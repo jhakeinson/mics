@@ -84,7 +84,16 @@ export const DEFAULT_REPORT_SORT_DIRECTION = "desc" satisfies ReportSortDirectio
  * that vanished at its default would make "sort by name descending" and "sort
  * by name, then flip" two different addresses to build.
  */
-const REPORT_ORDERING = {
+/**
+ * Exported since #130, which needed exactly this group and nothing else of
+ * this file. §53's windowed reports carry an ordering *and* a date range, and
+ * the range is rejected rather than forgiven — so they compose their own
+ * schema from this constant rather than extending `reportQuery` below. The
+ * ordering they get is therefore literally this one, per-field `.catch` and
+ * all, instead of a second spelling that agreed until somebody added a third
+ * sort. `@/modules/reports/window` is the caller and argues the split.
+ */
+export const REPORT_ORDERING = {
   sort: z.enum(REPORT_SORTS).catch(DEFAULT_REPORT_SORT),
   direction: z.enum(REPORT_SORT_DIRECTIONS).catch(DEFAULT_REPORT_SORT_DIRECTION),
 };
