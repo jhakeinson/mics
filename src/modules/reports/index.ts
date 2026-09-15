@@ -87,11 +87,16 @@ export {
  * `csvField` and the record separator are deliberately **not** here: they are
  * `csvDocument`'s and `csvRecord`'s internals, and the two unit tests that
  * assert the quoting rules import `./csv` directly, which is what a test of a
- * file's internals should do. `csvRecord` *is* here because it is #131's seam —
- * a streaming producer writes the mark, then the header record, then one record
- * per row, and needs exactly these three.
+ * file's internals should do.
+ *
+ * `csvDocumentStream` is #131's, and is what §54's export writes through: the
+ * same mark, the same header, the same `csvRecord` per row, enqueued as a
+ * cursor yields them rather than concatenated. `csvDocument` stays beside it
+ * as the definition the stream's bytes are asserted identical to, and is what
+ * a report with a handful of rows should still use — a `ReadableStream` around
+ * four rows is machinery for nothing.
  */
-export { csvDocument, csvRecord, CSV_BOM, CSV_CONTENT_TYPE } from "./csv";
+export { csvDocument, csvDocumentStream, csvRecord, CSV_BOM, CSV_CONTENT_TYPE } from "./csv";
 /** `filenameSlug` likewise stays inside `./filename`: what a caller wants is a
  * file name and the header that carries it, not the slug rule. */
 export { contentDispositionAttachment, exportFilename } from "./filename";

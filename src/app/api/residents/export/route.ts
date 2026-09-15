@@ -7,12 +7,12 @@ import {
   residentExportColumns,
   CSV_CONTENT_TYPE,
 } from "@/modules/reports";
-import { exportResidents, resolveClassificationBasis } from "@/modules/residents";
+import { openResidentExport, resolveClassificationBasis } from "@/modules/residents";
 import { residentListQuery } from "@/modules/residents/list-contract";
 import { currentTenant } from "@/modules/tenants/current-tenant";
 
 import { requireResidentExporter } from "../authorize";
-import { residentExportCsv } from "./payload";
+import { residentExportCsvStream } from "./payload";
 
 /**
  * §54's export: the registry as the reader has it filtered, as a CSV file
@@ -24,7 +24,7 @@ import { residentExportCsv } from "./payload";
  * schema of its own that happens to carry the same fields. That is what makes
  * "the rows in the file are the rows on the screen, in the same order" a
  * property of the code rather than a coincidence two handlers maintain: §52's
- * filters, §51's term and §50's order reach `exportResidents` exactly as they
+ * filters, §51's term and §50's order reach `streamResidentExport` exactly as they
  * reach `listResidents`, and both build their predicate with the same private
  * `residentSelection`. A filter added to §52 lands in the file the day it lands
  * on the screen.
@@ -38,7 +38,7 @@ import { residentExportCsv } from "./payload";
  *
  * **The window is the one field this handler does not honour, and it cannot
  * widen anything.** §54's file is the whole filtered set, not the twenty rows
- * on screen; `exportResidents` argues why dropping `limit` and `offset` is safe
+ * on screen; `streamResidentExport` argues why dropping `limit` and `offset` is safe
  * in the only direction that matters, and what bounds the answer instead.
  *
  * **§47's archived and §44's merged records are out of the file because they
@@ -77,6 +77,27 @@ import { residentExportCsv } from "./payload";
  * though a success is a file: `apiRoute` catches the throw and `reportFailure`
  * answers it, so a caller always gets one of two well-formed things.
  *
+ * ## The file is written as it is read (#131, §82)
+ *
+ * The response body is a `ReadableStream`, not a string, and the difference is
+ * §82's whole subject. #128 read every matching resident into an array, turned
+ * it into one string and answered with it, which at ten thousand residents
+ * spends the function's memory and most of its time limit before the caller
+ * receives anything — and bounded the file at fifty thousand rows for that
+ * reason. Here the repository answers a cursor-paged generator, `payload.ts`
+ * projects it lazily, and `@/modules/reports/csv` enqueues the mark, the
+ * header and then records as they arrive. There is no ceiling left, because
+ * nothing holds the set.
+ *
+ * **Every refusal still happens before the first byte.** The authorizer, the
+ * scope key `apiRoute` checks, the tenant and the classification basis are all
+ * resolved above, and the generator has read nothing at the moment this
+ * handler returns — so a caller who may not export gets §85's JSON, exactly as
+ * they did. What *cannot* be a JSON refusal any more is a database failure
+ * part-way down the file: the status and the headers are spent by then, and
+ * the reader receives a truncated download with the correlation id already on
+ * it (§86). `csvDocumentStream` records that where it is decided.
+ *
  * ## The file itself
  *
  * `apiDownload` rather than `apiSuccess`: §85's `{ data }` envelope would be the
@@ -107,9 +128,29 @@ export const GET = apiRoute(async (context, request) => {
   // Resolved once and handed to the header and to every row, so a withheld
   // column cannot be absent from one and present in the other.
   const columns = residentExportColumns(scoped);
-  const rows = await exportResidents(scoped, db, query, basis);
+  /*
+    Awaited, and it is the *first page* that is awaited rather than the file:
+    `openResidentExport` reads one page here, inside the handler, and hands
+    back an iterable that replays it and then walks the rest as the reader
+    takes them.
 
-  return apiDownload(residentExportCsv(rows, { columns, basis }), {
+    Awaiting it is what keeps a first-page failure a refusal. The generator on
+    its own sends nothing until the response's stream is pulled, which happens
+    after this handler has returned and after `apiRoute`'s `catch` has gone —
+    so a database failure on the first statement would reach the caller as a
+    200 and a file holding only a header row, indistinguishable from a filter
+    that matched nobody. `openResidentExport` argues that at length; it is the
+    one thing streaming could have broken that a reader could not see.
+
+    Nine of a ten-page walk are still read as the reader takes them, which is
+    §82's requirement and what the integration suite measures.
+
+    #132's audit write belongs on the line below this one, awaited: see
+    `./payload.ts` for why there and for what it will not know yet.
+  */
+  const rows = await openResidentExport(scoped, db, query, basis);
+
+  return apiDownload(residentExportCsvStream(rows, { columns, basis }), {
     contentType: CSV_CONTENT_TYPE,
     contentDisposition: contentDispositionAttachment(
       exportFilename({

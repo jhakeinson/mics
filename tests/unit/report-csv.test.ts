@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   csvDocument,
+  csvDocumentStream,
   csvField,
   csvRecord,
   CSV_BOM,
@@ -210,5 +211,223 @@ describe("a document is what a spreadsheet opens (§54)", () => {
     // The mark tells a spreadsheet; the header tells the browser what it is
     // about to save.
     expect(CSV_CONTENT_TYPE).toBe("text/csv; charset=utf-8");
+  });
+});
+
+/**
+ * **#131's streaming encoder, and the two things a comment cannot establish**
+ * (PRD §54, §82).
+ *
+ * §54's export no longer builds a string: at §82's scale that spends the
+ * function's memory and most of its time limit before a byte reaches the
+ * reader. `csvDocumentStream` writes the same file as `csvDocument` as the
+ * rows arrive — and both halves of that sentence are asserted here, because
+ * both are easy to believe without checking.
+ *
+ * **"The same file"** is a byte comparison against `csvDocument`, not a
+ * re-statement of the quoting rules. Two encoders that agreed when they were
+ * written are two encoders, and the one that is not tested against the
+ * specification is the one that drifts.
+ *
+ * **"As the rows arrive"** is a gate the test itself holds shut. The row
+ * source below yields a row and then waits on a promise nobody has resolved,
+ * so the whole file *cannot* have been produced; if the reader can pull bytes
+ * anyway, the stream is streaming. A timing comparison would say the same
+ * thing less reliably on a shared machine, and an assertion that the body is a
+ * `ReadableStream` would say nothing at all — a buffered string in a
+ * `Response` is one too.
+ */
+describe("§54's file, written as it is read (#131)", () => {
+  const HEADER = ["Resident code", "Name", "Mobile number"];
+  const ROWS = [
+    ["RES-000001", "Peña, María José", "+639171234567"],
+    ["RES-000002", 'Reyes "Boy" Santos, Jr.', null],
+    ["RES-000003", "Dela Cruz\nSitio Ilaya", ""],
+  ] as const;
+
+  async function* iterate(
+    rows: readonly (readonly (string | null | undefined)[])[],
+  ): AsyncGenerator<readonly (string | null | undefined)[]> {
+    for (const row of rows) {
+      yield row;
+    }
+  }
+
+  /** The whole stream, decoded — the bytes a caller would have saved. */
+  async function drain(stream: ReadableStream<Uint8Array>): Promise<string> {
+    const reader = stream.getReader();
+    const chunks: Uint8Array[] = [];
+
+    for (;;) {
+      const next = await reader.read();
+
+      if (next.done === true) break;
+
+      chunks.push(next.value);
+    }
+
+    return new TextDecoder("utf-8", { ignoreBOM: true }).decode(
+      new Uint8Array(chunks.flatMap((chunk) => [...chunk])),
+    );
+  }
+
+  it("is byte-identical to the buffered document", async () => {
+    expect(await drain(csvDocumentStream(HEADER, iterate(ROWS)))).toBe(
+      csvDocument(HEADER, ROWS),
+    );
+  });
+
+  it("is byte-identical to the buffered document for no rows at all", async () => {
+    // The header and its terminator, and nothing else. A filtered export that
+    // matched nobody is a file a reader has to be able to open and see is
+    // empty, rather than a zero-byte download.
+    expect(await drain(csvDocumentStream(HEADER, iterate([])))).toBe(
+      csvDocument(HEADER, []),
+    );
+  });
+
+  it("is byte-identical over a file larger than one chunk", async () => {
+    // Past the sixteen-kibibyte chunk bound, so the comparison is over a
+    // stream that enqueued many times rather than once — which is where a
+    // separator dropped at a chunk seam would show.
+    const many = Array.from({ length: 2_000 }, (unused, index) => [
+      `RES-${String(index).padStart(6, "0")}`,
+      "Peña, María José",
+      null,
+    ]);
+
+    expect(await drain(csvDocumentStream(HEADER, iterate(many)))).toBe(
+      csvDocument(HEADER, many),
+    );
+  });
+
+  it("hands over the header before the row source has been asked for anything", async () => {
+    let asked = false;
+
+    async function* watched(): AsyncGenerator<readonly string[]> {
+      asked = true;
+      yield ["RES-000001", "Peña, María José", ""];
+    }
+
+    const stream = csvDocumentStream(HEADER, watched());
+
+    /*
+      `start` enqueues the mark and the header when the stream is constructed,
+      so the response has bytes to send before the generator has run a line.
+      Asserted here, between construction and the first read, because reading
+      is what starts the source — in §54's export that source is a cursor over
+      ten thousand residents, and this is the instant at which the file is
+      already partly written and the registry has not been touched.
+    */
+    expect(asked).toBe(false);
+
+    const first = await stream.getReader().read();
+
+    expect(new TextDecoder("utf-8", { ignoreBOM: true }).decode(first.value)).toBe(
+      `${CSV_BOM}Resident code,Name,Mobile number${CSV_RECORD_SEPARATOR}`,
+    );
+  });
+
+  it("hands over rows while the source is still producing", async () => {
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let produced = 0;
+
+    async function* stalling(): AsyncGenerator<readonly string[]> {
+      produced += 1;
+      yield ["RES-000001", "Alonzo, Ana", ""];
+
+      // The source stops here until the test lets it go. Anything the reader
+      // receives from now on was written before the file was finished, which
+      // is the claim.
+      await held;
+
+      produced += 1;
+      yield ["RES-000002", "Bautista, Ben", ""];
+    }
+
+    const reader = csvDocumentStream(HEADER, stalling()).getReader();
+
+    // The header, out of `start`, before the source ran.
+    await reader.read();
+
+    const rows = reader.read();
+    /*
+      The first record, out of the first `pull`. The pull is still suspended on
+      `held` when this resolves — it has one row and is asking for a second —
+      so this chunk is bytes delivered *during* production and not after it.
+      That is the criterion, and it is an ordering rather than a duration.
+      */
+    const first = await Promise.race([
+      rows.then((result) => result.value),
+      // A losing entrant, so a stream that never delivers fails here rather
+      // than hanging the suite until Vitest's timeout.
+      new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 2_000)),
+    ]);
+
+    expect(first).toBeDefined();
+    expect(new TextDecoder().decode(first)).toContain("RES-000001");
+    expect(produced).toBe(1);
+
+    release();
+
+    expect(new TextDecoder().decode((await reader.read()).value)).toContain("RES-000002");
+    expect(produced).toBe(2);
+  });
+
+  it("closes the row source when the reader gives up", async () => {
+    let closed = false;
+
+    async function* abandoned(): AsyncGenerator<readonly string[]> {
+      try {
+        for (let index = 0; ; index += 1) {
+          yield [`RES-${String(index).padStart(6, "0")}`, "Peña, María José", ""];
+        }
+      } finally {
+        closed = true;
+      }
+    }
+
+    const reader = csvDocumentStream(HEADER, abandoned()).getReader();
+
+    await reader.read();
+    await reader.cancel();
+
+    /*
+      A reader who closes the tab half way down a ten-thousand-resident file
+      must stop the cursor, not leave it suspended having already paid for the
+      pages it asked for. `cancel` calls the iterator's own `return`, which is
+      what runs the generator's `finally`.
+    */
+    expect(closed).toBe(true);
+  });
+
+  it("reports a failing row source by ending the stream in error", async () => {
+    async function* broken(): AsyncGenerator<readonly string[]> {
+      yield ["RES-000001", "Alonzo, Ana", ""];
+
+      throw new Error("the connection was reset");
+    }
+
+    const reader = csvDocumentStream(HEADER, broken()).getReader();
+
+    await reader.read();
+
+    /*
+      Once the header is on the wire the status line is spent, so a database
+      failure part-way down cannot become §85's JSON — it can only truncate the
+      download. Stated here because it is the one thing streaming costs, and
+      the route's own comment points at this assertion for it. Everything that
+      can *refuse* the request is resolved before the stream is built.
+    */
+    await expect(async () => {
+      for (;;) {
+        const next = await reader.read();
+
+        if (next.done === true) return;
+      }
+    }).rejects.toThrow("the connection was reset");
   });
 });

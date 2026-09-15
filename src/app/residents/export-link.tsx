@@ -35,7 +35,7 @@ import { residentListSearchParams } from "./query";
  *
  * `residentListParams` writes `limit` and `offset` like every other link on this
  * screen, and the route ignores both: the file is the whole filtered set, not
- * the page in front of the reader (`exportResidents` argues why that cannot
+ * the page in front of the reader (`streamResidentExport` argues why that cannot
  * widen anything). Stripping them here would be a second rule about the window,
  * kept in the browser, that the server does not enforce — and the server's is
  * the one that counts (CODING_STANDARDS 1.6).

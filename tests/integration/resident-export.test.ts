@@ -1,5 +1,9 @@
 import { NextRequest } from "next/server";
 import { and, eq, sql } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
+
+// Types only, so this survives the dynamic imports the Clerk mock forces below.
+import type { ResidentExportRow } from "@/modules/residents";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -118,9 +122,12 @@ const { trustedRequestHeaders } = await import("@/proxy");
 const { currentScopeKey } = await import("@/lib/api/server-fetch");
 const { SCOPE_KEY_PARAM } = await import("@/lib/api/scope-key");
 const { featureFlagRowCache } = await import("@/modules/feature-flags/source");
-const { RESIDENT_REGISTRY_FLAG, exportResidents, MAX_RESIDENT_EXPORT_ROWS } = await import(
-  "@/modules/residents"
-);
+const {
+  RESIDENT_REGISTRY_FLAG,
+  RESIDENT_EXPORT_PAGE_SIZE,
+  residentsInCirculation,
+  streamResidentExport,
+} = await import("@/modules/residents");
 const { normalizePhone, normalizeResidentName } = await import(
   "@/modules/residents/normalization"
 );
@@ -1133,30 +1140,574 @@ describe("the file survives contact with spreadsheet software (§54)", () => {
   });
 });
 
-describe("the row source is bounded (§82)", () => {
-  it("is reached past the route by the same predicate, with the ceiling still applied", async () => {
+/**
+ * §40's thresholds and the day to read them against, for the tests below that
+ * reach past the route (ADR-0020). The same shape the route resolves once per
+ * request — fixed here so a run in June and a run in January compare the same
+ * two answers.
+ */
+const BASIS = {
+  thresholds: { minorMaxAge: 17, seniorMinAge: 60 },
+  asOf: "2026-01-15",
+} as const;
+
+/** The scoped context the signed-in caller would reach the repository with,
+ * resolved through the production pipeline rather than assembled. */
+async function scopedContext() {
+  const resolution = await resolveRequestContext();
+
+  if (resolution.kind !== "RESOLVED") {
+    throw new Error(`the request context did not resolve: ${resolution.reason}`);
+  }
+
+  return requireScope(requireTenant(resolution.context));
+}
+
+/**
+ * The whole streamed export as an array, at a page size the caller chooses.
+ *
+ * Materialising a stream is exactly what production does not do, and is what a
+ * test has to do to compare two of them. The page size is the axis every
+ * assertion below varies: a page larger than the set is one statement and no
+ * cursor — the buffered read — and a page of one makes every row a boundary.
+ */
+async function collectExport(
+  scoped: Awaited<ReturnType<typeof scopedContext>>,
+  query: Parameters<typeof streamResidentExport>[2],
+  pageSize: number,
+): Promise<ResidentExportRow[]> {
+  const rows: ResidentExportRow[] = [];
+
+  for await (const row of streamResidentExport(scoped, db, query, BASIS, { pageSize })) {
+    rows.push(row);
+  }
+
+  return rows;
+}
+
+/**
+ * Every statement a call sent, in order, read off `pg`'s own entry point.
+ *
+ * The same seam `tests/scale/helpers/query-plan.ts` reads and the same one
+ * `tests/integration/resident-list.test.ts` wraps inline, written inline here
+ * for that file's reason: what is asserted below is *when* a statement was
+ * sent relative to a byte leaving, which needs the wrapper to stay on across
+ * an interleaving of reads rather than to bracket one call.
+ */
+type Recorder = {
+  /** The export's page-of-rows statements, and only those: `from "residents"`
+   * with §43's code in the projection. The basis, the session and the feature
+   * flag send statements too, and counting those would make the assertions
+   * below say nothing. */
+  readonly pages: () => number;
+  readonly restore: () => void;
+};
+
+function recordStatements(): Recorder {
+  const pool = (db as unknown as { $client: { query: (...args: unknown[]) => unknown } })
+    .$client;
+  const original = pool.query.bind(pool);
+  const sent: string[] = [];
+
+  pool.query = (...args: unknown[]) => {
+    const first = args[0];
+    const text =
+      typeof first === "string" ? first : String((first as { text?: string }).text);
+
+    sent.push(text);
+
+    return original(...args);
+  };
+
+  return {
+    pages: () =>
+      sent.filter(
+        (text) => text.includes('from "residents"') && text.includes('"resident_code"'),
+      ).length,
+    restore: () => {
+      pool.query = original;
+    },
+  };
+}
+
+/**
+ * A municipality larger than one page of the cursor (#131).
+ *
+ * `RESIDENT_EXPORT_PAGE_SIZE` plus two hundred, read from the constant rather
+ * than written as a number: the assertions below are about what happens at a
+ * page *boundary*, and a fixture sized by a literal would stop straddling one
+ * the day the page size moved — silently, as a test that still passes because
+ * the whole export now fits in a single statement.
+ *
+ * The names are drawn from a small pool with the index appended, so they are
+ * distinct (the surname order is total without leaning on the id tiebreak) and
+ * cheap to generate. They are filed in the same two barangays as the roster.
+ */
+function crowd(count: number): Fixture[] {
+  return Array.from({ length: count }, (unused, index) => ({
+    code: `RES-1${String(index).padStart(5, "0")}`,
+    firstName: `Crowd${String(index).padStart(5, "0")}`,
+    lastName: `Sanchez${String(index).padStart(5, "0")}`,
+    dateOfBirth: "1990-04-04",
+    sex: index % 2 === 0 ? ("FEMALE" as const) : ("MALE" as const),
+    barangayId: index % 2 === 0 ? barangayOne : poblacion,
+    municipalityId: sanRoqueId,
+  }));
+}
+
+describe("the export streams (§54, §82; #131)", () => {
+  /**
+   * Two full pages and a short one, sized from the constant rather than
+   * written as a number.
+   *
+   * Two full pages and not one, so the assertions below have a margin: with a
+   * single boundary "fewer pages than the file needs" is "one against two",
+   * which is also what a fixture that had stopped straddling a boundary would
+   * report. A fixture sized by a literal would stop straddling one the day the
+   * page size moved — silently, as a test that still passes because the whole
+   * export now fits in one statement.
+   */
+  const OVERFLOW = RESIDENT_EXPORT_PAGE_SIZE * 2 + 200;
+  const TOTAL = OVERFLOW + SAN_ROQUE_ROSTER().length;
+  /** 1000 + 1000 + 205: two full pages, then a short one that ends the walk. */
+  const PAGES = Math.ceil(TOTAL / RESIDENT_EXPORT_PAGE_SIZE);
+
+  beforeEach(async () => {
+    await writeResidents(crowd(OVERFLOW));
+  });
+
+  /**
+   * **The criterion, asserted behaviourally rather than claimed.**
+   *
+   * Three observations, and each is an *ordering* rather than a duration — so
+   * the test says the same thing on a fast machine and a loaded one:
+   *
+   * 1. The handler has returned a response while the registry has been read
+   *    for strictly fewer pages than the file needs. The query is running; the
+   *    caller already holds a response.
+   * 2. The first chunk is readable at that point, and it is the mark and the
+   *    header — bytes composed before any resident was encoded.
+   * 3. The pages the file needs are only all asked for by the time the last
+   *    chunk arrives.
+   *
+   * A test that only checked `response.body instanceof ReadableStream` would
+   * pass against `new Response(bufferedString)`, which is a stream too. A test
+   * comparing time-to-first-byte against a total would be a timing on a shared
+   * machine. This is neither: it is the page count at two instants either side
+   * of a byte the reader is holding.
+   *
+   * The narrower claim — that the header is composed before the row source is
+   * touched *at all* — is the unit test's
+   * (`tests/unit/report-csv.test.ts`), where it can be made deterministically.
+   * Here the stream has a queue sixty-four records deep, so it prefetches the
+   * first page as soon as it is constructed, which is the behaviour a download
+   * wants and the reason the assertion is a comparison rather than a zero.
+   */
+  it("answers with bytes while the registry is still being read", async () => {
     await asMunicipalEmployee();
 
-    const resolution = await resolveRequestContext();
+    const recorder = recordStatements();
 
-    if (resolution.kind !== "RESOLVED") {
-      throw new Error(`the request context did not resolve: ${resolution.reason}`);
+    try {
+      const response = await exportAt("");
+
+      expect(response.status).toBe(200);
+      // No length, because there is no number to give: the row count is not
+      // known until the last page (`apiDownload`).
+      expect(response.headers.get("content-length")).toBeNull();
+
+      // The handler is done and the export is not: the file needs three
+      // statements and at most one has been sent.
+      const atResponse = recorder.pages();
+
+      expect(atResponse).toBeLessThan(PAGES);
+
+      const reader = response.body!.getReader();
+      const first = await reader.read();
+
+      expect(first.done).toBe(false);
+
+      const opening = new TextDecoder("utf-8", { ignoreBOM: true }).decode(first.value);
+
+      // The mark and the header, before any row could have been encoded.
+      expect(opening.startsWith(CSV_BOM)).toBe(true);
+      expect(opening).toContain("Resident code,Name");
+
+      const atFirstChunk = recorder.pages();
+
+      expect(atFirstChunk).toBeLessThan(PAGES);
+
+      /*
+        The rest of the file. The claim is the comparison either side of it:
+        the reader held bytes while strictly fewer pages had been asked for
+        than the file needs, which is what "the response begins before the
+        query has finished" means when the query is a cursor.
+      */
+      let rows = 0;
+
+      for (;;) {
+        const next = await reader.read();
+
+        if (next.done === true) break;
+
+        rows += new TextDecoder().decode(next.value).split("\r\n").length - 1;
+      }
+
+      expect(recorder.pages()).toBe(PAGES);
+      expect(rows).toBe(TOTAL);
+    } finally {
+      recorder.restore();
+    }
+  });
+
+  /**
+   * **A failure on the first page is still §85's JSON, not a file** (#131).
+   *
+   * The hazard streaming introduces, and the reason the route awaits
+   * `openResidentExport` rather than handing the raw generator to the
+   * response. `csvDocumentStream` enqueues the mark and the header when it is
+   * *constructed* — before any statement is sent and after `apiRoute`'s
+   * `catch` has gone out of scope — so a database failure on the very first
+   * page would reach the caller as **200, `text/csv`, and a file holding only
+   * a header row**. That is byte-identical to the legitimate export of a
+   * filter that matched nobody, which this suite asserts elsewhere: a
+   * consolidator would open it, see no residents, and file the number.
+   *
+   * Induced rather than argued: the pool is made to reject the export's first
+   * page-of-rows statement and nothing else, so the failure is exactly the one
+   * a statement timeout or an exhausted pool produces. What the caller must
+   * get is the error contract.
+   */
+  it("refuses with §85's contract when the first page fails, rather than an empty file", async () => {
+    await asMunicipalEmployee();
+
+    const pool = (db as unknown as { $client: { query: (...args: unknown[]) => unknown } })
+      .$client;
+    const original = pool.query.bind(pool);
+    let refused = false;
+
+    pool.query = (...args: unknown[]) => {
+      const first = args[0];
+      const text =
+        typeof first === "string" ? first : String((first as { text?: string }).text);
+
+      if (
+        !refused &&
+        text.includes('from "residents"') &&
+        text.includes('"resident_code"')
+      ) {
+        refused = true;
+
+        return Promise.reject(new Error("canceling statement due to statement timeout"));
+      }
+
+      return original(...args);
+    };
+
+    let response: Response;
+
+    try {
+      response = await exportAt("");
+    } finally {
+      pool.query = original;
     }
 
-    const scoped = requireScope(requireTenant(resolution.context));
+    expect(refused).toBe(true);
+    // Not a 200 with a header and no residents.
+    expect(response.status).toBeGreaterThanOrEqual(500);
+    expect(response.headers.get("content-type")).toContain("application/json");
+    expect(response.headers.get("content-disposition")).toBeNull();
+
+    const body = (await response.json()) as ErrorBody;
+
+    expect(body.error?.code).toBeDefined();
+    // §86: quotable, as every other refusal is.
+    expect(response.headers.get(CORRELATION_HEADER)).toBe(CORRELATION_ID);
+  });
+
+  /**
+   * The export completes across two page boundaries, and holds every resident
+   * once.
+   *
+   * #128's fifty-thousand-row ceiling is gone, and what replaces it is this: a
+   * set larger than one statement will answer is answered by several, and the
+   * file is the same file. Every code exactly once, in surname order, with
+   * nothing repeated at a seam and nothing dropped there — which are `OFFSET`
+   * paging's two failure modes and the reason `residentsAfterCursor` is a
+   * keyset.
+   */
+  it("completes a municipality-wide export larger than one page", async () => {
+    await asMunicipalEmployee();
+
+    const codes = codesIn((await exportedFile("")).body);
+
+    expect(codes).toHaveLength(TOTAL);
+    expect(new Set(codes).size).toBe(codes.length);
+
+    /*
+      The order, asserted on the two subsequences whose order is knowable
+      without guessing PostgreSQL's collation. Where `Peña` sorts against
+      `Sanchez00000` is `en_US.UTF-8`'s business and not this test's; that the
+      roster is in surname order and the crowd is in surname order, *inside one
+      file assembled from three statements*, is the claim — a keyset that
+      misordered a page boundary breaks one or both.
+    */
+    expect(codes.filter((code) => code.startsWith("RES-0"))).toEqual(BY_SURNAME);
+
+    const crowdCodes = codes.filter((code) => code.startsWith("RES-1"));
+
+    expect(crowdCodes).toHaveLength(OVERFLOW);
+    expect(crowdCodes).toEqual([...crowdCodes].sort());
+  });
+
+  /**
+   * The paged file is the unpaged file, at the scale where it is actually
+   * paged.
+   *
+   * The reference is the same function asked for a page larger than the set,
+   * which makes it *one statement with no cursor* — #128's read exactly, and
+   * the only honest reference there is now that #128's function is gone. The
+   * sibling suite below runs this over every order §50.1 offers, on five rows
+   * where every page is a boundary; this runs it once over two thousand, where
+   * the boundaries are the ones production will actually hit.
+   */
+  it("pages a large export identically to one unpaged statement", async () => {
+    await asMunicipalEmployee();
+
+    const scoped = await scopedContext();
+    const query = { limit: 20, offset: 0, sort: "name", direction: "asc" } as Parameters<
+      typeof streamResidentExport
+    >[2];
+
+    const buffered = await collectExport(scoped, query, TOTAL + 1);
+
+    expect(buffered).toHaveLength(TOTAL);
+    expect(await collectExport(scoped, query, RESIDENT_EXPORT_PAGE_SIZE)).toEqual(buffered);
+    expect(await collectExport(scoped, query, 500)).toEqual(buffered);
+  });
+});
+
+/**
+ * **The rows are the buffered rows, in the buffered order** — the criterion,
+ * over every order §50.1 offers (#131).
+ *
+ * A page of one over the five-row roster, which is the cheapest way to make
+ * *every* row a page boundary: every term of every keyset is exercised,
+ * including the `=` arms that only matter when two rows tie on a column. Ties
+ * are the point of the roster here — `sex` has two values across five
+ * residents and `status` has one, so a keyset that compared only the leading
+ * column would drop four of the five rows.
+ *
+ * Driven past the route, because what is under test is the repository's
+ * paging; the route's own file is compared against §50's list elsewhere in
+ * this suite.
+ */
+describe("the cursor is the order, whichever order it is (§50.1, §54; #131)", () => {
+  it.each([
+    ["surname, ascending", { sort: "name", direction: "asc" }],
+    ["surname, descending", { sort: "name", direction: "desc" }],
+    ["date of birth", { sort: "dateOfBirth", direction: "asc" }],
+    ["age, which is the date of birth inverted", { sort: "age", direction: "asc" }],
+    ["age, descending", { sort: "age", direction: "desc" }],
+    ["sex, two values across five residents", { sort: "sex", direction: "asc" }],
+    ["status, one value across five", { sort: "status", direction: "desc" }],
+    ["barangay, a column of the joined table", { sort: "barangay", direction: "asc" }],
+  ])("pages %s identically to one unpaged statement", async (unused, sort) => {
+    await asMunicipalEmployee();
+
+    const scoped = await scopedContext();
+    const query = { limit: 20, offset: 0, ...sort } as Parameters<
+      typeof streamResidentExport
+    >[2];
+    // Larger than the set: one statement, no cursor, and therefore the
+    // buffered answer.
+    const buffered = await collectExport(scoped, query, 1_000);
+
+    expect(buffered).toHaveLength(BY_SURNAME.length);
+
+    for (const pageSize of [1, 2, 3, 4]) {
+      expect(await collectExport(scoped, query, pageSize), `paged at ${pageSize}`).toEqual(
+        buffered,
+      );
+    }
+  });
+
+  it("refuses to make no progress, whatever page size it is handed", async () => {
+    await asMunicipalEmployee();
+
+    const scoped = await scopedContext();
+    const query = { limit: 20, offset: 0, sort: "name", direction: "asc" } as Parameters<
+      typeof streamResidentExport
+    >[2];
+
+    /*
+      A page of zero would answer nothing, conclude the set was exhausted and
+      produce a file with a header and no residents — the silent truncation
+      #128's ceiling refused to produce at the other end of the scale. It is
+      not reachable from a request (the route passes no page size at all), so
+      this is a property of the function rather than of the endpoint.
+    */
+    for (const pageSize of [0, -1, 0.5]) {
+      expect(
+        (await collectExport(scoped, query, pageSize)).map((row) => row.residentCode),
+        `paged at ${pageSize}`,
+      ).toEqual(BY_SURNAME);
+    }
+  });
+});
+
+describe("a searched export pages on relevance (§51, §54; #131)", () => {
+  const TIED = 6;
+
+  beforeEach(async () => {
+    await writeResidents(
+      Array.from({ length: TIED }, (unused, index) => ({
+        code: `RES-2${String(index).padStart(5, "0")}`,
+        // One name, six residents: one similarity, six rows, and therefore a
+        // group the tiebreak has to order and the cursor has to walk.
+        firstName: "Rosario",
+        lastName: "Magsaysay",
+        dateOfBirth: `198${index}-02-02`,
+        sex: "FEMALE" as const,
+        barangayId: barangayOne,
+        municipalityId: sanRoqueId,
+      })),
+    );
+  });
+
+  it("pages a relevance order identically to one unpaged statement", async () => {
+    await asMunicipalEmployee();
+
+    const scoped = await scopedContext();
+    const query = {
+      limit: 20,
+      offset: 0,
+      sort: "name",
+      direction: "asc",
+      q: "Rosario Magsaysay",
+    } as Parameters<typeof streamResidentExport>[2];
+
+    const buffered = await collectExport(scoped, query, 1_000);
+
+    // The tied group is in the answer, so the `=` arm of the relevance
+    // comparison has something to be true of.
+    expect(buffered.filter((row) => row.lastName === "Magsaysay")).toHaveLength(TIED);
+
+    for (const pageSize of [1, 2, 5]) {
+      expect(await collectExport(scoped, query, pageSize), `paged at ${pageSize}`).toEqual(
+        buffered,
+      );
+    }
+  });
+
+  it("yields no relevance score to the file", async () => {
+    await asMunicipalEmployee();
+
+    const [first] = await collectExport(
+      await scopedContext(),
+      {
+        limit: 20,
+        offset: 0,
+        sort: "name",
+        direction: "asc",
+        q: "Rosario Magsaysay",
+      } as Parameters<typeof streamResidentExport>[2],
+      2,
+    );
+
+    /*
+      The cursor's own column, taken back off before the row is yielded
+      (`withoutCursorColumns`). How this query found a resident is not a fact
+      about them, and a `relevance` key reaching §54's payload would be one
+      more thing the CSV's columns had to be trusted to ignore.
+    */
+    expect(Object.keys(first!)).not.toContain("relevance");
+  });
+});
+
+describe("the row source is the registry's own (§47, §50, §82)", () => {
+  it("is reached past the route by the same predicate, window and all", async () => {
+    await asMunicipalEmployee();
+
+    const scoped = await scopedContext();
     // Reached directly, as a later caller might: the window is not read here
     // either, so a caller who hands it one gets the whole filtered set rather
     // than a slice — and the scope and tenant predicates still apply.
-    const rows = await exportResidents(
+    const rows = await collectExport(
       scoped,
-      db,
       { limit: 1, offset: 4, sort: "name", direction: "asc" },
-      { thresholds: { minorMaxAge: 17, seniorMinAge: 60 }, asOf: "2026-01-15" },
+      RESIDENT_EXPORT_PAGE_SIZE,
     );
 
     expect(rows.map((row) => row.residentCode)).toEqual(BY_SURNAME);
-    // A ceiling well above §82's stated scale, and a refusal rather than a
-    // truncation when it is reached — see `MAX_RESIDENT_EXPORT_ROWS`.
-    expect(MAX_RESIDENT_EXPORT_ROWS).toBeGreaterThan(10_000);
+  });
+
+  /**
+   * **The paging walks the registry's lifecycle predicate, not a clause of its
+   * own** (#80, #81, #91).
+   *
+   * Asserted on the statement text because that is where it can be lost
+   * silently. An export that hand-wrote `status = 'ACTIVE'` would answer the
+   * same rows for this fixture and would lose
+   * `residents_municipality_id_barangay_id_in_circulation_idx` at scale, with
+   * nothing in the pull-request gate failing — which is exactly the regression
+   * #80 found. `tests/unit/resident-circulation.test.ts` pins the fragment to
+   * the index's own `WHERE`; this pins the export's statements to the
+   * fragment, and `tests/scale/resident-export-scale.test.ts` reads the plan.
+   *
+   * **Every** page, not only the first: the cursor conjoins a position onto
+   * the predicate rather than replacing it, so a second page that had quietly
+   * dropped the lifecycle clause would start answering archived and merged
+   * residents halfway down a long file.
+   */
+  it("carries the lifecycle predicate on every page, not only the first", async () => {
+    await asMunicipalEmployee();
+
+    const scoped = await scopedContext();
+    const fragment = new PgDialect().sqlToQuery(residentsInCirculation()).sql;
+    const pool = (db as unknown as { $client: { query: (...args: unknown[]) => unknown } })
+      .$client;
+    const original = pool.query.bind(pool);
+    const pages: string[] = [];
+
+    pool.query = (...args: unknown[]) => {
+      const first = args[0];
+      const text =
+        typeof first === "string" ? first : String((first as { text?: string }).text);
+
+      if (text.includes('from "residents"') && text.includes('"resident_code"')) {
+        pages.push(text);
+      }
+
+      return original(...args);
+    };
+
+    try {
+      // A page of one over the five-row roster: five statements, four of them
+      // carrying a cursor.
+      for await (const row of streamResidentExport(
+        scoped,
+        db,
+        { limit: 20, offset: 0, sort: "name", direction: "asc" },
+        BASIS,
+        { pageSize: 1 },
+      )) {
+        expect(row.residentCode).toBeDefined();
+      }
+    } finally {
+      pool.query = original;
+    }
+
+    expect(pages.length).toBeGreaterThan(1);
+
+    for (const [index, statement] of pages.entries()) {
+      expect(statement, `page ${index + 1}`).toContain(fragment);
+    }
+
+    // And the cursor really was applied after the first page, rather than the
+    // same statement being sent five times.
+    expect(pages.slice(1).every((statement) => statement.includes('"last_name" >='))).toBe(
+      true,
+    );
   });
 });
