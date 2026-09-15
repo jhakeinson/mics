@@ -34,7 +34,7 @@ import { resolveSubjectNames, type AuditSubjectLookups } from "./subject-resolut
  * How one entity type's ids become names on the platform trail, or `null` when
  * the type has no name to resolve *here*.
  *
- * Total over `AUDIT_ENTITY_TYPES`, so a twelfth entity type is a compile error
+ * Total over `AUDIT_ENTITY_TYPES`, so a thirteenth entity type is a compile error
  * here rather than a page of bare uuids — and `PlatformContext` is what
  * confines these lookups: only `platformRoute`'s §21.4 check produces one, so
  * none of them can be run for a tenant request.

@@ -7,7 +7,7 @@ import type { ResidentField } from "@/modules/residents/contract";
  * What an audit row's diff says, in the words the reader of the trail uses
  * (PRD §46, §73; #104).
  *
- * `previous_values`, `new_values` and `changed_fields` are written by eleven
+ * `previous_values`, `new_values` and `changed_fields` are written by twelve
  * modules in the database's vocabulary — `dateOfBirth`, `psgcCode`,
  * `mobileNumberRecorded` — because that is what a diff of a record is. This
  * file is the one place that vocabulary is translated, and it is the only
@@ -25,7 +25,7 @@ import type { ResidentField } from "@/modules/residents/contract";
  * are tuples, and the two maps below are indexed by them — the pattern
  * `FEATURE_FLAG_KEYS` uses in `@/lib/feature-flags/registry` — so an entity or
  * an action named in a tuple with no presentation fails to compile and vice
- * versa. What the compiler cannot see is a *twelfth* module starting to write
+ * versa. What the compiler cannot see is a *thirteenth* module starting to write
  * a type nobody added to the tuple, so
  * `tests/unit/audit-presentation-coverage.test.ts` reads the constants the
  * modules actually declare and fails when one of them has no label here. The
@@ -44,8 +44,8 @@ import type { ResidentField } from "@/modules/residents/contract";
  * The tuple is what closes the set; `AUDIT_ENTITIES` below is indexed by it.
  * Each member is the value of an exported `*_ENTITY_TYPE` constant in the
  * module that writes it — the coverage test is what pins that correspondence,
- * because the constants live in eleven modules and importing them here would
- * pull eleven repositories into a file the browser reads.
+ * because the constants live in twelve modules and importing them here would
+ * pull twelve repositories into a file the browser reads.
  */
 export const AUDIT_ENTITY_TYPES = [
   "resident",

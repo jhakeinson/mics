@@ -18,7 +18,8 @@ import { resolveSubjectNames, type AuditSubjectLookups } from "./subject-resolut
  * What a page of §46's entries is *about*, in the record's own words (#106).
  *
  * `audit_logs.entity_id` is a bare uuid with no foreign key — it names a row
- * in one of eleven tables, and which one is `entity_type`, a text column. So
+ * in one of the tables behind §46's entity types, and which one is
+ * `entity_type`, a text column. So
  * an entry read off the trail can say "Barangay" and cannot say "San Isidro"
  * without going and looking. This file is the looking — one lookup per entity
  * type, each carrying its own predicate. The *walk* over a page, and the cost
@@ -52,7 +53,7 @@ import { resolveSubjectNames, type AuditSubjectLookups } from "./subject-resolut
  * How one of this tenant's entity types becomes a name, or `null` when the type
  * has no name to resolve.
  *
- * Total over `AUDIT_ENTITY_TYPES`, so a twelfth entity type added to §46's
+ * Total over `AUDIT_ENTITY_TYPES`, so a thirteenth entity type added to §46's
  * writers is a compile error here rather than a page of bare uuids — the
  * pattern `AUDIT_ENTITIES` uses in `./contract.ts`.
  *
