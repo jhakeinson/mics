@@ -2,7 +2,7 @@ import { SCOPE_KEY_PARAM } from "@/lib/api/scope-key";
 import { Button } from "@/components/ui/button";
 import type { ResidentListQuery } from "@/modules/residents/list-contract";
 
-import { residentListParams } from "./query";
+import { residentListSearchParams } from "./query";
 
 /**
  * §54's control: *Export CSV*, carrying the address the reader is looking at
@@ -12,8 +12,9 @@ import { residentListParams } from "./query";
  *
  * Everything that decides which residents end up in the file is already in the
  * address — §52's filters, §51's term, §50's order — because §50.1 put it
- * there and `residentListParams` is the same function the page reads the list
- * with (CODING_STANDARDS 6.5). So the export is the *same address, a different
+ * there and `residentListSearchParams` is what `residentListParams` — the
+ * function the page reads the list with — is itself built from
+ * (CODING_STANDARDS 6.5). So the export is the *same address, a different
  * path*: whatever the reader can see in their location bar is what they are
  * about to download, which is the ticket's "exactly what they were looking at"
  * made visible rather than promised.
@@ -82,7 +83,7 @@ export function ResidentExportLink({
     return null;
   }
 
-  const params = new URLSearchParams(residentListParams(query).slice(1));
+  const params = residentListSearchParams(query);
 
   params.set(SCOPE_KEY_PARAM, scopeKey);
 

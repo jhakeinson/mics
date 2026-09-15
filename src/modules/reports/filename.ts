@@ -130,10 +130,14 @@ const HEADER_UNSAFE = /["\\]/g;
  * forms for a name that cannot differ between them would be two spellings of
  * one string for every user agent to reconcile.
  *
- * The escape is belt and braces for the same reason and is kept anyway: this
- * function is exported, a later caller may hand it a name from somewhere else,
- * and a header a caller can put a quote into is a header they can put a second
- * directive into (CODING_STANDARDS 2.2).
+ * The quote and backslash are **stripped** rather than escaped, and that is the
+ * safer of the two: a quoted-string form that escapes has to be unescaped by
+ * every user agent identically, and they do not — where removing the two
+ * characters outright leaves a name that cannot be read as anything but a name.
+ * It is belt and braces either way, because `exportFilename` already emits
+ * `[a-z0-9-]`; it is kept because this function is exported, a later caller may
+ * hand it a name from somewhere else, and a header a caller can put a quote into
+ * is a header they can put a second directive into (CODING_STANDARDS 2.2).
  */
 export function contentDispositionAttachment(filename: string): string {
   return `attachment; filename="${filename.replaceAll(HEADER_UNSAFE, "")}"`;

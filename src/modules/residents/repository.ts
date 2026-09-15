@@ -13,7 +13,7 @@ import {
   sql,
   type SQL,
 } from "drizzle-orm";
-import { alias, type PgColumn } from "drizzle-orm/pg-core";
+import { alias, type PgColumn, type SelectedFields } from "drizzle-orm/pg-core";
 
 import type { SchemaDatabase } from "@/db/client";
 import {
@@ -630,7 +630,7 @@ function residentMatching(search: ResidentSearch): SQL {
      * `0917-123-4567` and `9171234567` are one person's one number however
      * the clerk typed it (ADR-0007, §51's "reasonable formatting
      * differences"). Reaching this case at all is a permission: see
-     * `mobileNumberSearchable`.
+     * `mobileNumberPermitted`.
      */
     case "MOBILE_NUMBER":
       return eq(residents.normalizedPhone, search.normalizedPhone);
@@ -700,8 +700,17 @@ function nameSimilar(normalizedName: string): SQL {
 }
 
 /**
- * Whether a term that looks like a mobile number reaches the column, for this
- * caller (§51, §21.3; #78).
+ * Whether this caller may reach the mobile number at all (§51, §54, §21.3;
+ * #78, #128).
+ *
+ * Named for the grant rather than for either use, because it decides two: §51's
+ * term reaches the column only for a caller who holds it (`listResidents`), and
+ * §54's export selects the column only for the same caller (`exportResidents`)
+ * — a reader without it is answered a literal `null` and the number never
+ * leaves the database. One predicate, because seeing a number and confirming
+ * one by search are the same disclosure; a name saying only "searchable" would
+ * read as a search-only rule at the call site where it decides what is
+ * disclosed.
  *
  * Asked here rather than taken from the boundary, exactly as §82's page-size
  * ceiling is re-applied below: which columns a term may reach is a property of
@@ -711,7 +720,7 @@ function nameSimilar(normalizedName: string): SQL {
  * spelling of it — because seeing a number and confirming one by search are
  * the same disclosure.
  */
-function mobileNumberSearchable(context: ScopedRequestContext): boolean {
+function mobileNumberPermitted(context: ScopedRequestContext): boolean {
   return hasPermission(context, RESIDENT_CONTACT_PERMISSION);
 }
 
@@ -1151,7 +1160,7 @@ function residentSelection(
     query.q === undefined
       ? undefined
       : parseResidentSearch(query.q, {
-          mayMatchMobileNumber: mobileNumberSearchable(context),
+          mayMatchMobileNumber: mobileNumberPermitted(context),
         });
 
   return {
@@ -1169,6 +1178,34 @@ function residentSelection(
     ),
     order: residentOrder(query, search),
   };
+}
+
+/**
+ * The registry's rows, as every read of §50's table starts them: the columns
+ * asked for, from `residents`, with the barangay joined on (#128).
+ *
+ * Extracted for `residentSelection`'s reason, one level up. The predicate and
+ * the order are shared so the page and §54's file cannot disagree about *which*
+ * residents; this is shared so they cannot disagree about *what a resident row
+ * is* either. An inner join in one and a left join in the other would be two
+ * different row sets from two identical-looking `where` clauses — a divergence
+ * no filter test would catch, because both would still apply every filter.
+ *
+ * **Inner, as `findResident`'s is, and for the same reason:**
+ * `residents.barangay_id` is `notNull` and references a barangay of the same
+ * municipality, so a resident with no barangay is not a row this table can
+ * hold. The join names the barangay and gives `sort=barangay` a column to order
+ * by; it narrows nothing.
+ *
+ * The columns are the caller's because the two reads want different ones —
+ * §50's page has no contact detail on it and §54's file may — and that is the
+ * one axis on which they are *supposed* to differ.
+ */
+function residentRows<Columns extends SelectedFields>(db: SchemaDatabase, columns: Columns) {
+  return db
+    .select(columns)
+    .from(residents)
+    .innerJoin(barangays, eq(barangays.id, residents.barangayId));
 }
 
 /**
@@ -1256,18 +1293,13 @@ export async function listResidents(
   const limit = Math.min(query.limit, MAX_RESIDENT_PAGE_SIZE);
 
   const [rows, [counted]] = await Promise.all([
-    db
-      .select(LIST_COLUMNS)
-      .from(residents)
-      // Inner, as `findResident`'s is, and for the same reason:
-      // `residents.barangay_id` is `notNull` and references a barangay of the
-      // same municipality, so a resident with no barangay is not a row this
-      // table can hold.
-      .innerJoin(barangays, eq(barangays.id, residents.barangayId))
+    residentRows(db, LIST_COLUMNS)
       .where(where)
       .orderBy(...order)
       .limit(limit)
       .offset(query.offset),
+    // No join and no order: the join exists to name the barangay and to order
+    // by its name, and both are properties of a row rather than of the set.
     db.select({ total: count() }).from(residents).where(where),
   ]);
 
@@ -1390,7 +1422,7 @@ export type ResidentExportRow = ResidentListRow & {
  *
  * ## The contact detail is never selected for a caller who may not read it
  *
- * `mobileNumberSearchable` is the same question `maySeeMobileNumber` asks of a
+ * `mobileNumberPermitted` is the same question `maySeeMobileNumber` asks of a
  * payload and the same constant §51's search reaches the column under —
  * `RESIDENT_CONTACT_PERMISSION`, declared once in `./contact.ts`. A caller
  * without it is answered a literal `null`, so the number does not leave the
@@ -1407,21 +1439,15 @@ export async function exportResidents(
 ): Promise<readonly ResidentExportRow[]> {
   const { where, order } = residentSelection(context, query, basis);
 
-  const rows = await db
-    .select({
-      ...LIST_COLUMNS,
-      // A literal rather than an omitted key, so the row's shape is one shape
-      // whoever asks: a conditional column would make `ResidentExportRow`
-      // depend on a permission, and every caller would then have to narrow it.
-      mobileNumber: mobileNumberSearchable(context)
-        ? residents.mobileNumber
-        : sql<string | null>`null::text`,
-    })
-    .from(residents)
-    // Inner, as `listResidents`'s is: `residents.barangay_id` is `notNull` and
-    // references a barangay of the same municipality, so a resident with no
-    // barangay is not a row this table can hold.
-    .innerJoin(barangays, eq(barangays.id, residents.barangayId))
+  const rows = await residentRows(db, {
+    ...LIST_COLUMNS,
+    // A literal rather than an omitted key, so the row's shape is one shape
+    // whoever asks: a conditional column would make `ResidentExportRow` depend
+    // on a permission, and every caller would then have to narrow it.
+    mobileNumber: mobileNumberPermitted(context)
+      ? residents.mobileNumber
+      : sql<string | null>`null::text`,
+  })
     .where(where)
     .orderBy(...order)
     // One past the ceiling, which is how the refusal below tells "exactly the
@@ -1429,15 +1455,29 @@ export async function exportResidents(
     .limit(MAX_RESIDENT_EXPORT_ROWS + 1);
 
   if (rows.length > MAX_RESIDENT_EXPORT_ROWS) {
+    // `fieldErrors` carries the only words the reader actually receives, and
+    // that is why this refusal uses it despite not standing over a form.
+    // `message` is always `ERROR_MESSAGES[code]` and `detail` never leaves the
+    // server (`lib/errors/map.ts`), so `VALIDATION_FAILED` on its own tells the
+    // reader "Some of the details you entered need correcting" — about a file
+    // they asked for by following a link, having entered nothing. That is a
+    // dead end: it names no cause and no correction.
+    //
+    // Keyed on `filters` rather than on a field of `residentListQuery`, because
+    // the correction genuinely is "narrow the filter controls" and there is no
+    // single parameter at fault — the *set* is too large, not any one value
+    // (§85, ADR-0015). §54's control is a plain navigation, so this body is
+    // rendered by the browser rather than by a form: one readable sentence is
+    // what a reader can act on, where the canned line alone is not.
+    //
+    // The ceiling is in the log as well, for whoever is diagnosing it rather
+    // than reading it (CODING_STANDARDS 7.1).
     throw new AppError("VALIDATION_FAILED", {
       detail: `An export matched more than ${MAX_RESIDENT_EXPORT_ROWS} residents`,
       fieldErrors: {
-        // Against the filter controls rather than against a field of the
-        // contract, because the correction is "narrow this" and the reader has
-        // to be told which control does it (§85, ADR-0015).
         filters: `This export would hold more than ${MAX_RESIDENT_EXPORT_ROWS.toLocaleString("en-PH")} residents. Narrow the filters and try again.`,
       },
-      logFields: { refusalReason: "EXPORT_TOO_LARGE" },
+      logFields: { refusalReason: "EXPORT_TOO_LARGE", ceiling: MAX_RESIDENT_EXPORT_ROWS },
     });
   }
 

@@ -10,6 +10,8 @@ import {
   type ResidentExportRecord,
 } from "@/modules/reports";
 import { RESIDENT_CONTACT_PERMISSION } from "@/modules/residents/contact";
+import { RESIDENT_COLUMNS, RESIDENT_COLUMN_LABELS } from "@/app/residents/columns";
+import { RESIDENT_FIELD_LABELS } from "@/app/residents/labels";
 import { permissionsForRole } from "@/lib/authorization/role-matrix";
 
 /**
@@ -150,5 +152,30 @@ describe("the header and the rows are one reading of the permission", () => {
     // changing this line and saying why.
     expect(restricted.map((column) => column.header)).toEqual([MOBILE_HEADER]);
     expect(restricted[0]?.permission).toBe(RESIDENT_CONTACT_PERMISSION);
+  });
+  it("spells §50's seven exactly as the screen spells them, in the screen's order", () => {
+    // The docstring over `RESIDENT_EXPORT_COLUMNS` claims these are "§50's
+    // seven, in §50's order". Until this test the claim was prose: both lists
+    // spell the same seven headings independently, so renaming a column on
+    // screen left the file still carrying the old word, and nothing failed.
+    //
+    // Pinned against the screen's own declarations rather than against string
+    // literals, which is what makes it a drift test: a heading reworded in
+    // `columns.ts` fails here until the file is reworded to match, and a reader
+    // comparing the download against the page keeps seeing one vocabulary.
+    const onScreen = RESIDENT_COLUMNS.map((column) => RESIDENT_COLUMN_LABELS[column]);
+    const inFile = RESIDENT_EXPORT_COLUMNS.map((column) => column.header);
+
+    // The resident code leads the file and travels inside the name cell on
+    // screen, so it has no heading of its own there; the mobile number trails
+    // it and is restricted. §50's seven are what lies between them.
+    expect(inFile.slice(1, 1 + onScreen.length)).toEqual(onScreen);
+  });
+
+  it("spells the restricted heading as the record page spells it", () => {
+    // `labels.ts` holds the third spelling of "Mobile number" (the field label
+    // on a resident's own page). Same argument as above: one word for one
+    // thing, wherever a reader meets it.
+    expect(MOBILE_HEADER).toBe(RESIDENT_FIELD_LABELS.mobileNumber);
   });
 });

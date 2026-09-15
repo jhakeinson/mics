@@ -22,19 +22,20 @@ export {
   MAX_RECENT_ACTIVITY_LIMIT,
   recentActivityLimit,
 } from "./capability";
-export {
-  csvDocument,
-  csvField,
-  csvRecord,
-  CSV_BOM,
-  CSV_CONTENT_TYPE,
-  CSV_RECORD_SEPARATOR,
-} from "./csv";
-export {
-  contentDispositionAttachment,
-  exportFilename,
-  filenameSlug,
-} from "./filename";
+/**
+ * §54's CSV, as much of it as a caller outside this module needs.
+ *
+ * `csvField` and the record separator are deliberately **not** here: they are
+ * `csvDocument`'s and `csvRecord`'s internals, and the two unit tests that
+ * assert the quoting rules import `./csv` directly, which is what a test of a
+ * file's internals should do. `csvRecord` *is* here because it is #131's seam —
+ * a streaming producer writes the mark, then the header record, then one record
+ * per row, and needs exactly these three.
+ */
+export { csvDocument, csvRecord, CSV_BOM, CSV_CONTENT_TYPE } from "./csv";
+/** `filenameSlug` likewise stays inside `./filename`: what a caller wants is a
+ * file name and the header that carries it, not the slug rule. */
+export { contentDispositionAttachment, exportFilename } from "./filename";
 export {
   residentExportCells,
   residentExportColumns,

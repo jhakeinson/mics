@@ -129,6 +129,16 @@ export const RESIDENT_EXPORT_COLUMNS: readonly ResidentExportColumn[] = [
   {
     key: "mobileNumber",
     header: "Mobile number",
+    // Worth reading `./contact.ts` for before assuming who this includes,
+    // because §54's central figure is the role it *excludes*. The constant is
+    // `org:resident:update`: §21.3 has no contact-read key, so the grant that
+    // carries the number is the one held by the people who maintain a record —
+    // a barangay's own staff and the municipal administrator. The municipal
+    // employee, who is exactly who §54 describes exporting for consolidation,
+    // reads every barangay and does **not** hold it, so their file has eight
+    // columns and no mobile number. That is §21.3's shape rather than a choice
+    // made here, and it is the reason "a role without the permission" in this
+    // ticket's acceptance criteria means "a role without update".
     permission: RESIDENT_CONTACT_PERMISSION,
   },
 ];
