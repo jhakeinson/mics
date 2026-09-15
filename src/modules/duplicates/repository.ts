@@ -1,4 +1,17 @@
-import { and, asc, count, desc, eq, isNull, ne, notExists, or, sql, type SQL } from "drizzle-orm";
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  inArray,
+  isNull,
+  ne,
+  notExists,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import type { SchemaDatabase } from "@/db/client";
@@ -759,7 +772,70 @@ async function listCandidatesWithStatus(
   query: DuplicateQueueQuery,
   status: DuplicateCandidateStatus,
 ): Promise<DuplicateCandidatePage> {
-  const where = candidatesWithStatus(context, status);
+  return listCandidatesAtStatuses(context, db, query, [status]);
+}
+
+/**
+ * §53's potential-duplicates report: the candidate pairs at whichever of §44's
+ * states the reader asked for (§44, §53, §82; #130).
+ *
+ * **It reads this table and runs no detection, and that is the load-bearing
+ * property rather than an implementation note.** `detectDuplicates` is a
+ * *write* path: it files candidate rows inside the create/update transaction
+ * (`./detection.ts`). A report that invoked it would cost a trigram scan per
+ * row and would write to the register as a side effect of somebody reading a
+ * page — so the report reads the rows detection already filed, through the
+ * same predicate, columns and joins the review queue uses.
+ * `tests/integration/reports-advanced.test.ts` proves it by
+ * capturing the statements the read issues.
+ *
+ * **Why a status a caller may name is allowed here when the queue refuses
+ * one.** `listCandidatesWithStatus` above is private and its two public
+ * wrappers each fix a status, because #95 settled that "a parameter offering
+ * to list the settled ones would be a different screen wearing this one's
+ * authorization" — the review queue is behind `org:duplicate:review` and the
+ * consolidation list behind `org:duplicate:merge`, and one read reachable at
+ * either grant would disclose the second screen's rows to the first screen's
+ * reader. **That argument is about two grants, and a report has one.** §53's
+ * reports are all behind `org:report:read` whatever they show, so there is no
+ * second authorization for a status parameter to escape into; what a status
+ * chooses here is which slice of one already-authorized disclosure the reader
+ * is looking at, which is what a report's parameters are *for*. The rows
+ * disclosed are identical either way — `PAIR_COLUMNS`, already minimized to
+ * §73's fields — so widening the status widens no field.
+ *
+ * Everything else is the queue's, deliberately and by reuse rather than by
+ * imitation: `candidatesWithStatuses` is the same predicate, so the scope over
+ * the pair's two residents and `pairInCirculation` apply here exactly as they
+ * do there, and a barangay reader's report holds only pairs both of whose
+ * records are in their barangay.
+ *
+ * The order is the queue's too — highest score first, candidate id as the
+ * tie-break — because a report read to assign work wants the same first row a
+ * reviewer would start on.
+ */
+export async function listDuplicateCandidatesByStatus(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+  query: DuplicateQueueQuery,
+  statuses: readonly DuplicateCandidateStatus[],
+): Promise<DuplicateCandidatePage> {
+  return listCandidatesAtStatuses(context, db, query, statuses);
+}
+
+/**
+ * The page, over a set of statuses.
+ *
+ * One function for the queue, the consolidation list and §53's report, so all
+ * three read one statement (#95, #96, #121, #130).
+ */
+async function listCandidatesAtStatuses(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+  query: DuplicateQueueQuery,
+  statuses: readonly DuplicateCandidateStatus[],
+): Promise<DuplicateCandidatePage> {
+  const where = candidatesWithStatuses(context, statuses);
   const limit = Math.min(query.limit, MAX_DUPLICATE_QUEUE_PAGE_SIZE);
 
   const [rows, counted] = await Promise.all([
@@ -869,10 +945,37 @@ function candidatesWithStatus(
   context: ScopedRequestContext,
   status: DuplicateCandidateStatus,
 ): SQL {
+  return candidatesWithStatuses(context, [status]);
+}
+
+/**
+ * The same predicate over a *set* of statuses, which is what §53's report asks
+ * for (#130).
+ *
+ * **One status still renders as `=` and not as `in ($1)`**, and that is
+ * deliberate rather than an optimisation: #121 and #125 measured the plans
+ * `countPendingDuplicateCandidates` reaches and `docs/runbooks/scale-proof.md`
+ * records them, and those measurements are of a statement with an equality in
+ * it. Rendering the single-status case identically means the report is an
+ * addition rather than a change — the queue, its total and §48's figure issue
+ * the byte-for-byte statement they issued before this function existed.
+ *
+ * An empty set would be a caller asking for nothing, which `inArray` answers
+ * with a never-true predicate — the honest reading, and the one the report's
+ * own contract makes unreachable anyway by defaulting its status parameter.
+ */
+function candidatesWithStatuses(
+  context: ScopedRequestContext,
+  statuses: readonly DuplicateCandidateStatus[],
+): SQL {
+  const [only] = statuses;
+
   return tenantOwned(
     context,
     duplicateCandidates,
-    eq(duplicateCandidates.status, status),
+    statuses.length === 1
+      ? eq(duplicateCandidates.status, only!)
+      : inArray(duplicateCandidates.status, [...statuses]),
     pairInCirculation(),
     pairWithinScope(context),
   );

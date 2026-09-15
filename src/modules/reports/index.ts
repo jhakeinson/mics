@@ -19,6 +19,16 @@
  *   rule; nothing restates it.
  * - **`./query-contract.ts`** — what a report's address carries, as a total,
  *   per-field-forgiving zod contract with no field naming a tenant.
+ * - **`./window.ts`** — §53's date range, and the one parser here that
+ *   *throws*. It states why a report window is rejected where the registry's
+ *   filters are forgiven; read it before copying either contract.
+ * - **`./suspect-date-of-birth.ts`** and **`./incomplete-address.ts`** — §41's
+ *   two data-quality rules, pure and unit-tested, and the values the SQL in
+ *   `./repository.ts` is built from rather than a second spelling of (#130).
+ * - **`./duplicate-status.ts`** — the stages this report can answer for and
+ *   their labels, pure, so
+ *   the duplicates report's table can name a stage without the queue's
+ *   repository behind it (#130).
  * - **`./csv.ts`** and **`./filename.ts`** — §54's encoding and naming (#128).
  * - **`./resident-export.ts`** — which columns a caller's permissions earn them.
  *
@@ -80,6 +90,73 @@ export {
   type BarangayAgeGroupEntry,
   type BarangayAgeGroupReport,
 } from "./age-groups-by-barangay";
+
+/**
+ * §53's four advanced reports (#130).
+ *
+ * The readers, and the contracts a route handler or a page parses an address
+ * with. `./repository.ts` is deliberately **not** here: its aggregates are
+ * what these four readers are made of, exactly as `residentsByBarangay` is
+ * what `residentsByBarangayReport` is made of, and a caller reaching one
+ * directly would be running a report with no ordering and no stated window.
+ */
+export {
+  MAX_REPORT_WINDOW_DAYS,
+  REPORT_WINDOW,
+  reportWindowQuery,
+  reportWindowRequest,
+  reportWindowDays,
+  resolveReportWindow,
+  type ReportWindow,
+  type ReportWindowQuery,
+  type ReportWindowRequest,
+} from "./window";
+
+export {
+  recentlyModifiedReport,
+  recentlyRegisteredReport,
+  type RegistryActivityReport,
+} from "./registry-activity";
+
+export {
+  DEFAULT_REPORT_DUPLICATE_STATUSES,
+  REPORT_DUPLICATE_STATUSES,
+  REPORT_DUPLICATE_STATUS_FIELD,
+  REPORT_DUPLICATE_STATUS_LABELS,
+  type ReportDuplicateStatus,
+} from "./duplicate-status";
+
+export {
+  potentialDuplicatesQuery,
+  potentialDuplicatesReport,
+  type PotentialDuplicatesQuery,
+  type PotentialDuplicatesReport,
+} from "./potential-duplicates";
+
+export {
+  dataQualityIssuesReport,
+  type DataQualityReport,
+} from "./data-quality";
+
+export {
+  hasIncompleteAddress,
+  INCOMPLETE_ADDRESS_LABEL,
+  RESIDENT_ADDRESS_FIELDS,
+  type ResidentAddressField,
+} from "./incomplete-address";
+
+export {
+  IMPLAUSIBLE_AGE_YEARS,
+  isSuspectDateOfBirth,
+  suspectDateOfBirth,
+  suspectDateOfBirthRule,
+  SUSPECT_DATE_REASONS,
+  SUSPECT_DATE_REASON_LABELS,
+  type SuspectDateOfBirthRule,
+  type SuspectDateReason,
+} from "./suspect-date-of-birth";
+
+export type { BarangayDataQuality } from "./repository";
 
 /**
  * §54's CSV, as much of it as a caller outside this module needs.

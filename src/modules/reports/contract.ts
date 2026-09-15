@@ -202,21 +202,34 @@ export const REPORTS: {
    * the widget, and a report where the reader picks the range is depth over
    * the municipality's history rather than a restatement of its population
    * (#130).
+   *
+   * **The four descriptions #130 filled a `path` into also changed**, which is
+   * the one thing that ticket touched here beyond the paths. #127 wrote them
+   * before the reports existed and they promised a shape the reports do not
+   * have: "who was added" and "which records were corrected" read as lists of
+   * residents, and all four are distributions *over the barangays* — the unit
+   * work is assigned to, and the shape `residents-by-barangay` above already
+   * sets. The residents behind a figure are §50's own list, which every one of
+   * these reports links at rather than restating. An index entry that promised
+   * the wrong shape would be a worse defect than a stale one, since a reader
+   * only finds out after opening it.
    */
   "recently-registered": {
     key: "recently-registered",
     tier: "ADVANCED",
     title: "Recently registered residents",
-    description: "Who was added to the register over a period you choose.",
-    path: null,
+    description:
+      "How many residents each barangay added to the register over a period you choose.",
+    path: "/reports/recently-registered",
   },
   /** Advanced, for `recently-registered`'s reason (#130). */
   "recently-modified": {
     key: "recently-modified",
     tier: "ADVANCED",
     title: "Recently modified residents",
-    description: "Which records were corrected over a period you choose.",
-    path: null,
+    description:
+      "How many records each barangay changed over a period you choose. Registrations count as changes.",
+    path: "/reports/recently-modified",
   },
   /**
    * Advanced: §44's candidates are a statement about the register's *quality*
@@ -227,16 +240,18 @@ export const REPORTS: {
     key: "potential-duplicates",
     tier: "ADVANCED",
     title: "Potential duplicate residents",
-    description: "The candidate pairs waiting for review, so the work can be assigned.",
-    path: null,
+    description:
+      "The candidate pairs already detected, at whichever stages you ask for, so the work can be assigned.",
+    path: "/reports/potential-duplicates",
   },
   /** Advanced, for `potential-duplicates`' reason (§41; #130). */
   "data-quality-issues": {
     key: "data-quality-issues",
     tier: "ADVANCED",
     title: "Data-quality issues",
-    description: "Records with something missing or inconsistent, so they can be corrected.",
-    path: null,
+    description:
+      "How many records each barangay holds with no address below the barangay, or a date of birth that cannot be right.",
+    path: "/reports/data-quality-issues",
   },
 };
 

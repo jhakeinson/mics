@@ -859,16 +859,22 @@ describe("the surfaces behind org:report:read agree about a caller", () => {
   });
 });
 
-describe("an advanced report's gate, before any advanced report exists", () => {
+describe("an advanced report's gate, at the authorizer itself", () => {
   /**
    * The authorizer, called directly.
    *
-   * #127 classifies four of §53's reports as advanced and #130 builds them, so
-   * there is no endpoint to point a request at yet — but the gate those
-   * endpoints will be behind is written here, and leaving it unproven until
-   * then would be leaving #127's own decision unproven. `requireReportReader`
-   * is the one place a tier becomes a flag, so calling it with an advanced
-   * key is exactly the claim.
+   * Written while #127 had classified four of §53's reports as advanced and
+   * nothing had built them, so there was no endpoint to point a request at.
+   * #130 has since built all four and
+   * `tests/integration/reports-advanced.test.ts` makes every claim below
+   * again through the real route handlers — which is the stronger form, and is
+   * why that suite exists rather than this section growing.
+   *
+   * This stays because it is a claim about a different thing: `requireReportReader`
+   * is the one place a tier becomes a flag, and asserting it *at that function*
+   * is what keeps #127's classification proven independently of whichever
+   * endpoints happen to exist. An endpoint deleted tomorrow must not take the
+   * gate's only test with it.
    */
   async function authorizeAdvanced(): Promise<string> {
     const resolution = await resolveRequestContext();

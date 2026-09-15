@@ -273,6 +273,59 @@ export function recentlyUpdatedHref(window: RecentActivityWindow): string {
 }
 
 /**
+ * §53's recently-registered report, one row at a time: the residents one
+ * barangay added inside the report's window (§52, §53; #130).
+ *
+ * **`barangayResidentsHref` and `newRegistrationsHref` crossed**, and written
+ * out as its own function rather than assembled at the call site for the
+ * reason this file's header gives: which filters a figure means is decided
+ * here, beside the aggregate it belongs to, and never where the link is
+ * rendered. §53's activity report is a distribution — a count per barangay
+ * over a window — so its row's link is exactly those two filters and no
+ * others.
+ *
+ * `barangayId` is a **filter and not a scope** (`list-contract.ts` says so):
+ * the repository applies the actor's scope first and drops this filter
+ * entirely for a barangay-scoped reader, so the id in the address can never
+ * widen what anybody sees. The ids in these rows are the reader's own
+ * barangays anyway — the aggregate was computed under their scope.
+ *
+ * The window arrives as an argument, from the report's own payload, for
+ * `newRegistrationsHref`'s reason: the figure and the list must be about the
+ * two days that actually reached the `WHERE`, not the two a second reading of
+ * the clock would produce.
+ */
+export function barangayRegistrationsHref(
+  barangayId: string,
+  window: RecentActivityWindow,
+): string {
+  return residentListHref({
+    barangayId,
+    registeredFrom: window.from,
+    registeredTo: window.to,
+  });
+}
+
+/**
+ * §53's recently-modified report, one row at a time (§52, §53; #130).
+ *
+ * The same crossing over §52's update-date filter, and it overlaps the one
+ * above on purpose for `recentlyUpdatedHref`'s reason: a resident registered
+ * and then corrected inside the window is listed by both addresses, because
+ * the two reports ask two questions rather than partitioning one.
+ */
+export function barangayUpdatesHref(
+  barangayId: string,
+  window: RecentActivityWindow,
+): string {
+  return residentListHref({
+    barangayId,
+    updatedFrom: window.from,
+    updatedTo: window.to,
+  });
+}
+
+/**
  * §48's archived records: the registry filtered to §47's withdrawn ones (#121).
  *
  * **The one deliberate lifecycle filter the list supports**, and the value is

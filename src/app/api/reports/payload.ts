@@ -2,6 +2,19 @@ import type { CivilStatus, ResidentSex } from "@/modules/residents";
 import type { AgeGroup } from "@/modules/residents/classification";
 
 /**
+ * §53's advanced reports read two things this file does not own: §44's
+ * candidate payload, which is where the minimization of a pair was decided
+ * (#95, §73), and the pair type it maps from. Both are imported rather than
+ * restated — a report-shaped copy of a minimization is a second place for it
+ * to be widened (#130).
+ */
+import {
+  duplicateCandidatePayload,
+  type DuplicateCandidatePayload,
+} from "@/app/api/duplicates/payload";
+import type { DuplicateCandidatePair } from "@/modules/duplicates";
+
+/**
  * What a §53 report endpoint answers with (PRD §53; #127).
  *
  * **One endpoint, one aggregate, one payload** — #116's rule for §48's
@@ -149,4 +162,115 @@ export type ReportCivilStatusPayload = ReportBreakdownPayload<CivilStatus>;
  */
 export type ReportBarangayAgeGroupPayload = {
   readonly entries: readonly ReportBarangayEntry[];
+};
+/**
+ * §53's two activity reports, as one payload shape (#130).
+ *
+ * **The window travels back with the rows, and that is the point of the
+ * shape.** The address may have carried no window at all — in which case the
+ * report was run over §48's thirty days — so a payload of bare entries would
+ * leave the page to guess which period its figures describe, and a page that
+ * guessed by re-reading the clock could guess differently across a midnight.
+ * §48's widgets state their window for the same reason: a figure whose period
+ * is only in the URL loses its period the moment the number is copied off the
+ * screen.
+ *
+ * The entries are `ReportBarangayEntry` above, unchanged, because the question
+ * these reports answer is *where* — one row per barangay the reader can see,
+ * including the ones at zero, which is the row that says a unit filed nothing
+ * all quarter. The residents behind a figure are §50's list, reached by a link
+ * the page writes over §52's date filters; no report restates the registry.
+ */
+export type ReportActivityPayload = {
+  readonly entries: readonly ReportBarangayEntry[];
+  /** Both ends inclusive, on the registry's calendar (§78). */
+  readonly window: { readonly from: string; readonly to: string };
+};
+
+/**
+ * §53's potential-duplicates report (#130).
+ *
+ * **`statuses` is not decoration and must not be dropped.** §48's dashboard
+ * counts `PENDING` pairs alone and this report defaults to `PENDING` plus
+ * unmerged `CONFIRMED_DUPLICATE`, so the two figures legitimately differ — and
+ * a report that did not say which stages it was showing would read as
+ * disagreeing with the card. Carried back from the reader rather than echoed
+ * from the request, because the parse normalises the set (deduplicated, in
+ * §44's own order) and the page must state what was actually queried.
+ *
+ * `total`, `limit` and `offset` are the review queue's own window fields
+ * (§82), because the page is the queue's page: the report reads
+ * `duplicate_candidates` through the same function and inherits its ceiling.
+ *
+ * The pair itself is deliberately not re-typed here. It is
+ * `DuplicateCandidatePair`, already minimized to §73's fields by the queue,
+ * and a report-shaped copy would be a second place for that minimization to
+ * drift.
+ */
+export type ReportDuplicatesPayload = {
+  readonly candidates: readonly ReportDuplicatePairPayload[];
+  readonly statuses: readonly string[];
+  readonly total: number;
+  readonly limit: number;
+  readonly offset: number;
+};
+
+/**
+ * One pair, as §44's own queue payload spells it, plus the one field it drops.
+ *
+ * **The columns are `duplicateCandidatePayload`'s and are not restated here.**
+ * That mapper is where §73's minimization of a candidate was decided, and a
+ * report-shaped copy of it would be a second place for that decision to be
+ * widened by somebody who did not know it was a decision. So the report maps
+ * through it and adds one field.
+ *
+ * **`status`, which the queue deliberately drops.** Its reason for dropping it
+ * was precise and does not transfer: every row on §44's queue is `PENDING`, so
+ * a field that could only hold one value would invite a consumer to branch on
+ * it. This report's rows are at several stages *by design* — that is what its
+ * status parameter is — and a reader looking at a mixed list has to be able to
+ * tell which pair is waiting for a judgement and which is waiting for a merge,
+ * or the list cannot be used to assign anything.
+ */
+export type ReportDuplicatePairPayload = DuplicateCandidatePayload & {
+  readonly status: string;
+};
+
+export function reportDuplicatePairPayload(
+  candidate: DuplicateCandidatePair,
+): ReportDuplicatePairPayload {
+  return { ...duplicateCandidatePayload(candidate), status: candidate.status };
+}
+
+/**
+ * §53's data-quality report: one row per barangay, and the rule it was judged
+ * against (#130).
+ *
+ * **The rule travels**, because a count of "suspect dates" with no rule beside
+ * it is a number nobody can act on or reproduce. It carries the two bounds and
+ * the day they were resolved against, so a reader can say exactly which
+ * records the figure is about — and a reader running the report tomorrow can
+ * see that the bounds moved by a day rather than that the register changed.
+ *
+ * `total` is records with **at least one** issue and is therefore not the sum
+ * of the two columns: a record with an empty address and a placeholder
+ * birthday is one visit, not two. Named `total` so a row sorts through the
+ * report module's one ordering function.
+ */
+export type ReportDataQualityEntry = {
+  readonly barangayId: string;
+  readonly name: string;
+  readonly incompleteAddress: number;
+  readonly suspectDateOfBirth: number;
+  readonly total: number;
+};
+
+export type ReportDataQualityPayload = {
+  readonly entries: readonly ReportDataQualityEntry[];
+  readonly rule: {
+    /** Today, on the registry's calendar: a later date of birth is in the future. */
+    readonly latestPlausible: string;
+    /** The oldest plausible date of birth. */
+    readonly earliestPlausible: string;
+  };
 };
