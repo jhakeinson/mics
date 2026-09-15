@@ -1,6 +1,10 @@
 import type { Browser, BrowserContext } from "@playwright/test";
 
 import { ADVANCED_REPORTS_FLAG } from "../../src/modules/reports/capability";
+// The pure classification, imported directly for `./capability`'s reason: the
+// barrel would pull the report readers and `pg` into the harness
+// (CODING_STANDARDS 6.6).
+import { REPORTS } from "../../src/modules/reports/contract";
 
 import { expect, test } from "./fixtures/tenant";
 import { platformHostname, tenantBaseUrl, withPlatformPort } from "./fixtures/base-url";
@@ -15,6 +19,35 @@ import {
  * Ticket #54 in a browser (PRD §29, §33, §63, §81): a capability is *there* on
  * the municipality it was switched on for, and simply not there on the one it
  * was not.
+ *
+ * ## What ticket #127 changed, and what it did not
+ *
+ * The gated subject on `/reports` is now the **recent-activity panel** rather
+ * than the whole response, and the assertions below moved with it: the
+ * municipality the capability is off for answers `200` with no panel in it,
+ * where it used to answer `404`.
+ *
+ * That is forced by #127's core/advanced split rather than a relaxation of
+ * this spec. `/reports` was a placeholder holding one flag-gated panel and
+ * nothing else, so "the capability is off" and "this page does not exist" were
+ * the same fact. It is now §53's reports index, and its *core* reports — the
+ * ones that restate figures §48's dashboard already shows — need no capability
+ * at all; a 404 here would take those away from every tenant the rollout has
+ * not reached, which is the opposite of what §33 asks for.
+ *
+ * **The claim this spec exists to make is unchanged and is still what is
+ * asserted**: the capability is *absent* rather than disabled. No panel, no
+ * markup for it anywhere in the document, nothing greyed out and nothing
+ * saying "ask your administrator" — and none of that changes when the flag key
+ * is set true in the visitor's own local storage (§81). The panel is kept on
+ * this route for exactly this reason: #127 absorbed it into the real index
+ * rather than deleting it, because removing it would have left this spec
+ * without a flag-gated subject to point at.
+ *
+ * A surface that *is* wholly gated still answers 404, and §53's advanced
+ * reports are each one — their own route behind their own tier, refused by
+ * `reportAvailable` in `src/app/reports/access.ts`. The unit and integration
+ * suites hold that; this file holds the browser half of the panel's absence.
  *
  * This is the only assertion in the suite that spans three origins in one
  * test, and it has to: the flag is written on the platform's own hostname,
@@ -38,7 +71,9 @@ import {
  * 1. A fixture user that is a `super_admin` (§21.1, Clerk public metadata
  *    `micsPlatformRole`) and an `org:municipal_admin` of both municipalities'
  *    organizations — the platform role to write the flag, the organization
- *    role for `org:audit:read`, which is what the gated surface reads with.
+ *    role for `org:report:read`, which is what the index itself is behind, and
+ *    `org:audit:read`, which is what the gated panel reads with. §21.3 grants a
+ *    municipal administrator both.
  * 2. Both municipalities seeded (`pnpm db:seed`) and attached to those Clerk
  *    organizations — the seed leaves `clerk_org_id` null, and §20 refuses a
  *    tenant that has none.
@@ -64,9 +99,18 @@ import {
  */
 const CAPABILITY = ADVANCED_REPORTS_FLAG;
 
-/** The gated surface, and the panel it renders only when the capability is on. */
+/**
+ * The route the gated subject lives on, and the panel itself — which is the
+ * subject, since #127 (see the header).
+ *
+ * `CORE_REPORT` is what proves the index is a page rather than a 404 when the
+ * capability is off: a report that needs no capability, named from the
+ * classification rather than typed again here, so a title changed in one place
+ * cannot leave this spec passing against nothing.
+ */
 const SURFACE = "/reports";
 const PANEL = "Recent activity";
+const CORE_REPORT = REPORTS["residents-by-barangay"].title;
 
 /**
  * The key a user might set in their own browser to try to turn a capability on
@@ -193,10 +237,14 @@ test.describe("a capability behind a flag", () => {
         const offPage = await disabled.newPage();
         const offResponse = await offPage.goto(SURFACE);
 
-        // Absent, not disabled: the same 404 a URL naming no page at all gets,
-        // and no markup for the panel anywhere in it (§33, §63).
-        expect(offResponse?.status()).toBe(404);
+        // Absent, not disabled: no markup for the panel anywhere in the
+        // document, nothing greyed out and nothing naming the capability
+        // (§33, §63). The page itself is served, because §53's core reports
+        // are not behind this flag — and the core report below is what tells a
+        // served index apart from a broken one (#127).
+        expect(offResponse?.status()).toBe(200);
         await expect(offPage.getByText(PANEL)).toHaveCount(0);
+        await expect(offPage.getByText(CORE_REPORT)).toBeVisible();
       } finally {
         await enabled.close();
         await disabled.close();
@@ -252,8 +300,9 @@ test.describe("a capability behind a flag", () => {
 
       // The server decides. Browser state is not an input to the evaluation —
       // there is no code path that reads one — so the capability is exactly as
-      // absent as it was a moment ago.
-      expect(response?.status()).toBe(404);
+      // absent as it was a moment ago: the index is served, and the panel is
+      // no more present than before the key was written.
+      expect(response?.status()).toBe(200);
       await expect(page.getByText(PANEL)).toHaveCount(0);
       // And the attempt is still sitting there, having done nothing.
       expect(await page.evaluate((key) => window.localStorage.getItem(key), LOCAL_STORAGE_KEY)).toBe(

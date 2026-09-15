@@ -71,12 +71,44 @@ in this decision changed. `advanced_reports` still gates `/reports` and its
 panel, and the route-handler demonstration moved to `duplicate_detection` and the
 duplicate queue, which is still gated end to end.)
 
+(Phase 10 built §53's reports on `/reports` and narrowed what `advanced_reports`
+gates there — #127. The seam is unchanged and so is every rule above; what moved
+is the *subject*. `/reports` was a placeholder holding one gated panel, so "the
+capability is off" and "this page does not exist" were the same fact and the
+route answered 404. It is now the reports index, and §53's reports are split:
+the six that restate a figure §48's dashboard already shows are **core** and
+need only `org:report:read`, and the four that are analysis over the
+municipality's history or its record quality sit behind `advanced_reports`. The
+split is declared in `src/modules/reports/contract.ts` as a closed tuple and a
+`Record` indexed by it, so a report with no classification does not compile, and
+`src/app/api/reports/authorize.ts` is the one place a tier becomes a flag.
+
+Gating the whole index would have taken the core reports away from every tenant
+the rollout has not reached, which is the opposite of what this decision asks
+for. So `/reports` answers 200 for every tenant and the capability decides which
+*sections* are on it — the advanced reports, and the recent-activity panel,
+which #127 absorbed into the index rather than deleting precisely so
+`tests/e2e/feature-flag-gating.spec.ts` keeps a flag-gated subject to browse.
+"Absent rather than disabled" is unchanged and is still what that spec asserts:
+no heading, no markup, and the read behind the section never made. A surface
+that *is* wholly gated still answers 404 — §53's four advanced reports are each
+one, refused by `reportAvailable` in `src/app/reports/access.ts`, which is also
+where the page-asks-the-flag-first order still lives.
+
+The flag still grants nothing. `org:report:read` decides who may run any report,
+core or advanced, and an actor without it is refused identically with the
+capability on and off —
+`tests/integration/reports-residents-by-barangay.test.ts` asserts both halves.)
+
 The gated read is not cached. ADR-0004's scope key covers the tenant, the
 actor's role, their permissions and their scope — not the capability's state —
 so an entry written while the flag was on would outlive the write that turned it
 off and keep answering for a surface that no longer exists. `/reports` therefore
 reads with `no-store`, which is a cost paid on a summary panel rather than a
-correctness question left open.
+correctness question left open. (#127's report pages read with `no-store` too,
+for a different reason that is written down where it applies: a core report
+consults no flag, and what it is protecting is a figure somebody copies off the
+screen being the register's at the moment it was asked for.)
 
 Only evaluated values cross to the browser (§32). The one client component on
 the surface receives the events and the number §28's configuration named for
