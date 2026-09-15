@@ -1091,6 +1091,46 @@ describe("the entry is legible in the municipality's audit viewer (§46; #104)",
     });
   });
 
+  it("withholds §51's term from a reader who may not see contact details (§73)", async () => {
+    /*
+      The disclosure this field would otherwise open, and the reason it is the
+      one restricted key in the map. §51's search matches `normalized_phone`,
+      so a term can be a mobile number — and `RESIDENT_CONTACT_PERMISSION` says
+      seeing a number and confirming one by search are one disclosure.
+
+      The administrator holds that grant and searches by number. The municipal
+      employee holds `org:audit:read` and not the contact grant, which is
+      exactly §21.3's shape (`role-matrix.ts`), and must not be handed the
+      number out of the trail — the side door closed on the resident's page, on
+      §51's results, and by `WITHHELD` on every other entry here.
+    */
+    await asMunicipalAdmin();
+    await exportedFile("?q=09171234567&sex=FEMALE");
+
+    beginRequest(SAN_ROQUE_HOST, "/api/audit-logs");
+
+    const [asAdmin] = await viewerEntries(`?entityType=${REPORT_EXPORT_ENTITY_TYPE}`);
+
+    expect(
+      asAdmin!.changes.fields.find((field) => field.field === "filter.q")?.next,
+    ).toEqual({ kind: "TEXT", text: "09171234567" });
+
+    // The same entry, read by somebody §21.3 refuses contact details.
+    await asMunicipalEmployee({ permissions: [READ, EXPORT, AUDIT_READ] });
+    beginRequest(SAN_ROQUE_HOST, "/api/audit-logs");
+
+    const [asEmployee] = await viewerEntries(`?entityType=${REPORT_EXPORT_ENTITY_TYPE}`);
+
+    // Absent from the payload entirely rather than blanked: a reader who may
+    // not see it is not told there is something not to see (§73).
+    expect(asEmployee!.changes.fields.map((field) => field.field)).not.toContain("filter.q");
+    // And the rest of the entry still reaches them — the restriction is one
+    // field, not the entry.
+    expect(asEmployee!.changes.fields.map((field) => field.field)).toEqual(
+      expect.arrayContaining(["scope", "residentCount", "filter.sex"]),
+    );
+  });
+
   it("offers no subject link, because a release is an event and not a record", async () => {
     await asMunicipalAdmin();
     await exportedFile();

@@ -1924,6 +1924,24 @@ export async function* streamResidentExport(
  * criterion is that a failed export writes no *second* entry, not that it
  * writes none.
  *
+ * ## What it costs, and what does not yet measure it
+ *
+ * One statement, and it is §50's own total asked of the export's query — an
+ * index-only scan over the tenant's own entries on a vacuumed table (#81's
+ * partial index, `docs/runbooks/scale-proof.md`). It is paid **before the
+ * first byte**, which is the position the entry requires and also the position
+ * where a reader is waiting.
+ *
+ * **`tests/scale/resident-export-scale.test.ts` does not measure it.** That
+ * suite drives `streamResidentExport` and the route's encoder directly rather
+ * than the handler, so `EXPORT_MS` still budgets the pre-#132 path and a
+ * regression here would not fail it. The case worth watching is §51's term:
+ * the runbook records that a bulk load costs the `pg_trgm` indexes their place
+ * in the plan until the table is `VACUUM`ed, so a counted term-search on a
+ * freshly loaded table is a sequential scan paid before anything is sent.
+ * Extending the scale proof to the counted path is #132's own follow-up, noted
+ * here because this is where somebody will be standing when they wonder.
+ *
  * The count and the pages are separate statements and therefore separate
  * snapshots, which is the bounded inconsistency `streamResidentExport` already
  * accepts for the keyset walk itself — a registry that changes under a running

@@ -4,7 +4,7 @@ import {
   SEX_LABELS,
   residentFullName,
 } from "@/app/residents/labels";
-import { db } from "@/db/client";
+import type { SchemaDatabase } from "@/db/client";
 import type { ScopedRequestContext } from "@/lib/auth/tenant-request-context";
 import {
   csvDocumentStream,
@@ -222,11 +222,21 @@ export function residentExportCsvStream(
  * function's note is where the trade-off against an exact tally is argued, and
  * the header of this file is where it is summarised.
  *
- * The pooled `db` and no transaction: an export is a read (CODING_STANDARDS
- * 4.3), and there is no mutation for the entry to be atomic with.
+ * `db` is a parameter rather than the module client, for the reason
+ * `recordReportExport` takes one and the reason every other database call in
+ * this route takes one: `src/db/client.ts` makes the driver a choice, and a
+ * statement that reached the module-level client could not be driven over the
+ * `node-postgres` handle a test forces. The count and the audit row are the
+ * only two statements #132 adds to the export path, and neither should be the
+ * pair that cannot be.
+ *
+ * The caller passes the pooled one and opens no transaction: an export is a
+ * read (CODING_STANDARDS 4.3), and there is no mutation for the entry to be
+ * atomic with.
  */
 export async function auditedExport(
   context: ScopedRequestContext,
+  db: SchemaDatabase,
   query: ResidentListQuery,
   basis: ResidentClassificationBasis,
 ): Promise<void> {

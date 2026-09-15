@@ -146,7 +146,7 @@ export const GET = apiRoute(async (context, request) => {
     `auditedExport` composes the two; the route reads as one line because the
     ordering is the thing worth seeing here, not the shape of the record.
   */
-  await auditedExport(scoped, query, basis);
+  await auditedExport(scoped, db, query, basis);
 
   /*
     Awaited, and it is the *first page* that is awaited rather than the file:

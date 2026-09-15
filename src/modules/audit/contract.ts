@@ -1,6 +1,7 @@
 import type { OrganizationRole } from "@/lib/auth/scope";
 import type { OrganizationPermission } from "@/lib/authorization/permissions";
 import { DUPLICATE_SIGNALS } from "@/modules/duplicates/contract";
+import { RESIDENT_CONTACT_PERMISSION } from "@/modules/residents/contact";
 import type { ResidentField } from "@/modules/residents/contract";
 
 /**
@@ -448,7 +449,6 @@ const CIVIL_STATUS_VALUES = {
   DIVORCED: "Divorced",
 } as const satisfies Record<string, string>;
 
-/** §42's signals, for the weight each one carries (§42's tuning, #98). */
 /** §40's three classifications, as §52's filter names them (#75). */
 const AGE_GROUP_VALUES = {
   MINOR: "Minor",
@@ -468,6 +468,7 @@ const EXPORT_SCOPE_VALUES = {
   BARANGAY: "The exporter's own barangay",
 } as const satisfies Record<string, string>;
 
+/** §42's signals, for the weight each one carries (§42's tuning, #98). */
 const DUPLICATE_SIGNAL_VALUES = {
   NAME_EXACT: "identical names",
   NAME_SIMILAR: "very similar names",
@@ -804,13 +805,33 @@ export const AUDIT_ENTITIES: {
       "filter.updatedFrom": { label: "Updated on or after", kind: DATE },
       "filter.updatedTo": { label: "Updated on or before", kind: DATE },
       /**
-       * §51's term, as typed. A search term is resident data — it is usually
-       * somebody's name — and it is served without restriction for the reason
-       * `restrictedTo` gives above: every role holding `org:audit:read` also
-       * holds `org:resident:read`, so it is no more than the trail's readers
-       * are served on the resident's own page.
+       * §51's term, as typed — and **restricted**, which is the one field here
+       * that needs to be.
+       *
+       * A term is usually a name, and a name would be no more than every
+       * holder of `org:audit:read` is served on the resident's own page. But
+       * §51's search also matches `normalized_phone`, so a term can *be* a
+       * mobile number — and `RESIDENT_CONTACT_PERMISSION` says in as many
+       * words that **seeing a number and confirming one by search are one
+       * disclosure**. Recorded unrestricted, this field would undo that: a
+       * municipal administrator holds the contact grant and may search by
+       * number, a municipal employee holds `org:audit:read` and does *not*
+       * hold the contact grant, and the trail would hand the second the number
+       * the first typed — the side door §73 closes on the resident's page, on
+       * §51's results and, through `WITHHELD`, on every other entry here.
+       *
+       * The grant is the contact one rather than a term-shaped guess, because
+       * nothing at serialisation can tell a name from a number reliably and a
+       * rule that tried would be wrong in the direction that discloses. A
+       * reader without it is not shown that a term was used at all, which is
+       * `renderAuditChanges`'s treatment of every restricted field and the
+       * reason it drops them rather than blanking them.
        */
-      "filter.q": { label: "Search term", kind: TEXT },
+      "filter.q": {
+        label: "Search term",
+        kind: TEXT,
+        restrictedTo: RESIDENT_CONTACT_PERMISSION,
+      },
     },
   },
 };
