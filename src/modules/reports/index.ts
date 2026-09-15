@@ -25,7 +25,8 @@
  * - **`./suspect-date-of-birth.ts`** and **`./incomplete-address.ts`** — §41's
  *   two data-quality rules, pure and unit-tested, and the values the SQL in
  *   `./repository.ts` is built from rather than a second spelling of (#130).
- * - **`./duplicate-status.ts`** — §44's four stages and their labels, pure, so
+ * - **`./duplicate-status.ts`** — the stages this report can answer for and
+ *   their labels, pure, so
  *   the duplicates report's table can name a stage without the queue's
  *   repository behind it (#130).
  * - **`./csv.ts`** and **`./filename.ts`** — §54's encoding and naming (#128).

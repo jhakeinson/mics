@@ -157,9 +157,8 @@ const { suspectDateOfBirth, suspectDateOfBirthRule } = await import(
   "@/modules/reports/suspect-date-of-birth"
 );
 const { hasIncompleteAddress } = await import("@/modules/reports/incomplete-address");
-const { DEFAULT_REPORT_DUPLICATE_STATUSES } = await import(
-  "@/modules/reports/duplicate-status"
-);
+const { DEFAULT_REPORT_DUPLICATE_STATUSES, REPORT_DUPLICATE_STATUSES } =
+  await import("@/modules/reports/duplicate-status");
 /* §48's card is this function, and nothing else — so it is what the report's
    default is compared against, rather than a second number written here. */
 const { countPendingDuplicateCandidates } = await import("@/modules/duplicates");
@@ -578,6 +577,27 @@ async function writePopulation(): Promise<void> {
       street: "",
     },
     {
+      code: "RES-000010",
+      firstName: "Karla",
+      lastName: "Tan",
+      // Bagong Silang and not San Isidro, which the fixture keeps empty so the
+      // `LEFT JOIN` phantom-row claim below has a barangay with nobody in it.
+      barangayId: bagongSilang,
+      municipalityId: sanRoqueId,
+      createdAt: noonOn(longAgo),
+      updatedAt: noonOn(longAgo),
+      /*
+        An address of nothing but whitespace the *database's* bare `btrim` would
+        not strip: a tab, a newline and a pasted non-breaking space, which is
+        what a spreadsheet import leaves behind. `btrim(col)` with no character
+        set strips ASCII spaces only, so this row is what separates "the SQL and
+        the pure rule are one rule" from "they agree on the easy cases".
+      */
+      purokSitio: "\t",
+      houseNumber: "\u00a0",
+      street: "\n ",
+    },
+    {
       code: "RES-000003",
       firstName: "Cita",
       lastName: "Reyes",
@@ -701,10 +721,17 @@ async function writePopulation(): Promise<void> {
  * whose contents nothing in the request could have caused.
  */
 async function writeCandidates(): Promise<void> {
-  const [ana, ben, cita, dino, elsa] = await Promise.all(
-    ["RES-000001", "RES-000002", "RES-000003", "RES-000004", "RES-000005"].map(
-      (code) => residentIdWithCode(sanRoqueId, code),
-    ),
+  const [ana, ben, cita, dino, elsa, hana] = await Promise.all(
+    [
+      "RES-000001",
+      "RES-000002",
+      "RES-000003",
+      "RES-000004",
+      "RES-000005",
+      // §44's absorbed record: status `MERGED`, and therefore out of
+      // circulation, which is what makes the pair naming it unreachable.
+      "RES-000008",
+    ].map((code) => residentIdWithCode(sanRoqueId, code)),
   );
 
   await db.insert(duplicateCandidates).values([
@@ -719,6 +746,10 @@ async function writeCandidates(): Promise<void> {
     // Both in Poblacion, judged the other way: the resolved history, which is
     // out of the default and reachable by asking.
     pair(dino!, elsa!, "NOT_DUPLICATE", 71),
+    // A consolidated pair, naming the record a merge absorbed. It is here so
+    // the claim that this report cannot show a merged pair is made against a
+    // row that exists rather than against an empty table.
+    pair(ben!, hana!, "MERGED", 95),
   ]);
 }
 
@@ -1369,7 +1400,9 @@ describe("the candidate status is a report parameter (§44, §48, §53)", () => 
 describe("duplicate pairs are scoped through the existing pair predicate (§22.1, §44)", () => {
   it("shows a barangay reader only pairs both of whose records are theirs", async () => {
     await asBarangayOneEmployee();
-    const report = await duplicates("?status=PENDING&status=CONFIRMED_DUPLICATE&status=NOT_DUPLICATE&status=MERGED");
+    const report = await duplicates(
+      "?status=PENDING&status=CONFIRMED_DUPLICATE&status=NOT_DUPLICATE",
+    );
 
     // Of the four fixtures, two are Barangay 1 on both sides. The third
     // straddles Barangay 1 and Poblacion, and the fourth is Poblacion on both
@@ -1429,8 +1462,11 @@ describe("duplicate pairs are scoped through the existing pair predicate (§22.1
   });
 
   it("is empty, not failed, when nothing is at the stages asked for", async () => {
-    await asMunicipalEmployee();
-    const response = await read("potential-duplicates", "?status=MERGED");
+    // Every `NOT_DUPLICATE` pair is Poblacion's, so a Barangay 1 reader asking
+    // for the resolved history reaches none of them — an empty report about a
+    // register that has one.
+    await asBarangayOneEmployee();
+    const response = await read("potential-duplicates", "?status=NOT_DUPLICATE");
     const body = (await response.json()) as Body<{
       candidates: unknown[];
       total: number;
@@ -1441,6 +1477,60 @@ describe("duplicate pairs are scoped through the existing pair predicate (§22.1
     expect(body.error).toBeUndefined();
     expect(body.data!.candidates).toEqual([]);
     expect(body.data!.total).toBe(0);
+  });
+
+  it("does not offer a merged stage, because it could never answer one", async () => {
+    /*
+      The review queue's pair predicate — which this report reuses rather than
+      forking — requires both records to be in circulation, and a candidate
+      only reaches `MERGED` because one of its records was absorbed. So a
+      merged pair is structurally unreachable here, and a stage that always
+      answered "nothing is waiting to be assigned" about a municipality that
+      had consolidated pairs would be a control that lies. The fixture holds
+      such a pair, so this fails if the stage is ever offered again without the
+      predicate being dealt with.
+    */
+    const [merged] = await db
+      .select({ total: sql<number>`count(*)` })
+      .from(duplicateCandidates)
+      .where(
+        and(
+          eq(duplicateCandidates.municipalityId, sanRoqueId),
+          eq(duplicateCandidates.status, "MERGED"),
+        ),
+      );
+
+    expect(Number(merged!.total)).toBe(1);
+    expect([...REPORT_DUPLICATE_STATUSES]).not.toContain("MERGED");
+
+    await asMunicipalEmployee();
+    const all = await duplicates(
+      REPORT_DUPLICATE_STATUSES.map((status) => `status=${status}`).join("&"),
+    );
+
+    expect(all.candidates.every((candidate) => candidate.status !== "MERGED")).toBe(
+      true,
+    );
+  });
+
+  it("keeps the readable stages when one member of the set is not", async () => {
+    await asMunicipalEmployee();
+    const report = await duplicates("?status=NOT_DUPLICATE&status=MERGRD");
+
+    // The member is dropped and the readable one is kept, which is what makes
+    // this contract's forgiveness a *narrowing*. Enumerating the array instead
+    // would have failed the whole parse and fallen back to the default, showing
+    // the reader two stages they never asked for.
+    expect(report.statuses).toEqual(["NOT_DUPLICATE"]);
+    expect(report.total).toBe(1);
+  });
+
+  it("falls back to the default only when nothing in the set is readable", async () => {
+    await asMunicipalEmployee();
+    const ordinary = await duplicates();
+
+    await asMunicipalEmployee();
+    expect(await duplicates("?status=MERGRD&status=ALSO_NOT")).toEqual(ordinary);
   });
 });
 
@@ -1453,11 +1543,15 @@ describe("the data-quality report flags what its pure rules say it flags (§39, 
 
     // Barangay 1: Ben has a null purok, a whitespace house number and an empty
     // street — nothing locating him below the barangay, which is the rule.
-    // Poblacion: Elsa has three nulls. Nobody else, because each of the three
+    // Poblacion: Elsa has three nulls. Bagong Silang: Karla has three columns
+    // of whitespace the database's bare `btrim` would not have stripped — the
+    // row that separates the two halves of the rule agreeing from them merely
+    // agreeing on the easy cases. Nobody else, because each of the three
     // columns is optional by intent and a record carrying one of them is
     // located.
     expect(byId.get(barangayOne)!.incompleteAddress).toBe(1);
     expect(byId.get(poblacion)!.incompleteAddress).toBe(1);
+    expect(byId.get(bagongSilang)!.incompleteAddress).toBe(1);
     expect(byId.get(sanIsidro)!.incompleteAddress).toBe(0);
   });
 
@@ -1588,7 +1682,8 @@ describe("the data-quality report flags what its pure rules say it flags (§39, 
     // no street" — all three are null on it — so a count written as
     // `count(*) filter (…)` would report one incomplete address in every empty
     // barangay. Counting `residents.id` instead skips the phantom whatever the
-    // filter says, and this is the row that proves it.
+    // filter says, and this is the row that proves it: a barangay the fixture
+    // gives nobody.
     const empty = entries.find((row) => row.barangayId === sanIsidro)!;
 
     expect(empty.incompleteAddress).toBe(0);

@@ -74,9 +74,10 @@ export type PotentialDuplicatesReport = DuplicateCandidatePage & {
  * check, no flag, and no write.
  *
  * The stages are **deduplicated and put back into §44's own order** before
- * they reach the query, so `?status=MERGED&status=PENDING&status=PENDING` and
- * `?status=PENDING&status=MERGED` are one request with one predicate and one
- * sentence on the screen. Ordering by the declared tuple rather than by
+ * they reach the query, so
+ * `?status=NOT_DUPLICATE&status=PENDING&status=PENDING` and
+ * `?status=PENDING&status=NOT_DUPLICATE` are one request with one predicate
+ * and one sentence on the screen. Ordering by the declared tuple rather than by
  * arrival also means the legend reads as a life cycle however the address was
  * written.
  *

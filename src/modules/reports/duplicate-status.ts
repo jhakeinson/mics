@@ -22,14 +22,34 @@ import { z } from "zod";
  */
 
 /**
- * §44's four stages, in the order a pair moves through them, so a control that
- * offers them reads as a life cycle rather than as an alphabet.
+ * The stages this report may be asked for, in the order a pair moves through
+ * them, so a control that offers them reads as a life cycle rather than as an
+ * alphabet.
+ *
+ * **Three of §44's four, and the absence of `MERGED` is a decision rather than
+ * an oversight.** The report reuses the review queue's predicate rather than
+ * writing a third one, and that predicate includes `pairInCirculation` — both
+ * of a pair's records still in the register. A candidate only *reaches*
+ * `MERGED` because one of its records was absorbed by a merge, which leaves
+ * that record at status `MERGED` and therefore out of circulation. So every
+ * merged candidate is structurally unreachable through this read, and offering
+ * the stage would be a control that always answers "nothing is waiting to be
+ * assigned" about a municipality that has consolidated hundreds of pairs —
+ * which is worse than not offering it, because the reader believes it.
+ *
+ * The alternative was to drop `pairInCirculation` for that one stage, and it
+ * was rejected: the queue's predicate is one predicate precisely so the set a
+ * reader can see and the set they can act on cannot drift, and a report is not
+ * a reason to fork it. A merge is also not duplicate *work* — it is work
+ * already done — so it belongs to §53's merge surface rather than to a report
+ * whose subject is the backlog. `tests/integration/reports-advanced.test.ts`
+ * pins the absence against a real merged candidate, so this stays true rather
+ * than merely being written down.
  */
 export const REPORT_DUPLICATE_STATUSES = [
   "PENDING",
   "CONFIRMED_DUPLICATE",
   "NOT_DUPLICATE",
-  "MERGED",
 ] as const;
 
 export type ReportDuplicateStatus = (typeof REPORT_DUPLICATE_STATUSES)[number];
@@ -41,8 +61,8 @@ export type ReportDuplicateStatus = (typeof REPORT_DUPLICATE_STATUSES)[number];
  * `PENDING` — nobody has looked at these — plus `CONFIRMED_DUPLICATE`, which is
  * a pair somebody has judged to be one person and nobody has consolidated yet
  * (#96). Both are work an administrator can assign, which is what "so
- * data-quality work can be assigned" asks for; `NOT_DUPLICATE` and `MERGED`
- * are the resolved history and are a reader's choice rather than a default.
+ * data-quality work can be assigned" asks for; `NOT_DUPLICATE` is the resolved
+ * history and is a reader's choice rather than a default.
  *
  * **"Unmerged `CONFIRMED_DUPLICATE`" needs no extra condition, and it is worth
  * saying why.** A merge moves the candidate's own status to `MERGED`
@@ -69,9 +89,12 @@ export const DEFAULT_REPORT_DUPLICATE_STATUSES = [
 /**
  * §44's stages in the reader's words.
  *
- * **A total record over the tuple**, so a fifth stage is a compile error here
- * rather than a badge showing a raw column value. Here rather than beside the
- * table for `DUPLICATE_SIGNAL_LABELS`' reason (`src/app/duplicates/labels.ts`):
+ * **A total record over the tuple**, so a stage added there is a compile error
+ * here rather than a badge showing a raw column value. There is no `MERGED`
+ * entry because there is no `MERGED` stage in the tuple — see it for why.
+ *
+ * Here rather than beside the table for `DUPLICATE_SIGNAL_LABELS`' reason
+ * (`src/app/duplicates/labels.ts`):
  * a stage spelled one way on §44's queue and another on §53's report would be
  * one screen explaining the other's rows wrongly.
  *
@@ -85,7 +108,6 @@ export const REPORT_DUPLICATE_STATUS_LABELS: {
   PENDING: "Awaiting review",
   CONFIRMED_DUPLICATE: "Confirmed, not yet merged",
   NOT_DUPLICATE: "Judged not a duplicate",
-  MERGED: "Merged",
 };
 
 /**
@@ -99,7 +121,8 @@ export const REPORT_DUPLICATE_STATUS_LABELS: {
  * the period silently. These are different failures and they get different
  * contracts.
  *
- * `status` repeats in the query string — `?status=PENDING&status=MERGED` — so
+ * `status` repeats in the query string — `?status=PENDING&status=NOT_DUPLICATE`
+ * — so
  * `getAll` is what a route reads it with. A single occurrence is accepted as a
  * bare string too, because that is what a hand-written link looks like.
  *
@@ -109,11 +132,35 @@ export const REPORT_DUPLICATE_STATUS_LABELS: {
  */
 export const REPORT_DUPLICATE_STATUS_FIELD = {
   status: z
-    .union([
-      z.enum(REPORT_DUPLICATE_STATUSES),
-      z.array(z.enum(REPORT_DUPLICATE_STATUSES)),
-    ])
-    .transform((value) => (Array.isArray(value) ? value : [value]))
+    .union([z.string(), z.array(z.string())])
+    .transform((value) =>
+      (Array.isArray(value) ? value : [value]).filter(isReportDuplicateStatus),
+    )
     .refine((value) => value.length > 0)
     .catch(() => [...DEFAULT_REPORT_DUPLICATE_STATUSES]),
 };
+
+const REPORT_DUPLICATE_STATUS_SET: ReadonlySet<string> = new Set(
+  REPORT_DUPLICATE_STATUSES,
+);
+
+/**
+ * Whether one value names a stage this report can answer for.
+ *
+ * **Filtering the members rather than enumerating the array is what makes the
+ * forgiveness above actually narrow.** A schema written as
+ * `z.array(z.enum(STATUSES))` fails on the *whole* array when any one member
+ * is unknown, so `?status=NOT_DUPLICATE&status=MERGRD` would discard the
+ * readable stage along with the typo and fall back to the default — which
+ * shows the reader two stages they never asked for. That is the silent
+ * widening this file's contract is supposed to be the safe side of, arriving
+ * by the back door. Filtering member by member keeps what was readable; only
+ * a set with nothing readable in it at all falls back.
+ *
+ * It is also what a stale link looks like now that `MERGED` is not an offered
+ * stage: `?status=MERGED` is dropped, and a reader who saved that address gets
+ * the default rather than an empty report claiming there is no duplicate work.
+ */
+function isReportDuplicateStatus(value: string): value is ReportDuplicateStatus {
+  return REPORT_DUPLICATE_STATUS_SET.has(value);
+}

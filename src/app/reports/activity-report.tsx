@@ -7,6 +7,7 @@ import { ApiErrorAlert } from "@/components/failure/api-error-alert";
 import { FailureState } from "@/components/failure/failure-state";
 import { serverApiFetch } from "@/lib/api/server-fetch";
 import { REPORTS, type ReportKey } from "@/modules/reports/contract";
+import { reportQuery } from "@/modules/reports/query-contract";
 import { reportWindowRequest, resolveReportWindow } from "@/modules/reports/window";
 
 import { reportPageAccess } from "./access";
@@ -98,15 +99,24 @@ export async function RegistryActivityReportPage({
       the correction is one edit — filled from §48's window, because the days
       the reader sent are the ones that will not parse and echoing them back
       would put an unusable value in a date input.
+
+      **The ordering survives the refusal**, which is why it is re-parsed here
+      rather than written out as the defaults. `reportQuery` is total and
+      shares its ordering group with `reportWindowQuery`, so it reads the same
+      two fields off the same address and cannot throw — a reader who was
+      sorting by name, mistyped a date and corrected it would otherwise get
+      their report back ordered by total, having changed nothing about the
+      sort. Restating `{ sort: "total", direction: "desc" }` would also have
+      been a second copy of `DEFAULT_REPORT_SORT`.
     */
-    const fallback = resolveReportWindow({ sort: "total", direction: "desc" });
+    const ordering = reportQuery.parse(params);
 
     return (
       <ReportFrame definition={definition}>
         <ReportWindowControls
           report={report}
-          window={fallback}
-          query={{ sort: "total", direction: "desc" }}
+          window={resolveReportWindow(ordering)}
+          query={ordering}
           chosen={false}
         />
         <ReportWindowRefusal invalid={request.invalid} />

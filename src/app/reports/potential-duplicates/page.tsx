@@ -116,36 +116,48 @@ export default async function PotentialDuplicatesReportPage({
       <StatusChoices chosen={query.status} />
 
       {report.ok ? (
-        report.data.candidates.length === 0 ? (
-          /*
-            No rows matched, said out loud (§53) and in this report's own terms.
-            An empty answer here is a genuinely good result — nobody has
-            duplicate work at the stages asked for — which is the opposite of
-            what the activity reports' empty state means, so it says so rather
-            than borrowing a generic sentence. A failure is the branch below and
-            carries §85's error object.
-          */
-          <p className="text-muted-foreground">
-            No candidate pairs are at these stages within your scope. Nothing is
-            waiting to be assigned.
-          </p>
-        ) : (
-          <>
+        <>
+          {report.data.candidates.length === 0 ? (
+            /*
+              Two different things, said differently, because they are two
+              different things — and conflating them is what let a stranded
+              page claim a cleared backlog.
+
+              `total === 0` is the empty report: nobody has duplicate work at
+              the stages asked for, which here is a genuinely good result and
+              the opposite of what the activity reports' empty state means.
+
+              `total > 0` with no rows on this page is a *window* past the end
+              — an old link, or colleagues having worked the backlog down since
+              it was shared. Saying "nothing is waiting" there would be the
+              report stating something false about a municipality with work
+              outstanding, so it says what actually happened and the navigation
+              below carries the way back.
+
+              A failure is the branch at the bottom and carries §85's error
+              object, so neither of these can be mistaken for one.
+            */
+            <p className="text-muted-foreground">
+              {report.data.total === 0
+                ? "No candidate pairs are at these stages within your scope. Nothing is waiting to be assigned."
+                : `Nothing on this page. There are ${report.data.total} pairs at these stages — use Previous to go back.`}
+            </p>
+          ) : (
             <DuplicatePairTable
               candidates={report.data.candidates}
               statuses={report.data.statuses}
               total={report.data.total}
             />
-            <Pagination
-              query={query}
-              statuses={report.data.statuses}
-              limit={report.data.limit}
-              offset={report.data.offset}
-              shown={report.data.candidates.length}
-              total={report.data.total}
-            />
-          </>
-        )
+          )}
+          <Pagination
+            query={query}
+            statuses={report.data.statuses}
+            limit={report.data.limit}
+            offset={report.data.offset}
+            shown={report.data.candidates.length}
+            total={report.data.total}
+          />
+        </>
       ) : (
         <ApiErrorAlert error={report.error} />
       )}
@@ -238,6 +250,9 @@ function Pagination({
   const first = offset + 1;
   const last = offset + shown;
 
+  // Nothing to navigate: one page holds the whole thing, or there is nothing
+  // to hold. A window *past* the end is deliberately not in this branch — that
+  // is the case with no rows and a Previous link, which is the only way back.
   if (offset === 0 && last >= total) {
     return null;
   }
@@ -256,7 +271,16 @@ function Pagination({
       className="flex flex-wrap items-center justify-between gap-4"
     >
       <p className="text-sm text-muted-foreground" role="status">
-        Showing {first}&ndash;{last} of {total}
+        {/*
+          The range is only spoken when this page has rows on it: a range
+          computed from an empty page reads backwards, which would be the
+          navigation saying something untrue about a page nobody was served.
+          `DuplicateQueuePagination` makes the same distinction for the same
+          reason.
+        */}
+        {shown === 0
+          ? `Nothing on this page, of ${total} at these stages`
+          : `Showing ${first}\u2013${last} of ${total}`}
       </p>
       <div className="flex gap-4 text-sm">
         {offset > 0 ? (

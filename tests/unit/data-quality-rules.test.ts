@@ -4,6 +4,7 @@ import { calendarDaysBefore } from "@/modules/residents/calendar";
 import {
   hasIncompleteAddress,
   INCOMPLETE_ADDRESS_LABEL,
+  isBlankAddressField,
   RESIDENT_ADDRESS_FIELDS,
 } from "@/modules/reports/incomplete-address";
 import {
@@ -172,6 +173,36 @@ describe("an incomplete address is a real emptiness", () => {
     expect(
       hasIncompleteAddress({ purokSitio: "", houseNumber: "   ", street: null }),
     ).toBe(true);
+  });
+
+  it.each([
+    ["nothing", ""],
+    ["a space", " "],
+    ["a tab", "\t"],
+    ["a newline", "\n"],
+    ["a non-breaking space", "\u00a0"],
+    ["a mixture", " \t\u00a0\n"],
+  ])("counts a column holding %s as saying nothing", (_name, value) => {
+    /*
+      The whitespace set is named rather than left to `String.prototype.trim`
+      because the SQL half is `btrim`, which strips ASCII spaces only unless it
+      is given a set. A tab or a pasted non-breaking space is what a spreadsheet
+      import leaves behind, and it is exactly the row this report exists to
+      find — so the two halves have to agree about it.
+      `tests/integration/reports-advanced.test.ts` asserts the database does.
+    */
+    expect(isBlankAddressField(value)).toBe(true);
+  });
+
+  it.each([["a digit", "7"], ["a letter", "a"], ["padded text", " 12 "]])(
+    "counts a column holding %s as locating the resident",
+    (_name, value) => {
+      expect(isBlankAddressField(value)).toBe(false);
+    },
+  );
+
+  it("counts a null column as saying nothing", () => {
+    expect(isBlankAddressField(null)).toBe(true);
   });
 
   it("states the rule in the reader's words", () => {

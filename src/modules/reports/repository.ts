@@ -9,6 +9,7 @@ import type { BarangayPopulation } from "@/modules/dashboard";
 import { residentDayRange, residentsInCirculation } from "@/modules/residents";
 
 import {
+  ADDRESS_BLANK_CHARACTERS,
   RESIDENT_ADDRESS_FIELDS,
   type ResidentAddressField,
 } from "./incomplete-address";
@@ -255,14 +256,25 @@ const ADDRESS_COLUMN: { readonly [F in ResidentAddressField]: PgColumn } = {
  * `and` across the three, mirroring the pure rule's `every`: an address is
  * incomplete when *none* of them locates the resident.
  *
- * `coalesce(btrim(col), '') = ''` is the null-and-blank test the pure rule
- * spells `(value ?? "").trim() === ""`. Not sargable, and deliberately — see
- * the aggregate's note on why this report reaches no index.
+ * **`btrim` is given its character set, and that is not decoration.** Bare
+ * `btrim(col)` strips ASCII spaces only, where `String.prototype.trim` strips
+ * tabs, newlines and `U+00A0` as well — so the two obvious spellings would
+ * disagree about a column holding a single tab, in exactly the imported rows a
+ * data-quality report exists to find. `ADDRESS_BLANK_CHARACTERS` is the set,
+ * declared once in the pure file and bound as a parameter here, so the two
+ * halves are one rule by construction rather than by resemblance.
+ *
+ * `coalesce(…, '') = ''` is the null half: `btrim(NULL, …)` is `NULL`, and a
+ * null column is a column that says nothing.
+ *
+ * Not sargable, and deliberately — see the aggregate's note on why this report
+ * reaches no index.
  */
 export function residentsWithIncompleteAddress(): SQL {
   return and(
     ...RESIDENT_ADDRESS_FIELDS.map(
-      (field) => sql`coalesce(btrim(${ADDRESS_COLUMN[field]}), '') = ''`,
+      (field) =>
+        sql`coalesce(btrim(${ADDRESS_COLUMN[field]}, ${ADDRESS_BLANK_CHARACTERS}), '') = ''`,
     ),
   )!;
 }

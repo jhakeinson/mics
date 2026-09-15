@@ -53,14 +53,43 @@ export type ResidentAddressFields = {
 };
 
 /**
+ * What counts as whitespace in an address column.
+ *
+ * **Written out rather than left to `String.prototype.trim`, and that is the
+ * point of the constant.** The SQL half of this rule is `btrim`
+ * (`./repository.ts`), and `btrim(col)` with no character set strips ASCII
+ * spaces *only* — not tabs, not newlines, not the non-breaking space a paste
+ * from a spreadsheet leaves behind. `.trim()` strips all of them. So the
+ * obvious pair of spellings is not one rule: a `house_number` holding a single
+ * tab would read as *located* to the database and *empty* to this function,
+ * and "one rule, two readers" would be false in exactly the rows a
+ * data-quality report exists to find — imported and legacy ones, since
+ * `optionalDetail` trims everything the application itself writes.
+ *
+ * Naming the set makes both halves read it. The characters are ASCII
+ * whitespace plus `U+00A0`, which is the one non-ASCII space that arrives in
+ * practice; a column holding some rarer Unicode separator reads as located by
+ * both, which is a bound the two agree on rather than a disagreement.
+ */
+export const ADDRESS_BLANK_CHARACTERS = " \t\n\r\f\v\u00a0";
+
+const BLANK_ADDRESS_FIELD = new RegExp(`^[${ADDRESS_BLANK_CHARACTERS}]*$`);
+
+/** Whether one column says nothing — null, empty, or only the characters
+ * above. The predicate `coalesce(btrim(col, …), '') = ''` is built to mean. */
+export function isBlankAddressField(value: string | null): boolean {
+  return BLANK_ADDRESS_FIELD.test(value ?? "");
+}
+
+/**
  * Whether this record says nothing about where below the barangay its resident
  * lives.
  *
  * `every` and not `some`, which is the file's whole argument in one operator.
  */
 export function hasIncompleteAddress(address: ResidentAddressFields): boolean {
-  return RESIDENT_ADDRESS_FIELDS.every(
-    (field) => (address[field] ?? "").trim() === "",
+  return RESIDENT_ADDRESS_FIELDS.every((field) =>
+    isBlankAddressField(address[field]),
   );
 }
 
