@@ -1,21 +1,32 @@
 /**
- * The reports module's public surface (PRD §53, §66).
+ * The reports module's public surface (PRD §53, §54, §66).
  *
- * Three things, and they are deliberately separate files:
+ * Five files, deliberately separate, and every one of them **pure**: none opens
+ * a database, and none imports drizzle or anything under `src/app`. That is
+ * what lets §53's classification and the whole of §54's format be unit-tested
+ * without a request (CODING_STANDARDS 8.1), and what lets the `"use client"`
+ * surfaces and the Playwright harness import a sibling directly rather than
+ * through this barrel, which re-exports readers that do reach the database
+ * (CODING_STANDARDS 6.6, `tests/unit/client-server-boundary.test.ts`).
  *
  * - **`./capability.ts`** — the flag §53's *advanced* reports are gated on and
- *   §28's parameters for the index's recent-activity panel. Pure, and imported
- *   directly by `tests/e2e/feature-flag-gating.spec.ts` rather than through
- *   this barrel, which would pull the repository and `pg` into the harness.
+ *   §28's parameters for the index's recent-activity panel. Imported directly
+ *   by `tests/e2e/feature-flag-gating.spec.ts` rather than through this barrel,
+ *   which would pull the repository and `pg` into the harness.
  * - **`./contract.ts`** — §53's ten reports, each classified core or advanced,
  *   as a closed tuple and a `Record` indexed by it. A report with no
- *   classification does not compile.
+ *   classification does not compile. `reportOffered` is the single availability
+ *   rule; nothing restates it.
  * - **`./query-contract.ts`** — what a report's address carries, as a total,
  *   per-field-forgiving zod contract with no field naming a tenant.
+ * - **`./csv.ts`** and **`./filename.ts`** — §54's encoding and naming (#128).
+ * - **`./resident-export.ts`** — which columns a caller's permissions earn them.
  *
  * Everything below is additive. A ticket that adds a report adds its reader
  * beside `./residents-by-barangay.ts` and appends an export here; it does not
- * restructure this file.
+ * restructure this file. The export machinery is likewise the seam #131's
+ * streaming producer and #132's audit write are added *around* rather than
+ * inside.
  */
 export {
   ADVANCED_REPORTS_FLAG,
@@ -54,3 +65,26 @@ export {
   residentsByBarangayReport,
   type BarangayPopulationReport,
 } from "./residents-by-barangay";
+
+/**
+ * §54's CSV, as much of it as a caller outside this module needs.
+ *
+ * `csvField` and the record separator are deliberately **not** here: they are
+ * `csvDocument`'s and `csvRecord`'s internals, and the two unit tests that
+ * assert the quoting rules import `./csv` directly, which is what a test of a
+ * file's internals should do. `csvRecord` *is* here because it is #131's seam —
+ * a streaming producer writes the mark, then the header record, then one record
+ * per row, and needs exactly these three.
+ */
+export { csvDocument, csvRecord, CSV_BOM, CSV_CONTENT_TYPE } from "./csv";
+/** `filenameSlug` likewise stays inside `./filename`: what a caller wants is a
+ * file name and the header that carries it, not the slug rule. */
+export { contentDispositionAttachment, exportFilename } from "./filename";
+export {
+  residentExportCells,
+  residentExportColumns,
+  residentExportHeader,
+  RESIDENT_EXPORT_COLUMNS,
+  type ResidentExportColumn,
+  type ResidentExportRecord,
+} from "./resident-export";

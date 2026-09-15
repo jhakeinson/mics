@@ -86,6 +86,7 @@ export {
 } from "./threshold-administration";
 export type { ResidentClassificationBasis } from "./classification";
 export {
+  exportResidents,
   findResident,
   findResidentOrSurvivor,
   listResidents,
@@ -93,8 +94,10 @@ export {
   residentsArchived,
   residentsBornWithin,
   residentsInCirculation,
+  MAX_RESIDENT_EXPORT_ROWS,
   type CivilStatus,
   type ResidentArchival,
+  type ResidentExportRow,
   type ResidentListRow,
   type ResidentPage,
   type ResidentRecord,

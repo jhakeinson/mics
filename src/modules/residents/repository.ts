@@ -13,7 +13,7 @@ import {
   sql,
   type SQL,
 } from "drizzle-orm";
-import { alias, type PgColumn } from "drizzle-orm/pg-core";
+import { alias, type PgColumn, type SelectedFields } from "drizzle-orm/pg-core";
 
 import type { SchemaDatabase } from "@/db/client";
 import {
@@ -31,6 +31,7 @@ import {
   type ResidentStatus,
 } from "@/db/schema";
 import { actorScoped, tenantOwned } from "@/db/tenant-scope";
+import { AppError } from "@/lib/errors/app-error";
 import { hasPermission } from "@/lib/authorization/permissions";
 import type {
   BarangayScopedRequestContext,
@@ -629,7 +630,7 @@ function residentMatching(search: ResidentSearch): SQL {
      * `0917-123-4567` and `9171234567` are one person's one number however
      * the clerk typed it (ADR-0007, §51's "reasonable formatting
      * differences"). Reaching this case at all is a permission: see
-     * `mobileNumberSearchable`.
+     * `mobileNumberPermitted`.
      */
     case "MOBILE_NUMBER":
       return eq(residents.normalizedPhone, search.normalizedPhone);
@@ -699,8 +700,17 @@ function nameSimilar(normalizedName: string): SQL {
 }
 
 /**
- * Whether a term that looks like a mobile number reaches the column, for this
- * caller (§51, §21.3; #78).
+ * Whether this caller may reach the mobile number at all (§51, §54, §21.3;
+ * #78, #128).
+ *
+ * Named for the grant rather than for either use, because it decides two: §51's
+ * term reaches the column only for a caller who holds it (`listResidents`), and
+ * §54's export selects the column only for the same caller (`exportResidents`)
+ * — a reader without it is answered a literal `null` and the number never
+ * leaves the database. One predicate, because seeing a number and confirming
+ * one by search are the same disclosure; a name saying only "searchable" would
+ * read as a search-only rule at the call site where it decides what is
+ * disclosed.
  *
  * Asked here rather than taken from the boundary, exactly as §82's page-size
  * ceiling is re-applied below: which columns a term may reach is a property of
@@ -710,7 +720,7 @@ function nameSimilar(normalizedName: string): SQL {
  * spelling of it — because seeing a number and confirming one by search are
  * the same disclosure.
  */
-function mobileNumberSearchable(context: ScopedRequestContext): boolean {
+function mobileNumberPermitted(context: ScopedRequestContext): boolean {
   return hasPermission(context, RESIDENT_CONTACT_PERMISSION);
 }
 
@@ -1107,6 +1117,98 @@ export type ResidentPage = {
 };
 
 /**
+ * What a registry query selects and in what order — the `where` and the
+ * `ORDER BY`, built once and read by both §50's page and §54's export (#77,
+ * #78, #79, #128).
+ *
+ * **One function rather than two that agree**, and that is the whole of what
+ * makes "the rows in the file are the rows on the screen, in the same order" a
+ * structural claim instead of a pair of implementations to keep in step. The
+ * export cannot acquire a filter the list does not apply, cannot lose one the
+ * list does apply, and cannot be ordered differently — because there is
+ * nothing separate to change. A second copy of this would drift the first time
+ * §52 grows a filter, and the symptom would be a file quietly holding rows the
+ * reader was not looking at.
+ *
+ * `actorScoped` is still the outermost thing here, so every argument about the
+ * tenant and the actor's barangay carries unchanged to the export: the
+ * predicate is applied from the context before any of the caller's conditions,
+ * and `ResidentListQuery` has no field naming a municipality or a scope (§14,
+ * §22.1, §61, CODING_STANDARDS 1.1, 1.2). An export is not a wider read than a
+ * list; it is the same read, written to a file.
+ */
+type ResidentSelection = {
+  readonly where: SQL;
+  readonly order: SQL[];
+};
+
+function residentSelection(
+  context: ScopedRequestContext,
+  query: ResidentListQuery,
+  basis: ResidentClassificationBasis,
+): ResidentSelection {
+  /*
+    §51's term, read once and used twice — by the predicate and by the order.
+    Once, because the classification is a guess about what the caller meant
+    ("is this a phone number or a name?") and two readings of it could disagree
+    about which column the answer came from and which column it was ordered by.
+
+    `undefined` when there is no term, which is the whole registry: the address
+    carries no `q`, or carried one this endpoint cannot use (see the contract).
+  */
+  const search =
+    query.q === undefined
+      ? undefined
+      : parseResidentSearch(query.q, {
+          mayMatchMobileNumber: mobileNumberPermitted(context),
+        });
+
+  return {
+    where: actorScoped(
+      context,
+      residents,
+      // One more condition and nothing else, which is what makes "a term never
+      // widens the row set" structural rather than something to check: the
+      // tenant and the actor's barangay were applied before it and cannot be
+      // removed by it (§52, §61, CODING_STANDARDS 1.2).
+      search === undefined ? undefined : residentMatching(search),
+      // §52's filters, likewise: further conditions and nothing else, so the
+      // tenant and the actor's barangay survive every one of them (#79).
+      ...residentFilters(context, query, basis),
+    ),
+    order: residentOrder(query, search),
+  };
+}
+
+/**
+ * The registry's rows, as every read of §50's table starts them: the columns
+ * asked for, from `residents`, with the barangay joined on (#128).
+ *
+ * Extracted for `residentSelection`'s reason, one level up. The predicate and
+ * the order are shared so the page and §54's file cannot disagree about *which*
+ * residents; this is shared so they cannot disagree about *what a resident row
+ * is* either. An inner join in one and a left join in the other would be two
+ * different row sets from two identical-looking `where` clauses — a divergence
+ * no filter test would catch, because both would still apply every filter.
+ *
+ * **Inner, as `findResident`'s is, and for the same reason:**
+ * `residents.barangay_id` is `notNull` and references a barangay of the same
+ * municipality, so a resident with no barangay is not a row this table can
+ * hold. The join names the barangay and gives `sort=barangay` a column to order
+ * by; it narrows nothing.
+ *
+ * The columns are the caller's because the two reads want different ones —
+ * §50's page has no contact detail on it and §54's file may — and that is the
+ * one axis on which they are *supposed* to differ.
+ */
+function residentRows<Columns extends SelectedFields>(db: SchemaDatabase, columns: Columns) {
+  return db
+    .select(columns)
+    .from(residents)
+    .innerJoin(barangays, eq(barangays.id, residents.barangayId));
+}
+
+/**
  * The tenant's residents, within the actor's scope, searched, ordered and
  * paged (§50, §51, §61, §82).
  *
@@ -1180,33 +1282,10 @@ export async function listResidents(
    */
   basis: ResidentClassificationBasis,
 ): Promise<ResidentPage> {
-  /*
-    §51's term, read once and used twice — by the predicate and by the order.
-    Once, because the classification is a guess about what the caller meant
-    ("is this a phone number or a name?") and two readings of it could disagree
-    about which column the answer came from and which column it was ordered by.
-
-    `undefined` when there is no term, which is the whole registry: the address
-    carries no `q`, or carried one this endpoint cannot use (see the contract).
-  */
-  const search =
-    query.q === undefined
-      ? undefined
-      : parseResidentSearch(query.q, {
-          mayMatchMobileNumber: mobileNumberSearchable(context),
-        });
-  const where = actorScoped(
-    context,
-    residents,
-    // One more condition and nothing else, which is what makes "a term never
-    // widens the row set" structural rather than something to check: the
-    // tenant and the actor's barangay were applied before it and cannot be
-    // removed by it (§52, §61, CODING_STANDARDS 1.2).
-    search === undefined ? undefined : residentMatching(search),
-    // §52's filters, likewise: further conditions and nothing else, so the
-    // tenant and the actor's barangay survive every one of them (#79).
-    ...residentFilters(context, query, basis),
-  );
+  // The predicate and the order, built by the function `exportResidents` calls
+  // too — which is what makes §54's file and this page the same rows in the
+  // same sequence rather than two spellings that agree today (#128).
+  const { where, order } = residentSelection(context, query, basis);
   // Re-applied rather than trusted from the boundary, as `listMunicipalityUsers`
   // re-applies it: §82's ceiling is a property of the query, not of the
   // request, so a caller that reached this function by another road is bounded
@@ -1214,18 +1293,13 @@ export async function listResidents(
   const limit = Math.min(query.limit, MAX_RESIDENT_PAGE_SIZE);
 
   const [rows, [counted]] = await Promise.all([
-    db
-      .select(LIST_COLUMNS)
-      .from(residents)
-      // Inner, as `findResident`'s is, and for the same reason:
-      // `residents.barangay_id` is `notNull` and references a barangay of the
-      // same municipality, so a resident with no barangay is not a row this
-      // table can hold.
-      .innerJoin(barangays, eq(barangays.id, residents.barangayId))
+    residentRows(db, LIST_COLUMNS)
       .where(where)
-      .orderBy(...residentOrder(query, search))
+      .orderBy(...order)
       .limit(limit)
       .offset(query.offset),
+    // No join and no order: the join exists to name the barangay and to order
+    // by its name, and both are properties of a row rather than of the set.
     db.select({ total: count() }).from(residents).where(where),
   ]);
 
@@ -1235,6 +1309,179 @@ export async function listResidents(
     limit,
     offset: query.offset,
   };
+}
+
+/**
+ * §82's ceiling on one *file*, which is not §82's ceiling on one page.
+ *
+ * `MAX_RESIDENT_PAGE_SIZE` bounds a screen; this bounds what the process is
+ * willing to hold in memory at once while `csvDocument` assembles a string
+ * (see `exportResidents`). It is set well above §82's stated scale — ten
+ * thousand residents in one municipality — so an ordinary whole-registry
+ * export is nowhere near it, and a city large enough to reach it is told so
+ * rather than served a file that is quietly missing people.
+ *
+ * **Reaching it is a refusal and never a truncation**, and that is the
+ * decision worth recording. A CSV is read as a complete answer: somebody
+ * counts the rows, sums a column, and files the number. A file silently
+ * holding the first fifty thousand of sixty thousand residents is a wrong
+ * number nobody can detect from the file itself, which is strictly worse than
+ * a message telling the reader to narrow their filters.
+ *
+ * **#131 is what removes it.** A streaming producer writes each record to the
+ * response as the cursor yields it and never holds the set, so the ceiling
+ * stops being a property of the answer and becomes a property of how long the
+ * reader is willing to wait. It is a ceiling on *this* implementation rather
+ * than on the export.
+ */
+export const MAX_RESIDENT_EXPORT_ROWS = 50_000;
+
+/**
+ * A resident as §54's file holds one: §50's list row, and the contact detail
+ * only some readers may have (#128).
+ *
+ * `ResidentListRow` extended rather than restated, so a column added to §50's
+ * table is a column the export gains — the two are the same seven columns by
+ * construction, which is what "exactly what they were looking at" means at the
+ * level of the row (§50, §54).
+ *
+ * `mobileNumber` is `null` for a caller who may not read it *and* for a
+ * resident who has none. The file tells those apart in the only place where it
+ * matters and where a reader can act on it: the column is absent from the
+ * header entirely for the first (`residentExportColumns` in
+ * `@/modules/reports`), so a `null` that reaches a cell can only ever be the
+ * second.
+ */
+export type ResidentExportRow = ResidentListRow & {
+  readonly mobileNumber: string | null;
+};
+
+/**
+ * Every resident §50's list would show this caller for this query, for §54's
+ * file (#128).
+ *
+ * ## It is the list's row set, not a wider one
+ *
+ * The predicate and the order are `residentSelection`'s — the same function
+ * `listResidents` calls, with the same context, the same `ResidentListQuery`
+ * and the same `ResidentClassificationBasis`. So §52's filters narrow it
+ * identically, §51's term narrows and orders it identically, the tenant
+ * predicate and the actor's barangay are applied before any of them, and §47's
+ * archived and §44's merged records are out of it through
+ * `residentLifecycle` — the registry's own lifecycle predicate, whose
+ * `residentsInCirculation` fragment `tests/unit/resident-circulation.test.ts`
+ * pins to the partial index a hand-written `status = 'ACTIVE'` would lose
+ * (#80, #81, #91).
+ *
+ * **Nothing in the request can widen it**, for exactly the reasons
+ * `listResidents` gives and one more of this function's own: an export that
+ * built its own `where` would be a second road to the same table, and the
+ * second road is where a tenant predicate gets forgotten. There is no second
+ * road.
+ *
+ * ## The window is dropped, deliberately, and that cannot widen anything
+ *
+ * `ResidentListQuery` carries `limit` and `offset` because it is the *list's*
+ * contract and the list is paged. §54 asks for a file of the whole filtered
+ * set — a person who filtered to two hundred residents and pressed *Export*
+ * means the two hundred, not the twenty they can see — so this function
+ * ignores both fields.
+ *
+ * Ignoring them is safe in the one direction that matters: `LIMIT` and
+ * `OFFSET` can only ever *remove* rows from a set the `WHERE` already decided,
+ * so dropping them cannot reach a row the predicate excluded. Every rule that
+ * governs *which* residents — the tenant, the actor's barangay, §52's filters,
+ * the lifecycle — is in `where` and is untouched. A caller who appends
+ * `?limit=100000` to the export's address is appending a field this function
+ * does not read, which is the same nothing that `?municipalityId=…` is to the
+ * contract (§14, §80).
+ *
+ * The contract is reused **unchanged** rather than forked into an
+ * export-shaped one without a window, and that is the point: a schema that
+ * differed from the list's by even one field would be the beginning of the two
+ * disagreeing about a filter.
+ *
+ * ## The whole set, in one statement
+ *
+ * One query and no batching, which is a decision rather than a first draft.
+ * Reads run on the pooled client and open no transaction
+ * (CODING_STANDARDS 4.3), and `neon-http` cannot open one in production
+ * anyway (`src/db/client.ts`) — so paging this read with `OFFSET` would be
+ * several statements at several instants, and a registration committed between
+ * two of them shifts a row across a page boundary and duplicates or drops it.
+ * A single statement is one snapshot and cannot do that. `MAX_RESIDENT_EXPORT_ROWS`
+ * is what keeps the snapshot a size the process can hold, and #131 — which
+ * owns making this stream — is what replaces both decisions with a server-side
+ * cursor.
+ *
+ * **This function is #131's seam.** Its signature is what a cursor-paged
+ * producer has to satisfy: the same four arguments in, resident rows out, in
+ * the list's order. Nothing above it — the RFC 4180 encoder, the byte-order
+ * mark, the header derived from §21.3, the file name — reads anything but a
+ * row, so replacing the body here leaves all of it alone.
+ *
+ * ## The contact detail is never selected for a caller who may not read it
+ *
+ * `mobileNumberPermitted` is the same question `maySeeMobileNumber` asks of a
+ * payload and the same constant §51's search reaches the column under —
+ * `RESIDENT_CONTACT_PERMISSION`, declared once in `./contact.ts`. A caller
+ * without it is answered a literal `null`, so the number does not leave the
+ * database, and `residentExportColumns` independently omits the heading (§73,
+ * CODING_STANDARDS 1.3, 1.6). Two mechanisms reading one grant, which is
+ * defence in depth rather than the parallel check CODING_STANDARDS 1.8
+ * forbids.
+ */
+export async function exportResidents(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+  query: ResidentListQuery,
+  basis: ResidentClassificationBasis,
+): Promise<readonly ResidentExportRow[]> {
+  const { where, order } = residentSelection(context, query, basis);
+
+  const rows = await residentRows(db, {
+    ...LIST_COLUMNS,
+    // A literal rather than an omitted key, so the row's shape is one shape
+    // whoever asks: a conditional column would make `ResidentExportRow` depend
+    // on a permission, and every caller would then have to narrow it.
+    mobileNumber: mobileNumberPermitted(context)
+      ? residents.mobileNumber
+      : sql<string | null>`null::text`,
+  })
+    .where(where)
+    .orderBy(...order)
+    // One past the ceiling, which is how the refusal below tells "exactly the
+    // ceiling" from "more than the ceiling" without a second counting query.
+    .limit(MAX_RESIDENT_EXPORT_ROWS + 1);
+
+  if (rows.length > MAX_RESIDENT_EXPORT_ROWS) {
+    // `fieldErrors` carries the only words the reader actually receives, and
+    // that is why this refusal uses it despite not standing over a form.
+    // `message` is always `ERROR_MESSAGES[code]` and `detail` never leaves the
+    // server (`lib/errors/map.ts`), so `VALIDATION_FAILED` on its own tells the
+    // reader "Some of the details you entered need correcting" — about a file
+    // they asked for by following a link, having entered nothing. That is a
+    // dead end: it names no cause and no correction.
+    //
+    // Keyed on `filters` rather than on a field of `residentListQuery`, because
+    // the correction genuinely is "narrow the filter controls" and there is no
+    // single parameter at fault — the *set* is too large, not any one value
+    // (§85, ADR-0015). §54's control is a plain navigation, so this body is
+    // rendered by the browser rather than by a form: one readable sentence is
+    // what a reader can act on, where the canned line alone is not.
+    //
+    // The ceiling is in the log as well, for whoever is diagnosing it rather
+    // than reading it (CODING_STANDARDS 7.1).
+    throw new AppError("VALIDATION_FAILED", {
+      detail: `An export matched more than ${MAX_RESIDENT_EXPORT_ROWS} residents`,
+      fieldErrors: {
+        filters: `This export would hold more than ${MAX_RESIDENT_EXPORT_ROWS.toLocaleString("en-PH")} residents. Narrow the filters and try again.`,
+      },
+      logFields: { refusalReason: "EXPORT_TOO_LARGE", ceiling: MAX_RESIDENT_EXPORT_ROWS },
+    });
+  }
+
+  return rows;
 }
 
 /**

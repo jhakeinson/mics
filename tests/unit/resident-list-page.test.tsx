@@ -43,6 +43,7 @@ const api = vi.hoisted(() => ({
 
 const gateCalls = vi.hoisted(() => [] as unknown[]);
 const reads = vi.hoisted(() => [] as { path: string; init: unknown }[]);
+const scopeKey = vi.hoisted(() => ({ value: "scopekey0000000000000000000000ab" as string | null }));
 
 vi.mock("@/modules/auth", () => ({ resolveRequestContext: () => session.resolve() }));
 
@@ -62,6 +63,13 @@ vi.mock("@/lib/api/server-fetch", () => ({
 
     return api.read();
   },
+  /**
+   * ADR-0004's key, which §54's export control mints so a browser can follow
+   * its link (#128). A fixed string: what the tests below assert is that the
+   * parameter is *there* and that nothing else joins it, not what it hashes to
+   * — `tests/unit/scope-key.test.ts` owns the hash.
+   */
+  currentScopeKey: () => Promise.resolve(scopeKey.value),
 }));
 
 /**
@@ -87,6 +95,9 @@ const CORRELATION_ID = "3f2504e0-4f89-41d3-9a0c-0305e82c3339";
 const READ = "org:resident:read";
 const CREATE = "org:resident:create";
 const UPDATE = "org:resident:update";
+/** §21.3's export grant — the municipal roles hold it and neither barangay
+ * role does (#128). */
+const EXPORT = "org:report:export";
 
 const BARANGAY_SCOPE: MaybeScope = { kind: "BARANGAY", barangayId: BARANGAY_ID };
 
@@ -202,6 +213,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   gateCalls.length = 0;
   reads.length = 0;
+  scopeKey.value = "scopekey0000000000000000000000ab";
 
   signedInWith([READ, CREATE, UPDATE]);
   capability(true);
@@ -818,5 +830,109 @@ describe("when the read fails", () => {
 
     expect(rendered).toContain("Something went wrong on our end.");
     expect(rendered).not.toContain("No residents have been registered yet");
+  });
+});
+
+/**
+ * §54's export control (#128).
+ *
+ * What a render can speak to, and it is most of the ticket's browser half: who
+ * is offered the control, what address it carries, and — the criterion that
+ * needs saying out loud — that **nothing about which columns the reader has
+ * hidden is in it**. The file the link produces is the integration suite's
+ * subject; the route refuses every caller independently either way (§63,
+ * CODING_STANDARDS 1.6).
+ */
+describe("§54's export control (#128)", () => {
+  const EXPORT_PATH = "/api/residents/export";
+
+  /** The control's address, or null when it was not rendered at all. */
+  function exportHref(rendered: string): URL | null {
+    const match = /href="(\/api\/residents\/export[^"]*)"/.exec(rendered);
+
+    return match === null
+      ? null
+      : new URL(match[1]!.replaceAll("&amp;", "&"), "http://sanroque.localhost");
+  }
+
+  it("offers it to a municipal employee, who holds the grant", async () => {
+    signedInWith([READ, EXPORT], { kind: "MUNICIPALITY" });
+
+    expect(await markup()).toContain("Export CSV");
+  });
+
+  it("does not offer it to a barangay employee, whom §21.3 does not grant it", async () => {
+    // The default fixture: `org:resident:read`, `create` and `update`, and no
+    // `org:report:export` — which is the matrix, not a rule invented here. The
+    // route refuses them independently (CODING_STANDARDS 1.6); hiding the
+    // control is the courtesy that stops an Export button always answering 403.
+    const rendered = await markup();
+
+    expect(rendered).not.toContain("Export CSV");
+    expect(exportHref(rendered)).toBeNull();
+  });
+
+  it("does not offer it to somebody holding the grant with no barangay assigned yet", async () => {
+    // CODING_STANDARDS 1.3: the permission without a scope reaches no rows, and
+    // `requireResidentExporter` refuses it — so the control would be a download
+    // that always fails (§56.1).
+    signedInWith([READ, EXPORT], null);
+
+    expect(await markup()).not.toContain("Export CSV");
+  });
+
+  it("carries the reader's filters, term and order, so the file is what is on screen", async () => {
+    signedInWith([READ, EXPORT], { kind: "MUNICIPALITY" });
+
+    const href = exportHref(
+      await markup({ q: "pena", ageGroup: "SENIOR", sex: "FEMALE", sort: "age", direction: "desc" }),
+    );
+
+    expect(href?.pathname).toBe(EXPORT_PATH);
+    expect(Object.fromEntries(href!.searchParams)).toMatchObject({
+      q: "pena",
+      ageGroup: "SENIOR",
+      sex: "FEMALE",
+      sort: "age",
+      direction: "desc",
+    });
+  });
+
+  it("carries ADR-0004's scope key, without which the route refuses the read", async () => {
+    signedInWith([READ, EXPORT], { kind: "MUNICIPALITY" });
+
+    expect(exportHref(await markup())?.searchParams.get("scopeKey")).toBe(
+      "scopekey0000000000000000000000ab",
+    );
+  });
+
+  it("renders nothing when the request resolved to no key to mint", async () => {
+    signedInWith([READ, EXPORT], { kind: "MUNICIPALITY" });
+    scopeKey.value = null;
+
+    expect(await markup()).not.toContain("Export CSV");
+  });
+
+  /**
+   * §50.1's own division, asserted at the seam: *"column visibility is client
+   * state and may stay in the browser; the row set must not."*
+   *
+   * A hand-edited address naming columns is not a parameter of anything — the
+   * contract does not name one, so zod strips it — and the control's href is
+   * built from the parsed query. So there is no shape of request in which a
+   * column choice reaches the export, and the file's columns are §21.3's
+   * (`tests/unit/resident-export-columns.test.ts`).
+   */
+  it("carries nothing about which columns the reader has hidden", async () => {
+    signedInWith([READ, EXPORT], { kind: "MUNICIPALITY" });
+
+    const href = exportHref(
+      await markup({ columns: "name", hiddenColumns: "age,sex", visibleColumns: "name" }),
+    );
+    const address = href!.toString();
+
+    expect(address).not.toContain("column");
+    expect(address).not.toContain("hidden");
+    expect(address).not.toContain("visible");
   });
 });
