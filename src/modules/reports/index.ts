@@ -49,12 +49,15 @@ export {
 } from "./contract";
 
 export {
+  breakdownRows,
   orderedReportRows,
+  reportOrderingRequested,
   reportQuery,
   DEFAULT_REPORT_SORT,
   DEFAULT_REPORT_SORT_DIRECTION,
   REPORT_SORTS,
   REPORT_SORT_DIRECTIONS,
+  type BreakdownRow,
   type ReportQuery,
   type ReportRow,
   type ReportSort,
@@ -65,6 +68,18 @@ export {
   residentsByBarangayReport,
   type BarangayPopulationReport,
 } from "./residents-by-barangay";
+
+/**
+ * §53's two per-barangay demographic reports (#129), beside the one they are
+ * the age-crossed form of. The aggregate underneath them is
+ * `@/modules/dashboard`'s, for the reason that module's barrel gives.
+ */
+export {
+  minorsByBarangayReport,
+  seniorCitizensByBarangayReport,
+  type BarangayAgeGroupEntry,
+  type BarangayAgeGroupReport,
+} from "./age-groups-by-barangay";
 
 /**
  * §54's CSV, as much of it as a caller outside this module needs.

@@ -39,6 +39,13 @@ import { z } from "zod";
  * it is what #130's date window should do to this one: a `REPORT_WINDOW`
  * constant and a spread, not a second schema.
  *
+ * **It holds the report's pure *shape* as well as its address**, which is what
+ * `ReportRow` and `orderedReportRows` already were and what #129's
+ * `breakdownRows` joins: turning a payload into the rows a table renders is the
+ * other half of "what a report is", it is pure, and it has to travel with the
+ * ordering it is handed to. A separate file would have put a function and the
+ * type it produces on opposite sides of an import for no gain.
+ *
  * Pure — zod and nothing else — so a `"use client"` control may import it
  * without pulling the repository in behind it (CODING_STANDARDS 6.6).
  */
@@ -96,10 +103,23 @@ const reportQueryFields = z.object({
 /**
  * One report's parameters, and **total**: no input makes this throw.
  *
- * Parsed twice per read, by the page and again by the route handler, exactly
- * as the registry's list is: the page parses so the links it renders are
- * addresses the route will answer, and the route parses so it is not relying
- * on a page having done so (CODING_STANDARDS 1.6).
+ * **Parsed by the page always, and by the route handler when the *payload* is
+ * ordered.** A report answering a list of rows — §53's three per-barangay
+ * reports — is parsed on both sides exactly as the registry's list is: the page
+ * parses so the links it renders are addresses the route will answer, and the
+ * route parses so it is not relying on a page having done so
+ * (CODING_STANDARDS 1.6).
+ *
+ * A report answering a **total record** over a closed value set — §53's three
+ * distributions — has no order on the wire to ask for. Its payload is keyed by
+ * the domain's values and every one of them is a key, which is the whole point
+ * of the shape (`ReportBreakdownPayload` in `src/app/api/reports/payload.ts`);
+ * ordering is what the *page* does to the rows it builds from that record, with
+ * `breakdownRows` and `orderedReportRows` below. So those three handlers
+ * deliberately do not parse, and their addresses carry no ordering — which is
+ * stated on each of them rather than left for a reader to notice. The address
+ * is still the state (§50.1): it is the *page's* address that carries the
+ * ordering, and that is the address a reader shares.
  */
 export const reportQuery = reportQueryFields.catch(() => reportQueryFields.parse({}));
 
@@ -162,4 +182,106 @@ export function orderedReportRows<Row extends ReportRow>(
 
     return by * ascending;
   });
+}
+
+/**
+ * One row of a report over a **closed** value set: the value itself, the words
+ * a person reads it as, and how many residents hold it (#129).
+ *
+ * `ReportRow` with the domain's own value carried beside the label, because a
+ * row of one of these reports links at the registry filtered to that value —
+ * and the filter is written in the column's vocabulary while the cell is
+ * written in a clerk's (`src/app/residents/labels.ts`,
+ * `src/app/dashboard/metric-links.ts`). Carrying only the label would leave the
+ * link to be rebuilt by matching a string back to a value, which is the drift
+ * `AGE_GROUP_LABELS` and its siblings exist to prevent.
+ */
+export type BreakdownRow<Value extends string> = ReportRow & {
+  readonly value: Value;
+};
+
+/**
+ * A distribution over a closed value set, as rows a table can render — **every
+ * declared value, including the ones nobody holds** (PRD §39, §40, §49, §53;
+ * #119, #129).
+ *
+ * **The walk is over the domain's tuple and never over the record's keys, and
+ * that is the whole function.** §49's aggregates answer with a *total record*
+ * over their column's declared values, so a civil status nobody holds is
+ * already `0` rather than absent — and `Object.entries` would preserve that,
+ * but only by accident: it would preserve whatever keys the record happened to
+ * carry. Driving from the tuple makes "every declared value is a row" a
+ * property of this function rather than of its input, so the report cannot
+ * quietly become a list of the values that happened to be non-zero however the
+ * payload is later reshaped. *Nobody here is widowed* and *nobody recorded it*
+ * are different facts, and a table of rows can only tell them apart if the row
+ * is there (`@/modules/dashboard` argues it where the aggregates are).
+ *
+ * **The tuple's order is the base order and it is total**, which is what
+ * `orderedReportRows` needs underneath it: §39's values and §40's groups are
+ * declared in a meaningful sequence — age order, and the order the register's
+ * own forms offer — so two rows the chosen sort cannot separate keep it, and
+ * two loads of one address cannot swap them.
+ *
+ * The labels are a parameter rather than read here, because they are the
+ * registry's vocabulary and live on the app side beside the forms that offer
+ * the same values; this file is pure and importable by a `"use client"` control
+ * (CODING_STANDARDS 6.6), and a copy of the words here would be where a report
+ * and the list it opens start calling a value two things (CODING_STANDARDS 9.3).
+ *
+ * Total over the value set in both arguments, so a value §39 or §40 grows is a
+ * compile error at every call site rather than a row that silently stops being
+ * listed.
+ */
+export function breakdownRows<Value extends string>(
+  values: readonly Value[],
+  counts: Readonly<Record<Value, number>>,
+  labels: Readonly<Record<Value, string>>,
+): BreakdownRow<Value>[] {
+  return values.map((value) => ({
+    value,
+    name: labels[value],
+    // `?? 0` although the type says the key is there: the promise this function
+    // makes is about the *rows*, and a record that lost a key — a reshaped
+    // payload, a response parsed from somewhere — must still render a zero
+    // rather than `NaN` in a table cell. The type is the first line of defence
+    // and this is what the guarantee rests on when it is bypassed.
+    total: counts[value] ?? 0,
+  }));
+}
+
+/**
+ * Whether a report's address actually asked for an ordering, or is the bare
+ * address a reader arrived at from the index (#129).
+ *
+ * **`reportQuery` cannot answer this and must not learn to.** It is total, so
+ * every parse yields a `sort` and a `direction`, and `?sort=total` is therefore
+ * indistinguishable from an address that named nothing. That totality is the
+ * property the whole contract is built on and is worth more than the
+ * distinction — so the distinction is drawn here instead, over the *raw*
+ * parameters, and only the surface that needs it asks.
+ *
+ * **Only the three distributions need it, and here is why.** A report over the
+ * barangays has a natural resting order — largest first, which is the question
+ * "which barangay has the most" and the order §48's own widget reads in — so
+ * `DEFAULT_REPORT_SORT` is right for it and there is nothing to detect. A
+ * report over a **closed value set** has a different resting order, and it is
+ * the order the domain declares: §40's groups run minor, adult, senior because
+ * that is age order, and §39's civil statuses run in the order the register's
+ * own forms offer them. Sorting those by count on arrival renders *Residents by
+ * age group* in count order, which is not what a reader who opened a report
+ * called "by age group" asked for — they asked for the age groups.
+ *
+ * So the bare address means the declared order, and every address a column
+ * header builds names its sort explicitly (`reportParams` writes both fields
+ * always, which is what makes that true). A shared link is therefore exactly
+ * the report the sender saw, ordered or not (§50.1, CODING_STANDARDS 6.5).
+ *
+ * Takes the raw search parameters rather than a parsed query, because "absent"
+ * is a fact about the address and is gone by the time it has been parsed.
+ */
+export function reportOrderingRequested(
+  params: Readonly<Record<string, string | string[] | undefined>>,
+): boolean {
+  return params.sort !== undefined || params.direction !== undefined;
 }
