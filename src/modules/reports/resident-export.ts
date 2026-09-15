@@ -42,7 +42,7 @@ import { RESIDENT_CONTACT_PERMISSION } from "@/modules/residents/contact";
  * a fact about somebody's access.
  *
  * The repository refuses to *select* the column for the same caller
- * (`exportResidents`), so the value never leaves the database either. Two
+ * (`streamResidentExport`), so the value never leaves the database either. Two
  * mechanisms, one constant: both read `RESIDENT_CONTACT_PERMISSION` from
  * `@/modules/residents/contact`, which is the single spelling of the grant
  * (CODING_STANDARDS 1.3).

@@ -20,10 +20,10 @@ pnpm test:scale
 workflows do not pick it up, and `tests/unit/scale-suite-boundary.test.ts`
 fails if that ever stops being true.
 
-`pnpm test:scale` runs **four** files, and the registry's proof is only the
+`pnpm test:scale` runs **five** files, and the registry's proof is only the
 first of them. §46's audit trail has two — the per-entity history (#105) and
-the filters (#107) — and §48's dashboard has one (#124). Each is described in
-its own section below:
+the filters (#107) — §48's dashboard has one (#124), and §54's export has one
+(#131). Each is described in its own section below:
 
 | File | Section |
 | --- | --- |
@@ -31,6 +31,7 @@ its own section below:
 | `audit-history-scale.test.ts` | [The audit trail's per-entity history](#the-audit-trails-per-entity-history-105) |
 | `audit-filter-scale.test.ts` | [The audit trail's filters](#the-audit-trails-filters-107) |
 | `dashboard-scale.test.ts` | [The dashboard's aggregates](#the-dashboards-aggregates-124-125) |
+| `resident-export-scale.test.ts` | [The registry export](#the-registry-export-131) |
 
 Run one on its own with a filter — `pnpm test:scale dashboard`.
 
@@ -994,6 +995,226 @@ argument true.
 is unchanged: the fixture ends with `VACUUM ANALYZE` for that reason, and so
 must any bulk load of a real register.
 
+## The registry export (#131)
+
+`tests/scale/resident-export-scale.test.ts`. §54's export of a municipality's
+whole filtered registry, at the same 10,000 residents the registry proof uses
+and with the same 5,000 outside the tenant.
+
+### What changed, and why this proof exists
+
+#128 built the export as **one statement and one string**: every matching
+resident read into an array, projected into an array of records, concatenated
+into a file, and only then answered. It bounded itself at
+`MAX_RESIDENT_EXPORT_ROWS = 50_000` because that is genuinely what a process
+can hold, and it refused rather than truncating when the bound was reached.
+
+#131 replaced the row source with a **keyset cursor**
+(`streamResidentExport`) and the response with a **`ReadableStream`**
+(`csvDocumentStream`). The ceiling is gone, because nothing holds the set. What
+had to be measured is that the replacement is the thing it claims to be:
+
+1. a municipality-wide export **completes**, and costs what a linear walk
+   costs rather than what `OFFSET` paging costs;
+2. **each page reaches an index**, and the page carrying a cursor reaches the
+   *same* index the first page does — which is what says the keyset arrived as
+   an index condition rather than as a filter;
+3. the paging walks **`residentLifecycle`'s own predicate**, not a clause
+   written in the export.
+
+### The plans, as measured
+
+Local Postgres 16 (`docker compose`, default `random_page_cost`), 15,000 rows,
+`RESIDENT_EXPORT_PAGE_SIZE` = 1,000. Page figures are `EXPLAIN (ANALYZE)`'s own
+`Execution Time` for one statement; the walk is the whole export — every
+statement, the driver, the row mapping and the generator — as a median of nine
+runs.
+
+**These are the suite's `OBSERVED` constants**, which are the worst of seven
+runs, and not a representative run — so a figure read here is the figure the
+budget is derived from. The suite prints its own measured table on every run,
+green or not, beside these.
+
+| Export | Rows | Statements | Whole walk | Page | Scan | Index | ms |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| municipality-wide | 9,613 | 10 | 59 ms | first | Index Scan | `residents_last_name_idx` | 2.6 |
+| municipality-wide | | | | cursor | Index Scan | `residents_last_name_idx` | 2.2 |
+| barangay-scoped | 2,478 | 3 | 14 ms | first | Bitmap/Index Scan | `residents_municipality_id_barangay_id_in_circulation_idx` | 4.0 |
+| barangay-scoped | | | | cursor | the same | the same | 2.3 |
+| §52 filtered (`sex`, `status`) | 4,823 | 5 | 29 ms | first | Index Scan | `residents_last_name_idx` | 2.8 |
+| §52 filtered | | | | cursor | the same | the same | 2.5 |
+
+Every plan also names `barangays_pkey`, which is the inner join
+`residentRows` makes to give the file a barangay name and `sort=barangay` a
+column to order by.
+
+**The headline is the third and fourth columns together.** Ten thousand
+residents leave the database in under 60 milliseconds across ten statements,
+and the process never holds more than one page. #128's export held all 9,613
+rows, then 9,613 records, then a megabyte of string, before the first byte
+moved.
+
+### The file, not only the rows: what per-record chunking costs
+
+`csvDocumentStream` enqueues **one chunk per resident**. That is what lets a
+slow row source deliver bytes as it produces them rather than a buffer at a
+time, and the obvious objection is that ten thousand residents is then ten
+thousand `TextEncoder.encode` calls and ten thousand enqueues. The suite
+measures it rather than arguing about it, by driving the export through the
+route's own projection (`residentExportCsvStream`) all the way to bytes:
+
+| | |
+| --- | --- |
+| chunks | 9,614 — one per resident, one for the mark and the header |
+| bytes | 791 KiB |
+| whole file | **83 ms** (rows alone: 59 ms) |
+
+So the projection, §40's per-row labels, RFC 4180 and the encoder together add
+about 24 ms to a ten-thousand-resident export — roughly 2.5 microseconds per
+resident. The per-record chunking is not what this export costs, and buffering
+it back up would buy a few milliseconds at the price of the property #131
+exists for. HTTP is not in the figure; that is not this suite's to measure.
+
+### Finding 1: a cursor-bearing page costs what the first page costs
+
+This is the measurement `OFFSET` paging cannot pass, and it is the reason the
+keyset was worth writing.
+
+| | first page | cursor page |
+| --- | --- | --- |
+| municipality-wide | 1.86 ms | 2.06 ms |
+| barangay-scoped | 3.26 ms | 2.26 ms |
+| filtered | 2.52 ms | 2.32 ms |
+
+With `LIMIT … OFFSET k` the database finds and discards `k` rows before
+answering, so the tenth page of a ten-page walk costs ten times the first and
+the export as a whole grows with the *square* of the registry — on a plan that
+still names an index, which is why a plan assertion alone would not have caught
+it.
+
+**What buys it is a redundant leading bound.** The keyset predicate proper is
+lexicographic — `last_name > $1 or (last_name = $1 and (first_name > $2 or
+(first_name = $2 and id > $3)))` — and PostgreSQL cannot use that as an index
+*condition*: it becomes a filter, the scan starts at the beginning of the
+tenant's entries, and page `k` skips its way past `k` pages' worth of index.
+`residentsAfterCursor` therefore also emits `last_name >= $1`, which is
+**implied** by the lexicographic condition and so removes no row, purely so the
+index has somewhere to start. The suite asserts the consequence rather than the
+clause: a cursor page must reach the same index and the same scan type as the
+first, and must not cost an order of magnitude more.
+
+A row-value comparison — `(last_name, first_name, id) > ($1, $2, $3)`, which
+PostgreSQL *does* turn into an index condition — is not available here.
+§50.1's descending sorts end with `id` ascending (`residentOrderTerms`), and a
+row comparison requires every term to run the same way.
+
+### Finding 2: the municipality-wide export is ordered into its plan, not filtered into it
+
+The whole-registry export reaches **`residents_last_name_idx`** and not #81's
+partial index, and that is correct rather than a regression. The predicate
+admits almost the entire tenant while the order is `last_name, first_name, id`,
+so walking the surname index in order and testing the tenant and the lifecycle
+from the heap beats finding the rows through a tenant index and sorting ten
+thousand of them. It is the same plan §50's *page* gets.
+
+The consequence is worth writing down because it bounds what this proof can
+claim: **a municipality-wide export would reach that index whatever its
+lifecycle clause said**, so it is not where a hand-written `status = 'ACTIVE'`
+would show up.
+
+### Finding 3: the barangay-scoped export is where the lifecycle predicate is load-bearing
+
+A barangay-scoped export's predicate is `actorScoped`'s tenant *and* barangay
+*and* `residentLifecycle`'s default arm — together, exactly the predicate
+`residents_municipality_id_barangay_id_in_circulation_idx` is partial on (#81,
+realigned by #91). That is narrow enough (2,478 of 15,000 rows) that the
+planner prefers finding the rows through it and sorting them. So this is the
+plan that depends on the export reaching the registry's own predicate, and an
+export that hand-wrote the lifecycle would show here as a different index or as
+none — answering the same residents, with nothing in the pull-request gate
+failing. That is #80's finding in the shape it can still take.
+
+It is also the half of #81's index that nothing else walks the whole of: the
+second column exists for a barangay-scoped reader, and §50's page of twenty
+never leaves the first thousand entries.
+
+**These plans are deliberately not asserted to be index-*only*.** The export
+selects §50's seven columns and §51's contact detail, none of which an index
+over `(municipality_id, barangay_id)` carries, so the heap is visited by
+definition — `heapFetchesOf` answers `null`, meaning no scan of `residents` was
+index-only at all. A *count* can be index-only and a *row read* cannot;
+demanding it of both is how an assertion ends up asking for something no plan
+can deliver. The registry proof's `Heap Fetches: 0` assertions are about
+counts, and they still are.
+
+### §54's export reports no total, so the `VACUUM` caveat does not bind it — yet
+
+Finding 2 of the registry proof — that an index-only count needs `VACUUM`
+rather than merely `ANALYZE`, because the visibility map is what makes a scan
+index-only — **does not apply to this export as it stands**, because the export
+reports no count. It walks rows and writes them; there is no `SELECT count(*)`
+anywhere on the path, and every plan above is a row read that visits the heap
+regardless.
+
+It becomes relevant the moment a total is reported before the rows, which is
+exactly what **#132** may want: an audit entry for an export wants a row count,
+and a streamed export does not know one until it has finished. If #132 counts
+up front, that count is §50's own — `listResidents`' total over the same
+predicate — and it is an index-only scan of
+`residents_municipality_id_barangay_id_in_circulation_idx` **only on a vacuumed
+table**. On a freshly bulk-loaded one it fetches a heap tuple per entry and the
+planner drops to a sequential scan of the whole table, which is finding 1 of the
+registry proof coming back. The registry proof's assertions are what would
+catch it; this paragraph is so that nobody has to rediscover why.
+
+The `pg_trgm` half of that finding applies here unchanged for a **searched**
+export: §51's term reaches the same two GIN indexes, and a bulk load costs them
+their place in the plan until the table is vacuumed. The fixture ends with
+`VACUUM ANALYZE` for that reason, and so must any bulk load of a real register.
+
+### The first page is read before the response exists, deliberately
+
+`openResidentExport` reads one page **inside the route handler** and hands back
+an iterable that replays it before walking the rest. That is one statement paid
+for before the first byte, and it is not an oversight in the streaming:
+`csvDocumentStream` enqueues the mark and the header when it is *constructed*,
+which is before any statement is sent and after `apiRoute`'s `catch` has gone
+out of scope — so a database failure on the very first page would otherwise
+reach the caller as **HTTP 200, `text/csv`, and a file holding only a header
+row**, byte-identical to the legitimate export of a filter that matched nobody.
+A consolidator would open it, see no residents, and file the number.
+
+So the shape is: the first of ten statements refuses with §85's JSON if it
+fails, and the other nine are read as the reader takes them. A failure on one
+of *those* truncates a file that already has residents in it, which a reader
+can see, and `apiDownload` logs it against the correlation id the response
+already carries (§86) — a streamed failure never reaches `reportFailure`, so
+without that the server would record a successful export.
+
+### What this proof deliberately does not claim
+
+**That the response's first byte leaves before the query finishes.** That is
+#131's other criterion and it is not a plan, so it is asserted where it is
+observable: `tests/unit/report-csv.test.ts` holds a row source open mid-file
+and reads bytes out of the stream while it is still producing, and
+`tests/integration/resident-export.test.ts` drives the real route over a
+fixture larger than two pages and compares the count of page statements sent at
+the moment the reader holds the first chunk against the count at the end. Both
+are orderings rather than durations, so neither is a timing on a shared
+machine.
+
+**That the paged rows are the unpaged rows.** Also not a plan.
+`tests/integration/resident-export.test.ts` asserts it directly, over every
+order §50.1 offers, by comparing a walk at a page size of one against the same
+function asked for a page larger than the set — which is one statement with no
+cursor, and therefore #128's read.
+
+**A page size.** `RESIDENT_EXPORT_PAGE_SIZE` is 1,000 and the suite reads it
+from the constant rather than pinning it. What the suite does assert is the
+consequence of changing it: the statement count is checked against the rows and
+the constant, so halving the page size shows up as a count rather than as a
+slightly slower run.
+
 ## When a run fails
 
 **A named index is missing from a plan.** Read the printed plan in the failure
@@ -1075,6 +1296,20 @@ plan by design: that is what an archived read does, and it is the one place
 table is not vacuumed: an index-only scan needs the visibility map, so a fresh
 bulk load shows heap fetches until `VACUUM` runs, which is finding 2 wearing a
 different hat.
+
+**A cursor-bearing page of the export costs much more than its first page, or
+reaches a different index.** The keyset has become a filter. The usual cause is
+the redundant leading bound in `residentsAfterCursor` having been removed as
+"implied" — it *is* implied, which is the point: it removes no row and exists
+solely so the index scan has a start condition. Without it the export still
+answers the right residents in the right order and grows with the square of the
+registry. The export proof's finding 1 is the measurement.
+
+**The export sends one statement instead of several, and the proof fails
+saying there is no cursor to measure.** Either `RESIDENT_EXPORT_PAGE_SIZE` has
+been raised above the population, or the generator stopped looping. The suite
+refuses to measure a walk it cannot see a second page of, rather than passing
+on a single statement that proves nothing about paging.
 
 **The search stops reaching the trigram indexes and the plan names a
 tenant composite instead.** Check what changed in
