@@ -9,7 +9,7 @@ import { serverApiFetch } from "@/lib/api/server-fetch";
 import { REPORTS } from "@/modules/reports/contract";
 import { reportQuery } from "@/modules/reports/query-contract";
 
-import { reportAvailable, reportsAccess } from "../access";
+import { reportPageAccess } from "../access";
 import { reportParams } from "../query";
 import { BarangayPopulationTable } from "./population-table";
 
@@ -28,9 +28,12 @@ export const metadata: Metadata = {
  * else:
  *
  * 1. Resolve the caller's standing once, through the module's shared
- *    `reportsAccess`, and 404 when there is no municipality to report on.
- * 2. Ask whether *this* report exists here — `reportAvailable`, which reads
- *    the tier declared in `@/modules/reports/contract`. This one is **core**,
+ *    `reportPageAccess`, naming which report this is, and 404 when there is no
+ *    municipality to report on.
+ * 2. Ask whether *this* report exists here — the same `reportOffered` predicate
+ *    the index lists from, over the tier declared in
+ *    `@/modules/reports/contract`, so the page and the index cannot disagree
+ *    about a report. This one is **core**,
  *    so it is there for every tenant and is reachable with `advanced_reports`
  *    off; an advanced report's page 404s for a municipality the rollout has
  *    not reached. The flag is asked before the permission here and after it in
@@ -76,9 +79,12 @@ export const metadata: Metadata = {
 export default async function ResidentsByBarangayReportPage({
   searchParams,
 }: PageProps<"/reports/residents-by-barangay">) {
-  const [access, params] = await Promise.all([reportsAccess(), searchParams]);
+  const [access, params] = await Promise.all([
+    reportPageAccess(REPORT.key),
+    searchParams,
+  ]);
 
-  if (access === null || !reportAvailable(access, REPORT.key)) {
+  if (access === null || !access.available) {
     notFound();
   }
 

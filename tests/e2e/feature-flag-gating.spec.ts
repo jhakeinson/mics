@@ -46,7 +46,7 @@ import {
  *
  * A surface that *is* wholly gated still answers 404, and §53's advanced
  * reports are each one — their own route behind their own tier, refused by
- * `reportAvailable` in `src/app/reports/access.ts`. The unit and integration
+ * `reportPageAccess` in `src/app/reports/access.ts`. The unit and integration
  * suites hold that; this file holds the browser half of the panel's absence.
  *
  * This is the only assertion in the suite that spans three origins in one

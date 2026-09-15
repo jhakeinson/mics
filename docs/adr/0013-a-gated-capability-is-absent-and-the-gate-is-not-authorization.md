@@ -92,7 +92,7 @@ which #127 absorbed into the index rather than deleting precisely so
 "Absent rather than disabled" is unchanged and is still what that spec asserts:
 no heading, no markup, and the read behind the section never made. A surface
 that *is* wholly gated still answers 404 — §53's four advanced reports are each
-one, refused by `reportAvailable` in `src/app/reports/access.ts`, which is also
+one, refused by `reportPageAccess` in `src/app/reports/access.ts`, which is also
 where the page-asks-the-flag-first order still lives.
 
 The flag still grants nothing. `org:report:read` decides who may run any report,

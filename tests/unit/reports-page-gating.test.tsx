@@ -38,7 +38,7 @@ import { ADVANCED_REPORTS_FLAG } from "@/modules/reports/capability";
  * still asserted here, on the thing that is actually gated. A page that *is*
  * wholly gated still answers 404 and is still proven to: §53's advanced
  * reports each have their own route behind their own tier
- * (`src/app/reports/access.ts`, `reportAvailable`), and the refusals that were
+ * (`src/app/reports/access.ts`, `reportPageAccess`), and the refusals that were
  * never about the flag — a hostname naming no municipality, a refused
  * session — still collapse into the same `notFound` below.
  *

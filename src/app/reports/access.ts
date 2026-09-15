@@ -12,7 +12,7 @@ import { availableFeature } from "@/modules/feature-flags";
 // (CODING_STANDARDS 6.6 is about the browser bundle; the reason is the same
 // one, and every file on this surface takes the same care).
 import { ADVANCED_REPORTS_FLAG, recentActivityLimit } from "@/modules/reports/capability";
-import { REPORTS, type ReportKey } from "@/modules/reports/contract";
+import { reportFlag, reportOffered, type ReportKey } from "@/modules/reports/contract";
 
 /**
  * What the reports surfaces ask of a caller (PRD §21.3, §28, §32, §33, §53,
@@ -84,9 +84,9 @@ export type ReportsAccess = {
  * your administrator" (§33, §63).
  *
  * **A report page one tier down keeps the old behaviour**, because there the
- * flag really is the whole question: `reportAvailable` below is what an
- * advanced report's page asks, and it answers `false` — and therefore 404 —
- * for a municipality the rollout has not reached.
+ * flag really is the whole question: `reportPageAccess` below is what a report
+ * page asks, and its `available` is `false` — and therefore 404 — for an
+ * advanced report in a municipality the rollout has not reached.
  *
  * Every other refusal collapses into the same `null`. A resolution that
  * refused, and a hostname that names no municipality, are a signed-in visitor
@@ -119,18 +119,75 @@ export async function reportsAccess(): Promise<ReportsAccess | null> {
 }
 
 /**
- * Whether one of §53's reports exists for this municipality, in this build.
+ * What one report's own page asks of a caller (§21.3, §22.1, §33, §53, §63).
  *
- * Two questions and one answer, which is what a page needs: a `null` path is
- * "§53 named it and no ticket has written it yet", and an advanced tier with
- * the capability off is "this municipality has not been given it". Neither is
- * a permission, and both read the same from outside — the report is not there.
- *
- * The enforcement is the endpoint's either way (§63, CODING_STANDARDS 1.6):
- * `requireReportReader` asks the same tier's flag, after the permission.
+ * `reportsAccess`' two useful halves for a page one tier down, and nothing
+ * else: the index needs every field of `ReportsAccess` because it renders
+ * every section, and a report's page needs exactly these two.
  */
-export function reportAvailable(access: ReportsAccess, key: ReportKey): boolean {
-  const report = REPORTS[key];
+export type ReportPageAccess = {
+  /** `mayReadReports`' pairing — the permission *and* a scope. */
+  readonly mayRead: boolean;
+  /**
+   * Whether this report exists for this municipality, in this build.
+   *
+   * Two questions and one answer, which is what a page needs: a `null` path is
+   * "§53 named it and no ticket has written it yet", and an advanced tier with
+   * the capability off is "this municipality has not been given it". Neither
+   * is a permission, and both read the same from outside — the report is not
+   * there.
+   */
+  readonly available: boolean;
+};
 
-  return report.path !== null && (report.tier === "CORE" || access.advanced);
+/**
+ * The caller's standing on one report's page, or `null` when there is no
+ * municipality to report on.
+ *
+ * **The availability rule is `reportOffered`'s and is not restated here**
+ * (`@/modules/reports/contract`). The index lists what `availableReports`
+ * returns and this asks that same predicate about one key, so a page cannot
+ * 404 for a report the index just offered, or render one it hid. A copy of
+ * `path !== null && (CORE || advanced)` lived here until the review of #127
+ * pointed out that nothing tested it and that #130's advanced report would
+ * rest its whole gate on the copy.
+ *
+ * **The capability is read only when the tier says there is a gate.**
+ * `reportFlag` is the same single tier-to-flag mapping
+ * `src/app/api/reports/authorize.ts` gates on, so the page and the endpoint
+ * cannot disagree about which flag a report is behind — and a *core* report's
+ * page performs no §29 read at all, rather than evaluating a capability whose
+ * answer it would discard. That matters beyond one page: §53's core reports
+ * are six of the ten, so this is the common path.
+ *
+ * The flag is asked before the permission here and after it in the route
+ * handler, and both orders are deliberate — a page is answering "is there a
+ * surface here at all", and the handler must never let a flag stand in for a
+ * permission (§33, CODING_STANDARDS 1.5). Enforcement is the endpoint's either
+ * way (§63, CODING_STANDARDS 1.6).
+ *
+ * Every other refusal collapses into the same `null`, for `reportsAccess`'
+ * reason (§15, CODING_STANDARDS 7.2).
+ */
+export async function reportPageAccess(
+  key: ReportKey,
+): Promise<ReportPageAccess | null> {
+  const resolution = await resolveRequestContext();
+
+  if (
+    resolution.kind !== "RESOLVED" ||
+    !isTenantRequestContext(resolution.context)
+  ) {
+    return null;
+  }
+
+  const { context } = resolution;
+  const flag = reportFlag(key);
+  const advanced =
+    flag === null ? false : (await availableFeature(context, flag)) !== null;
+
+  return {
+    mayRead: mayReadReports(context),
+    available: reportOffered(key, { advanced }),
+  };
 }

@@ -299,3 +299,29 @@ export function availableReports(options: {
       report.path !== null && (options.advanced || report.tier === "CORE"),
   );
 }
+
+/**
+ * Whether one named report is among the ones this reader is offered.
+ *
+ * **`availableReports`' own answer, narrowed to one key, rather than a second
+ * statement of the rule** — and that is the whole point of the function. The
+ * index renders the list and a report's page decides whether it is there at
+ * all, so the two have to agree about every key; derived this way they cannot
+ * disagree, because there is one predicate and the page reads the list the
+ * index rendered from. A hand-written `path !== null && (CORE || advanced)`
+ * beside the list was the drift this replaces: a third tier, or a change of
+ * mind about what a `null` path means, would have had to be remembered in two
+ * files, and the failure mode is silent — an index offering a report whose
+ * page 404s, or hiding one whose page renders.
+ *
+ * `advanced` is the capability, exactly as `availableReports` takes it, and is
+ * still not a permission (CODING_STANDARDS 1.5): whether the reader may run
+ * the report is `org:report:read`, asked separately by the page and again,
+ * independently, by the endpoint (§63, CODING_STANDARDS 1.6).
+ */
+export function reportOffered(
+  key: ReportKey,
+  options: { readonly advanced: boolean },
+): boolean {
+  return availableReports(options).some((report) => report.key === key);
+}

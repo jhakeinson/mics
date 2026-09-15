@@ -4,6 +4,7 @@ import { ADVANCED_REPORTS_FLAG } from "@/modules/reports/capability";
 import {
   availableReports,
   reportFlag,
+  reportOffered,
   REPORTS,
   REPORT_KEYS,
   REPORT_TIERS,
@@ -190,5 +191,68 @@ describe("what a reader is offered on the index", () => {
     // this list is not authorization.
     expect(with_).toEqual(expect.arrayContaining(without));
     expect(with_.length).toBeGreaterThanOrEqual(without.length);
+  });
+});
+
+/**
+ * `reportOffered` is what a report's own page 404s on
+ * (`reportPageAccess` in `src/app/reports/access.ts`), and the index lists
+ * from `availableReports`. They must answer the same question about every
+ * report, under both states of the capability — an index offering a report
+ * whose page 404s, or hiding one whose page renders, is the drift the review
+ * of #127 found when the page carried its own copy of the rule.
+ *
+ * Exhaustive rather than sampled: ten keys times two capability states is
+ * twenty cases, so there is no reason to test fewer.
+ */
+describe("the page and the index agree about every report", () => {
+  const CAPABILITY_STATES = [false, true];
+
+  it.each(CAPABILITY_STATES)(
+    "offers exactly what the index lists, with the capability %s",
+    (advanced) => {
+      const listed = availableReports({ advanced }).map((report) => report.key);
+
+      for (const key of REPORT_KEYS) {
+        expect(reportOffered(key, { advanced })).toBe(listed.includes(key));
+      }
+    },
+  );
+
+  it("never offers a report §53 named that no ticket has built", () => {
+    for (const key of REPORT_KEYS) {
+      if (REPORTS[key].path === null) {
+        expect(reportOffered(key, { advanced: true })).toBe(false);
+        expect(reportOffered(key, { advanced: false })).toBe(false);
+      }
+    }
+  });
+
+  it("offers a built core report with the capability off", () => {
+    // #127's acceptance criterion, as the page asks it: residents by barangay
+    // is reachable with `advanced_reports` off.
+    expect(reportOffered("residents-by-barangay", { advanced: false })).toBe(true);
+  });
+
+  it("withholds a built advanced report until the municipality has the capability", () => {
+    // Stated over the tier rather than over a key, because every advanced
+    // report's `path` is still `null` in this build — this is the assertion
+    // that will bite when #130 fills one in.
+    for (const key of REPORT_KEYS) {
+      const report = REPORTS[key];
+
+      if (report.tier === "ADVANCED" && report.path !== null) {
+        expect(reportOffered(key, { advanced: false })).toBe(false);
+        expect(reportOffered(key, { advanced: true })).toBe(true);
+      }
+    }
+  });
+
+  it("never offers more without the capability than with it", () => {
+    for (const key of REPORT_KEYS) {
+      if (reportOffered(key, { advanced: false })) {
+        expect(reportOffered(key, { advanced: true })).toBe(true);
+      }
+    }
   });
 });

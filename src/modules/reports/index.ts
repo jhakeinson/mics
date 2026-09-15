@@ -27,6 +27,7 @@ export {
 export {
   availableReports,
   reportFlag,
+  reportOffered,
   REPORT_KEYS,
   REPORT_TIERS,
   REPORTS,
