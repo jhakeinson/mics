@@ -59,6 +59,25 @@ export const AUDIT_ENTITY_TYPES = [
   "duplicate_candidate",
   "duplicate_scoring",
   "classification_thresholds",
+  /**
+   * §54's data releases — a file of the register leaving the platform (§64,
+   * §46; #132).
+   *
+   * A twelfth type rather than filing an export against `resident`, and the
+   * reason is what a reader of the trail asks. An export has **no single row
+   * behind it**: `entity_id` is null, which is the null `writeAuditLog` has
+   * always named "a bulk import, a report export". Filed against `resident` it
+   * would sit inside §46's resident history and inside the `resident` filter,
+   * so somebody asking "what happened to the people on my register" would be
+   * answered with events that happened to *nobody* — and a resident's own page
+   * would have to exclude it by hand.
+   *
+   * It is also the type that generalises. #133 exports the audit trail itself,
+   * which is not a resident at all; it adds `audit_trail.exported` against
+   * this same type and nothing else. One entity type, one action per exported
+   * subject, which is why the subject is on the action and not here.
+   */
+  "report_export",
 ] as const;
 
 export type AuditEntityType = (typeof AUDIT_ENTITY_TYPES)[number];
@@ -102,6 +121,12 @@ export const AUDIT_ACTIONS = [
   "duplicate_candidate.reviewed",
   "duplicate_scoring.updated",
   "classification_thresholds.updated",
+  /**
+   * The subject is `resident` and the entity type is `report_export`, which is
+   * the `user.invited` shape: the file is of residents, and the thing that
+   * exists at that moment is the release rather than any one of them.
+   */
+  "resident.exported",
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
@@ -424,6 +449,25 @@ const CIVIL_STATUS_VALUES = {
 } as const satisfies Record<string, string>;
 
 /** §42's signals, for the weight each one carries (§42's tuning, #98). */
+/** §40's three classifications, as §52's filter names them (#75). */
+const AGE_GROUP_VALUES = {
+  MINOR: "Minor",
+  ADULT: "Adult",
+  SENIOR: "Senior citizen",
+} as const satisfies Record<string, string>;
+
+/**
+ * What bounded an export's rows — the actor's own resolved scope (§22.1, §61).
+ *
+ * The *scope*, never the `barangayId` filter beside it: a barangay-scoped
+ * actor's file is their own barangay whatever they filtered by, because the
+ * repository applies the scope first and drops that filter entirely.
+ */
+const EXPORT_SCOPE_VALUES = {
+  MUNICIPALITY: "Every barangay in the municipality",
+  BARANGAY: "The exporter's own barangay",
+} as const satisfies Record<string, string>;
+
 const DUPLICATE_SIGNAL_VALUES = {
   NAME_EXACT: "identical names",
   NAME_SIMILAR: "very similar names",
@@ -689,6 +733,86 @@ export const AUDIT_ENTITIES: {
       seniorMinAge: { label: "Youngest age classified a senior citizen", kind: NUMBER },
     },
   },
+  /**
+   * §54's export, as the entry that accounts for it afterwards (§64, §46;
+   * #132).
+   *
+   * Three things and no record: **what bounded it** (`scope`), **how it was
+   * narrowed** (the `filter.` keys) and **how much left** (the count). There
+   * is deliberately no resident here — the entry accounts for a release, and a
+   * copy of the rows released would be the register a second time, in the one
+   * table that may never be edited.
+   *
+   * **Who** is not in this map because it is not a field: `actor_id` and
+   * `actor_role` are the row's own columns. **Where** likewise — the resolved
+   * barangay is `audit_logs.barangay_id`, which is §46's scope column and what
+   * the viewer's barangay filter reads, so `scope` below names the *mode* and
+   * does not restate the id beside it.
+   *
+   * The `filter.` prefix is `duplicate_scoring`'s `weight.` shape, and it earns
+   * its place here: it keeps §52's nine filters and §51's term visibly apart
+   * from the two facts that are not filters at all, in a `changed_fields` list
+   * a reader scans.
+   *
+   * These keys are recorded **as the caller's query was parsed**, which is why
+   * `filter.barangayId` can name a barangay the file is not of: a
+   * barangay-scoped actor's file is their own barangay whatever they asked
+   * for, because the repository applies the scope first and drops that filter.
+   * Recorded anyway rather than quietly dropped, because what an actor *asked
+   * for* is the fact an auditor is most likely to want and the one nothing
+   * else records; `scope` beside it is what the file was actually bounded by.
+   *
+   * The window is absent on purpose. §54's file is the whole filtered set and
+   * `streamResidentExport` reads neither `limit` nor `offset`, so recording
+   * them would claim a bound that did not apply.
+   */
+  report_export: {
+    entityType: "report_export",
+    label: "Report export",
+    fields: {
+      scope: { label: "Rows bounded to", kind: enumField(EXPORT_SCOPE_VALUES) },
+      /**
+       * **The size of the filtered set at the moment the export opened**, not
+       * a tally of rows the reader received — which no server ever observes.
+       *
+       * §46 wants the entry written before the first byte, because an export
+       * that fell over halfway is still a release of everything already sent.
+       * A streamed export does not know its length until it has finished, so
+       * the figure is counted first, over the identical predicate the file is
+       * walked with (`countResidentExport`). For an export that completes it
+       * equals the data rows in the file exactly; for a cancelled download it
+       * over-reports, which is the safe direction for a release trail. That
+       * function's own note is where the trade-off is argued.
+       */
+      residentCount: { label: "Residents in this export", kind: NUMBER },
+      "filter.barangayId": { label: "Filtered to barangay", kind: IDENTIFIER },
+      "filter.ageGroup": {
+        label: "Filtered to classification",
+        kind: enumField(AGE_GROUP_VALUES),
+      },
+      "filter.sex": { label: "Filtered to sex", kind: enumField(SEX_VALUES) },
+      "filter.civilStatus": {
+        label: "Filtered to civil status",
+        kind: enumField(CIVIL_STATUS_VALUES),
+      },
+      "filter.status": {
+        label: "Filtered to record status",
+        kind: enumField(RESIDENT_STATUS_VALUES),
+      },
+      "filter.registeredFrom": { label: "Registered on or after", kind: DATE },
+      "filter.registeredTo": { label: "Registered on or before", kind: DATE },
+      "filter.updatedFrom": { label: "Updated on or after", kind: DATE },
+      "filter.updatedTo": { label: "Updated on or before", kind: DATE },
+      /**
+       * §51's term, as typed. A search term is resident data — it is usually
+       * somebody's name — and it is served without restriction for the reason
+       * `restrictedTo` gives above: every role holding `org:audit:read` also
+       * holds `org:resident:read`, so it is no more than the trail's readers
+       * are served on the resident's own page.
+       */
+      "filter.q": { label: "Search term", kind: TEXT },
+    },
+  },
 };
 
 /**
@@ -880,6 +1004,24 @@ export const AUDIT_ACTION_PRESENTATIONS: {
     label: "Decided",
     summary: "A possible duplicate pair was decided.",
     creation: false,
+  },
+  /**
+   * §54's release of the register (§64, §46; #132).
+   *
+   * `creation: true`, and it is the right answer for the reason the flag
+   * exists rather than by analogy: an export has **no before**. Nothing
+   * changed, so a two-column diff would print "None" against every filter and
+   * invite a reader to look for a previous state that never existed. With it
+   * false the entry renders as one column of facts about the release, which is
+   * what it is (`RenderedAuditDiff.hasPrevious`).
+   */
+  "resident.exported": {
+    action: "resident.exported",
+    entityType: "report_export",
+    label: "Exported",
+    summary:
+      "A file of the register was exported, and these are the filters it was taken under and the number of residents it held.",
+    creation: true,
   },
   "duplicate_scoring.updated": {
     action: "duplicate_scoring.updated",

@@ -1867,6 +1867,85 @@ export async function* streamResidentExport(
 }
 
 /**
+ * **How many residents the export the next call opens will hold** (§54, §46;
+ * #132's count, over #131's set).
+ *
+ * ## It is the streamed set counted, not a set that resembles it
+ *
+ * The predicate is `residentSelection`'s, built from the same
+ * `ScopedRequestContext`, the same `ResidentListQuery` and the same
+ * `ResidentClassificationBasis` that `streamResidentExport` builds its own
+ * from — the *same function*, not a second spelling that agrees today. So
+ * §52's filters, §51's term, the tenant predicate, the actor's barangay and
+ * §47's and §44's lifecycle exclusions narrow the count exactly as they narrow
+ * the file, and a filter added to §52 lands in both on the same day. There is
+ * no second road to the table here either.
+ *
+ * `residentsInCirculation` and its partial index come with that predicate
+ * rather than being restated, so this count cannot be the place a
+ * hand-written `status = 'ACTIVE'` loses #81's index (#80, #91).
+ *
+ * **The window is dropped for the same reason the stream drops it**, and by
+ * the same argument: §54's file is the whole filtered set, `LIMIT` and
+ * `OFFSET` can only remove rows from a set the `WHERE` already decided, and
+ * neither is read here.
+ *
+ * No join and no order, exactly as `listResidents`'s total takes neither: the
+ * barangay join exists to name a barangay and to order by its name, and both
+ * are properties of a row rather than of the set. This is §50's own total
+ * asked of the export's query — an index-only scan on a vacuumed table, per
+ * `docs/runbooks/scale-proof.md`.
+ *
+ * ## What the number means, and where it stops being exact
+ *
+ * It is **the size of the filtered set at the moment the export opened**. That
+ * is what #132 records, and the honesty of the label depends on reading this
+ * paragraph rather than the field name.
+ *
+ * A streamed export cannot know how many rows it holds until it has sent them,
+ * and §46 wants the entry written *before* the first byte — an export that
+ * fell over halfway is still a release of everything already sent, and an
+ * entry written on success only is missing exactly when it is wanted. The two
+ * cannot both be satisfied exactly, and the deeper reason is that **the server
+ * never observes "rows received" at any instant**: a completed generator means
+ * the rows were enqueued into a `ReadableStream`, and delivery, save and write
+ * are the client's. Counting afterwards would be a different approximation,
+ * not an exact figure, and it would record *nothing at all* for the cancelled
+ * download — which is the case the entry exists for.
+ *
+ * So the count runs first and the entry is written first. For an export that
+ * runs to completion the figure equals the data rows in the file exactly, and
+ * `tests/integration/resident-export-audit.test.ts` asserts that as a real
+ * equality against the parsed CSV. For a reader who cancelled or a page that
+ * failed, it **over-reports** — at the limit, an export whose very first page
+ * fails is recorded as a release that sent nothing at all. Over-reporting is
+ * the safe direction for a trail of data releases: "up to this many left" is a
+ * defensible record, and silence about a release that happened is not. §46's
+ * criterion is that a failed export writes no *second* entry, not that it
+ * writes none.
+ *
+ * The count and the pages are separate statements and therefore separate
+ * snapshots, which is the bounded inconsistency `streamResidentExport` already
+ * accepts for the keyset walk itself — a registry that changes under a running
+ * export has no single true answer, and reads open no transaction
+ * (CODING_STANDARDS 4.3; `neon-http` cannot open one at all).
+ */
+export async function countResidentExport(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+  query: ResidentListQuery,
+  basis: ResidentClassificationBasis,
+): Promise<number> {
+  // Destructured to `where` alone: the order is the file's and has nothing to
+  // say about how many rows are in it.
+  const { where } = residentSelection(context, query, basis);
+
+  const [counted] = await db.select({ total: count() }).from(residents).where(where);
+
+  return Number(counted?.total ?? 0);
+}
+
+/**
  * **The export with its first page already read** — which is what makes a
  * failure on that page a refusal rather than an empty file (#131, §85).
  *

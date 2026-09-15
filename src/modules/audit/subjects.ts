@@ -192,6 +192,12 @@ const SUBJECT_LOOKUPS: AuditSubjectLookups<ScopedRequestContext> = {
    * the numbers that moved are in the diff.
    */
   classification_thresholds: null,
+  /**
+   * A release has no subject row: `entity_id` is null on every export entry,
+   * because a file of the register is not a record a reader can go and look at
+   * (#132). The entry's own filters and count are what it is about.
+   */
+  report_export: null,
 };
 
 /**

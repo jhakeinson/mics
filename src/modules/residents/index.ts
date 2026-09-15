@@ -86,6 +86,7 @@ export {
 } from "./threshold-administration";
 export type { ResidentClassificationBasis } from "./classification";
 export {
+  countResidentExport,
   findResident,
   findResidentOrSurvivor,
   listResidents,
