@@ -12,7 +12,7 @@ import { residentListQuery } from "@/modules/residents/list-contract";
 import { currentTenant } from "@/modules/tenants/current-tenant";
 
 import { requireResidentExporter } from "../authorize";
-import { residentExportCsvStream } from "./payload";
+import { auditedExport, residentExportCsvStream } from "./payload";
 
 /**
  * §54's export: the registry as the reader has it filtered, as a CSV file
@@ -128,6 +128,26 @@ export const GET = apiRoute(async (context, request) => {
   // Resolved once and handed to the header and to every row, so a withheld
   // column cannot be absent from one and present in the other.
   const columns = residentExportColumns(scoped);
+
+  /*
+    §46's account of the release, counted and written **before a byte is
+    committed to** (#132). Awaited here, above the stream, because that is the
+    only position from which "written before the response body is returned" is
+    true: once `apiDownload` holds the stream the response is on its way, and
+    an entry written after it records an export the reader already has.
+
+    It is also what makes the two refusal properties hold without a check of
+    their own. `requireResidentExporter` threw above — and a MICS-deactivated
+    actor was refused above *that*, at the session seam — so a refused export
+    reaches neither statement and writes nothing. And a throw from either of
+    them is still §85's JSON, because `apiRoute`'s `catch` is still in scope
+    and `csvDocumentStream` has not been constructed.
+
+    `auditedExport` composes the two; the route reads as one line because the
+    ordering is the thing worth seeing here, not the shape of the record.
+  */
+  await auditedExport(scoped, db, query, basis);
+
   /*
     Awaited, and it is the *first page* that is awaited rather than the file:
     `openResidentExport` reads one page here, inside the handler, and hands
@@ -145,8 +165,13 @@ export const GET = apiRoute(async (context, request) => {
     Nine of a ten-page walk are still read as the reader takes them, which is
     §82's requirement and what the integration suite measures.
 
-    #132's audit write belongs on the line below this one, awaited: see
-    `./payload.ts` for why there and for what it will not know yet.
+    #132's audit write is `auditedExport` above, and it is above deliberately
+    rather than here. The consequence is worth naming: an export whose *first
+    page* fails has already been recorded, so the trail holds an entry for a
+    release that sent nothing. That is the extreme of the over-reporting
+    `countResidentExport` argues for, and it is the chosen direction — §46's
+    criterion is that a failed export writes no *second* entry, not that a
+    failed one writes none.
   */
   const rows = await openResidentExport(scoped, db, query, basis);
 

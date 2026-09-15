@@ -4,16 +4,24 @@ import {
   SEX_LABELS,
   residentFullName,
 } from "@/app/residents/labels";
+import type { SchemaDatabase } from "@/db/client";
+import type { ScopedRequestContext } from "@/lib/auth/tenant-request-context";
 import {
   csvDocumentStream,
+  recordReportExport,
   residentExportCells,
   residentExportHeader,
+  RESIDENT_EXPORT_ACTION,
   type ResidentExportColumn,
   type ResidentExportRecord,
 } from "@/modules/reports";
 import { classifyOnBasis } from "@/modules/residents/classification";
 import type { ResidentClassificationBasis } from "@/modules/residents/classification";
-import type { ResidentExportRow } from "@/modules/residents";
+import { countResidentExport, type ResidentExportRow } from "@/modules/residents";
+import {
+  RESIDENT_FILTER_FIELDS,
+  type ResidentListQuery,
+} from "@/modules/residents/list-contract";
 
 /**
  * §54's file, composed out of the rows the registry answered with (PRD §40,
@@ -48,28 +56,31 @@ import type { ResidentExportRow } from "@/modules/residents";
  * two lines — an iterable rather than an awaited array, and the stream rather
  * than the string.
  *
- * ## Where #132's audit write goes
+ * ## Where #132's audit write went, and how the count was settled
  *
  * **Before the stream is constructed, in the route handler, and awaited
- * there.** That is the only position that satisfies "written before the bytes
- * are returned": once `apiDownload` holds the stream the response is on its
- * way, and a write after that is a record of an export the reader already has.
- * The route has everything such a row needs at that point — the scoped
- * context, the filters as `residentListQuery` parsed them, the tenant and the
- * basis — and a throw from it is still §85's JSON, because no chunk has been
- * enqueued yet.
+ * there** — `auditedExport` below. That is the only position that satisfies
+ * "written before the bytes are returned": once `apiDownload` holds the stream
+ * the response is on its way, and a write after that is a record of an export
+ * the reader already has. A throw from it is still §85's JSON, because no
+ * chunk has been enqueued yet.
  *
- * **What it will not have there is the row count**, and that is the one real
- * interaction between the two tickets. A streamed export does not know how
- * many residents it holds until it has sent them. #132 has three honest
- * options and the choice is its own: record the export without a count; count
- * separately before streaming, over the *same* predicate (that is §50's own
- * total — an index-only scan on a vacuumed table, and cheap, per
- * `docs/runbooks/scale-proof.md`, which also records that it needs `VACUUM`
- * rather than merely `ANALYZE` to stay one); or write the row *after* the
- * stream completes and accept that a cancelled download leaves no entry. This
- * file supports all three — `streamResidentExport` is an iterable #132 may
- * wrap to count as it passes.
+ * #131 left three options for the count and #132 took the second — a count
+ * over the *same* predicate, before the stream opens. The argument that
+ * decided it is not the one #131 anticipated, and it is worth stating: **the
+ * server never observes "rows received" at any instant.** A generator that ran
+ * to completion means the rows were enqueued into a `ReadableStream`;
+ * delivery, save and write are the client's. So counting afterwards would be a
+ * *different approximation* rather than an exact figure — and it would record
+ * nothing at all for the download that was cancelled, which is the case §46
+ * wants an entry for most.
+ *
+ * Given both numbers are approximations, the one that always exists wins. The
+ * figure is exact for every export that completes, over-reports for one that
+ * did not, and over-reporting is the safe direction for a trail of releases:
+ * "up to this many left" is a defensible record and silence about a release
+ * that happened is not. `countResidentExport` is where that is argued at
+ * length, beside the predicate it shares with the stream.
  */
 
 /**
@@ -161,4 +172,82 @@ export function residentExportCsvStream(
   }
 
   return csvDocumentStream(residentExportHeader(options.columns), cells());
+}
+
+/**
+ * Counts §54's export and records it, before the file exists (§46, §54; #132).
+ *
+ * ## The two statements, in this order, awaited
+ *
+ * The count first, because the entry carries it; the entry second, because
+ * nothing may be sent until it is written. Both are above the stream in the
+ * route handler, which is the whole of "the entry is written before the
+ * response body is returned".
+ *
+ * It is one call in the handler rather than two, because what the route should
+ * show a reader is the *ordering* — a release is accounted for and only then
+ * produced — and not the shape of the record. The shape is here, beside the
+ * composition of the file itself, for the reason the rendering is here: both
+ * are this route's statement of what §54 means, and neither belongs in
+ * `@/modules/reports`, which serves every export.
+ *
+ * ## What is recorded, and what is deliberately not
+ *
+ * §52's nine filters and §51's term, **as `residentListQuery` parsed them** —
+ * `RESIDENT_FILTER_FIELDS` walked rather than the fields listed again, so a
+ * filter added to §52 is recorded on the day it lands, in the same way it
+ * reaches the predicate and the file (#79). A filter nobody set is
+ * `undefined`, and `recordReportExport` drops it: the entry names the filters
+ * that were used, not the ones that exist.
+ *
+ * **The window is not recorded**, and its absence is a statement. §54's file
+ * is the whole filtered set — `streamResidentExport` reads neither `limit` nor
+ * `offset` — so recording them would claim a bound the file did not have.
+ *
+ * **The sort is not recorded either.** §50's order decides the sequence of the
+ * rows and not which rows, and an entry that accounts for a release is about
+ * what left rather than in what order. `q` is the one non-§52 field that *is*
+ * here, because a term narrows the set (§51).
+ *
+ * The actor and the resolved scope are not passed at all: `recordReportExport`
+ * reads both off the context, so the entry's account of who exported and what
+ * bounded them cannot disagree with the context the rows were selected under.
+ *
+ * ## The count
+ *
+ * `countResidentExport` over the same `ScopedRequestContext`, the same query
+ * and the same basis the stream is opened with — which is what makes the
+ * counted set and the streamed set one set rather than two that agree today.
+ * It is the size of the filtered set at the moment the export opened; that
+ * function's note is where the trade-off against an exact tally is argued, and
+ * the header of this file is where it is summarised.
+ *
+ * `db` is a parameter rather than the module client, for the reason
+ * `recordReportExport` takes one and the reason every other database call in
+ * this route takes one: `src/db/client.ts` makes the driver a choice, and a
+ * statement that reached the module-level client could not be driven over the
+ * `node-postgres` handle a test forces. The count and the audit row are the
+ * only two statements #132 adds to the export path, and neither should be the
+ * pair that cannot be.
+ *
+ * The caller passes the pooled one and opens no transaction: an export is a
+ * read (CODING_STANDARDS 4.3), and there is no mutation for the entry to be
+ * atomic with.
+ */
+export async function auditedExport(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+  query: ResidentListQuery,
+  basis: ResidentClassificationBasis,
+): Promise<void> {
+  const residentCount = await countResidentExport(context, db, query, basis);
+
+  await recordReportExport(context, db, {
+    action: RESIDENT_EXPORT_ACTION,
+    count: { field: "residentCount", value: residentCount },
+    filters: {
+      ...Object.fromEntries(RESIDENT_FILTER_FIELDS.map((field) => [field, query[field]])),
+      q: query.q,
+    },
+  });
 }

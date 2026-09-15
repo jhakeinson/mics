@@ -185,3 +185,19 @@ export {
   type ResidentExportColumn,
   type ResidentExportRecord,
 } from "./resident-export";
+/**
+ * §46's account of a data release (#132), and the machinery #133's export of
+ * the trail writes its own entry through.
+ *
+ * Server-only, like the repository above it: it reaches `writeAuditLog` and
+ * the database with it, so a `"use client"` file must not import this barrel
+ * for it (CODING_STANDARDS 6.6, `tests/unit/client-server-boundary.test.ts`).
+ * Nothing on a screen needs it — an export is accounted for where it is
+ * served.
+ */
+export {
+  recordReportExport,
+  REPORT_EXPORT_ENTITY_TYPE,
+  RESIDENT_EXPORT_ACTION,
+  type ReportExportEvent,
+} from "./export-audit";

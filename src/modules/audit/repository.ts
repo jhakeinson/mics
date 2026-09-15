@@ -862,7 +862,7 @@ export async function listAuditLogs(
  * The entity one history is about (§46, §83; #105).
  *
  * Two values and not a resident id, because the trail is one table over
- * eleven entity types and the pair is what identifies a row's subject. The
+ * twelve entity types and the pair is what identifies a row's subject. The
  * caller names both — `listEntityAuditLogs` has no default for `entityType`,
  * so a call that forgot it could not silently ask for every entity that
  * happens to share a uuid.
@@ -872,7 +872,7 @@ export async function listAuditLogs(
  * for `"residents"` would match no row, and an empty history is what this
  * table honestly answers for a record with no events. The column itself is
  * text and `AuditEntry.entityType` is `string` — that is a *projection* of
- * what eleven modules have written — but a lookup is a caller's claim about
+ * what twelve modules have written — but a lookup is a caller's claim about
  * which of them it means, and the tuple is the list of them (`./contract.ts`).
  *
  * `entityId` is not null here, unlike the column: an event with no entity

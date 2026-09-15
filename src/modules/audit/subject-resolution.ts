@@ -35,7 +35,7 @@ export type AuditSubjectLookup<Context> = (
 
 /**
  * A map from entity type to its lookup, total over `AUDIT_ENTITY_TYPES` so that
- * a twelfth type is a compile error at each caller rather than a page of bare
+ * a thirteenth type is a compile error at each caller rather than a page of bare
  * uuids. `null` is a type with no name to resolve — each map says why, one
  * entry at a time.
  */
