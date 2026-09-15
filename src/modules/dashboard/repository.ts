@@ -14,6 +14,7 @@ import {
   type ResidentSex,
 } from "@/modules/residents";
 import {
+  AGE_GROUPS,
   birthDateRangeForAgeGroup,
   type AgeGroup,
   type BirthDateRange,
@@ -592,6 +593,190 @@ export async function residentsByBarangay(
     .orderBy(desc(population), asc(barangays.name), asc(barangays.id));
 
   return rows.map((row) => ({ ...row, total: Number(row.total ?? 0) }));
+}
+
+/**
+ * One barangay's population, divided into §40's three groups (#129).
+ *
+ * **A barangay and a *total record*, rather than a barangay and one figure.**
+ * `AgeGroupCounts` is the same shape `countResidentsByAgeGroup` answers with,
+ * and carrying the whole of it per barangay is what makes the two reports built
+ * on this aggregate — minors by barangay and senior citizens by barangay — one
+ * statement rather than two: the groups partition each barangay's population,
+ * so the figures a reader compares across the two reports are one snapshot's.
+ * A `{ ageGroup, total }` pair per barangay could not say that, and a parameter
+ * naming which group to count would have made them two statements against two
+ * snapshots for no saving — the three conditional aggregates are one pass over
+ * the same index entries either way.
+ */
+export type BarangayAgeGroupPopulation = {
+  readonly barangayId: string;
+  readonly name: string;
+  readonly counts: AgeGroupCounts;
+};
+
+/**
+ * §53's age groups crossed with the barangay: how many minors, adults and
+ * senior citizens each of this caller's barangays has registered (PRD §22.1,
+ * §40, §47, §48, §53, §61, §82; #118, #129).
+ *
+ * **`residentsByBarangay` with §40's groups counted inside it**, and every
+ * property that function's docstring argues for is inherited here rather than
+ * restated — read it first, because this is that query with three conditional
+ * aggregates in place of one count:
+ *
+ * - **A `LEFT JOIN` from `barangays`, so a barangay that has registered no
+ *   minors is on the report at zero.** That is #129's acceptance criterion and
+ *   it is the same one #118's was: a unit reporting nobody is the entry
+ *   programme planning is looking for, and a missing row reads as a unit that
+ *   does not exist.
+ * - **The residents' predicate is in the `ON` clause and not the `WHERE`.**
+ *   Moving it would make this an inner join written the long way and would
+ *   silently drop exactly those zero rows.
+ * - **Both sides are scoped and both are the caller's** — `actorScoped` over
+ *   the residents and `actorScopedBarangays` over the units — so a barangay
+ *   reader gets their own barangay and not a row per unit of the municipality
+ *   with everyone else's figures blanked to zero. There is no parameter naming
+ *   a municipality or a barangay, and there must never be one
+ *   (`./index.ts` argues why at length).
+ * - **Every barangay whatever its status**, for §47's reason: a deactivated
+ *   unit's residents are still the register's, so excluding it here would drop
+ *   those people from a report the age-group figures are supposed to sum to.
+ *
+ * **What is new is the crossing, and it is one grouped aggregate rather than a
+ * count called once per barangay.** The obvious implementation — ask
+ * `countResidentsByAgeGroup` for each barangay in turn — would need a parameter
+ * naming a barangay, which is the side channel this module has no such
+ * parameter in order to prevent, and it would be one statement per unit against
+ * one snapshot each.
+ *
+ * **The arithmetic is `birthDateRangeForAgeGroup`'s, exactly as
+ * `countResidentsByAgeGroup`'s is.** Each group becomes the range of dates of
+ * birth it covers, against the bare `date_of_birth` column so nothing is
+ * unindexable and §40 does not acquire a second implementation in SQL
+ * (ADR-0020, #75, #76). That is what makes "the per-barangay figures sum to the
+ * corresponding age-group figure for the same scope" true by construction: both
+ * readings compose one function against one basis, over one lifecycle
+ * predicate, under one scope.
+ *
+ * **The basis is the caller's, resolved once per request and compiled in**, for
+ * the reason `countResidentsByAgeGroup`'s is: a second basis resolved here
+ * would let the buckets on this report and the labels on another disagree
+ * across midnight or across a threshold change (#76).
+ *
+ * **`count(<a column of residents>)` and not `count(*)`, and the reason is
+ * narrower than `residentsByBarangay`'s.** There the count is unconditional, so
+ * the spelling is the whole difference between a zero and a spurious one. Here
+ * the `filter` already excludes the unmatched row — its `date_of_birth` is
+ * null, so every comparison in the range is null rather than true — and the two
+ * spellings agree for all three of §40's groups. What the column buys is the
+ * *other* branch of `countJoinedBornWithin`: a range open at both ends carries
+ * no condition at all, and `count(*)` would then report the barangay that
+ * matched nobody as one person. §40's groups never produce such a range today,
+ * which is exactly why it is worth spelling correctly rather than relying on
+ * that staying true.
+ *
+ * **The plan is not pinned by this ticket, and that is stated rather than
+ * assumed.** #124's lesson is that a claim about an index belongs in
+ * `docs/runbooks/scale-proof.md` after it has been read from `EXPLAIN`, not in
+ * a docstring. This statement needs the scope, the barangay and the date of
+ * birth together; `residents_municipality_id_barangay_id_in_circulation_idx`
+ * carries the first two and
+ * `residents_municipality_id_date_of_birth_in_circulation_idx` the first and
+ * the third, so neither covers it and the matched entries need a heap visit. A
+ * partial `(municipality_id, barangay_id, date_of_birth)` index is the shape
+ * that would cover it — proposed, not added, because §83's discipline in this
+ * repository is to measure an index before declaring one.
+ *
+ * Ordered by name and then by id, which is total — the report's own order is
+ * the address's and is applied afterwards by `orderedReportRows`, which needs a
+ * total order underneath it so two loads of one address cannot swap two
+ * barangays with the same figure. There is no single population to order by
+ * here, which is the one line `residentsByBarangay` has that this does not.
+ *
+ * Unpaginated, for `residentsByBarangay`' reason: a municipality has tens of
+ * barangays and the largest city under two hundred.
+ */
+export async function residentsByAgeGroupAndBarangay(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+  basis: ResidentClassificationBasis,
+): Promise<BarangayAgeGroupPopulation[]> {
+  const born = (ageGroup: AgeGroup) =>
+    countJoinedBornWithin(
+      birthDateRangeForAgeGroup(ageGroup, basis.thresholds, basis.asOf),
+    );
+
+  // Total over §40's own tuple, so a fourth age group is a compile error here
+  // rather than a column silently missing from every barangay's row.
+  const groups = {
+    MINOR: born("MINOR"),
+    ADULT: born("ADULT"),
+    SENIOR: born("SENIOR"),
+  } satisfies Record<AgeGroup, SQL<number>>;
+
+  const rows = await db
+    .select({
+      barangayId: barangays.id,
+      name: barangays.name,
+      ...groups,
+    })
+    .from(barangays)
+    .leftJoin(
+      residents,
+      and(
+        eq(residents.barangayId, barangays.id),
+        // In the join and not the `where`: this decides which residents count,
+        // never which barangays are listed. See the docstring.
+        actorScoped(context, residents, residentsInCirculation()),
+      ),
+    )
+    .where(actorScopedBarangays(context))
+    .groupBy(barangays.id, barangays.name)
+    .orderBy(asc(barangays.name), asc(barangays.id));
+
+  return rows.map((row) => ({
+    barangayId: row.barangayId,
+    name: row.name,
+    // Walked over §40's tuple rather than picked off by name, so the record is
+    // total for the same reason the `select` above is.
+    counts: Object.fromEntries(
+      AGE_GROUPS.map((group) => [group, Number(row[group] ?? 0)]),
+    ) as AgeGroupCounts,
+  }));
+}
+
+/**
+ * One age group's count *on the joined side of a `LEFT JOIN`*, as a conditional
+ * aggregate over the range of dates of birth it covers (#129).
+ *
+ * `countBornWithin`'s sibling and deliberately not a widening of it. This
+ * counts a **column** of `residents` where that one counts rows, because the
+ * barangay that matched nobody survives this join carrying a null resident —
+ * and while the `filter` below excludes that row either way, the unconditional
+ * branch does not. Passing a column into `countBornWithin` would have left its
+ * two callers looking identical while only one of them was joined, which is
+ * exactly the distinction a reader needs to see.
+ *
+ * The range still becomes SQL through the registry's own `residentsBornWithin`,
+ * so §52's filter, §48's figures and this report cannot disagree about a
+ * boundary or about an open end (#79, #117).
+ *
+ * A range open at *both* ends is every date of birth and therefore no
+ * condition; §40's groups never produce one, and the honest reading is a count
+ * of every joined resident rather than `undefined` interpolated into the
+ * statement.
+ */
+function countJoinedBornWithin(range: BirthDateRange): SQL<number> {
+  const within = residentsBornWithin(range);
+  // `not null` on `residents`, so it is null exactly for the barangay that
+  // matched nobody — which is what keeps the unconditional branch below from
+  // counting that barangay as a person.
+  const joined = residents.dateOfBirth;
+
+  return within === undefined
+    ? sql<number>`count(${joined})`.mapWith(Number)
+    : sql<number>`count(${joined}) filter (where ${within})`.mapWith(Number);
 }
 
 /**

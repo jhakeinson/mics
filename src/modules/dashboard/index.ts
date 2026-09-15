@@ -30,6 +30,21 @@
  * both of the tables it joins, rather than the total called once per barangay
  * with somebody else's id (#118).
  *
+ * **A crossing of two of the aggregates below belongs here too, and #129's is
+ * the worked case.** `residentsByAgeGroupAndBarangay` is §53's minors and
+ * senior citizens per barangay, and it lives beside `residentsByBarangay`
+ * rather than in `@/modules/reports` for the reason
+ * `countPendingDuplicateCandidates` lives in `@/modules/duplicates`: an
+ * aggregate lives where its subject lives, and what makes something a report is the route and the page.
+ * Its subject is this module's — the register divided by barangay, and by §40's
+ * groups — and the two functions it must never drift from are both here: the
+ * join, the scoping of both its sides and the inclusion of the barangay at zero
+ * are `residentsByBarangay`'s, and the boundary arithmetic is
+ * `countResidentsByAgeGroup`'s. Written in the reports module it would have
+ * been a second place in this codebase composing `actorScoped` over residents,
+ * which is the discipline `./repository.ts` argues at length and the one thing
+ * worth keeping in one file.
+ *
  * **A distribution over a *closed* value set answers with a total record, not a
  * list of the values somebody holds** (#119). `countResidentsBySex` and
  * `countResidentsByCivilStatus` are keyed by the whole of their column's
@@ -78,9 +93,11 @@ export {
   countResidentsInCirculation,
   countResidentsRegisteredWithin,
   countResidentsUpdatedWithin,
+  residentsByAgeGroupAndBarangay,
   residentsByBarangay,
   residentsByPurok,
   type AgeGroupCounts,
+  type BarangayAgeGroupPopulation,
   type BarangayPopulation,
   type CivilStatusCounts,
   type PurokPopulation,

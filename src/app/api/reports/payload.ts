@@ -1,3 +1,6 @@
+import type { CivilStatus, ResidentSex } from "@/modules/residents";
+import type { AgeGroup } from "@/modules/residents/classification";
+
 /**
  * What a §53 report endpoint answers with (PRD §53; #127).
  *
@@ -62,5 +65,88 @@ export type ReportBarangayEntry = {
  * parameter and an echo that can disagree (`@/modules/reports/query-contract`).
  */
 export type ReportBarangayPopulationPayload = {
+  readonly entries: readonly ReportBarangayEntry[];
+};
+
+/**
+ * §53's shape for a report over a **closed** value set — one count per declared
+ * value, keyed by the value (PRD §39, §40, §49, §53; #119, #129).
+ *
+ * **The payload is a total record and must stay one.** §49's aggregates answer
+ * with every declared value of their column, so a civil status nobody holds is
+ * `0` rather than absent; turning that into an array of the values that
+ * happened to be non-zero, anywhere between the aggregate and the wire, would
+ * throw away the one fact this report exists to state. *Nobody here is widowed*
+ * and *nobody recorded it* look identical in a list of rows and different in a
+ * record, and a reader of this payload may walk the domain's own tuple and find
+ * every key.
+ *
+ * `DashboardBreakdownPayload` is structurally the same type and this is
+ * deliberately not it, for `ReportBarangayEntry`'s reason: the two payloads are
+ * read by surfaces with different lifetimes — a chart in a card and a table a
+ * reader sorts — and sharing the type would tie a change on one screen to the
+ * other. What they must not differ on is the figure, and that is guaranteed
+ * where it matters: both are the same aggregate's output
+ * (`src/modules/dashboard/repository.ts`).
+ *
+ * The **rows** a table renders are made from this on the page, by walking the
+ * domain's tuple and applying the registry's own labels (`breakdownRows` in
+ * `@/modules/reports/query-contract`, `src/app/residents/labels.ts`). The
+ * labels are deliberately not on the wire: they are the registry's vocabulary,
+ * and a payload publishing its own copy is where a report and the list it opens
+ * start calling a value two things.
+ *
+ * An empty report has no spelling here, and that is right: there is no such
+ * thing. Every declared value is a key whatever the register holds, so what a
+ * municipality with no residents answers is every key at `0` — which the page
+ * says out loud rather than rendering as a table of zeroes
+ * (`src/app/reports/breakdown-table.tsx`).
+ */
+export type ReportBreakdownPayload<Value extends string> = {
+  readonly counts: Readonly<Record<Value, number>>;
+};
+
+/** §53's residents-by-age-group report — §40's three groups (#129). */
+export type ReportAgeGroupsPayload = ReportBreakdownPayload<AgeGroup>;
+
+/** §53's residents-by-sex report — both of §39's values, always (#129). */
+export type ReportSexPayload = ReportBreakdownPayload<ResidentSex>;
+
+/**
+ * §53's residents-by-civil-status report — all six of §39's instruments (#129).
+ *
+ * Six keys and not the ones in use: `SEPARATED`, `ANNULLED` and `DIVORCED` are
+ * rare enough in a small municipality that "no rows" is the ordinary case, and
+ * a report that dropped them would look identical whether the register holds
+ * none or the question was never asked.
+ */
+export type ReportCivilStatusPayload = ReportBreakdownPayload<CivilStatus>;
+
+/**
+ * §53's minors-by-barangay and senior-citizens-by-barangay reports, as their
+ * endpoints answer them (PRD §40, §53; #129).
+ *
+ * `ReportBarangayEntry` again, because the row is the same thing — a barangay,
+ * and how many residents of it fall in one group — and a second entry type
+ * would be two spellings of one row. What differs is which residents the
+ * `total` counts, and that is the endpoint's, not the shape's.
+ *
+ * **Every barangay the caller's scope reaches, including the ones with no
+ * minors at all**, for `ReportBarangayPopulationPayload`'s reason: the
+ * aggregate drives from `barangays` through a `LEFT JOIN`, and a barangay
+ * reporting nobody is exactly the entry programme planning is looking for.
+ *
+ * So `entries: []` means the caller's scope holds no barangays at all — the
+ * same rarer statement that payload's empty answer makes, and the page says
+ * which.
+ *
+ * **The figures sum to the corresponding group's figure on
+ * `/api/reports/residents-by-age-group`** for the same caller, because both are
+ * `birthDateRangeForAgeGroup` against the request's one basis over
+ * `residentsInCirculation` under `actorScoped`. That is a construction rather
+ * than a coincidence, and `tests/integration/reports-demographics.test.ts`
+ * asserts it against the endpoints' own answers.
+ */
+export type ReportBarangayAgeGroupPayload = {
   readonly entries: readonly ReportBarangayEntry[];
 };

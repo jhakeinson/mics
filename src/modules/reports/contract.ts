@@ -159,7 +159,7 @@ export const REPORTS: {
     title: "Minors by barangay",
     description:
       "How many minors each barangay has registered, for programme planning. Every barangay appears, including those with none.",
-    path: null,
+    path: "/reports/minors-by-barangay",
   },
   /** Core, for `minors-by-barangay`'s reason (§40; #129). */
   "senior-citizens-by-barangay": {
@@ -168,7 +168,7 @@ export const REPORTS: {
     title: "Senior citizens by barangay",
     description:
       "How many senior citizens each barangay has registered. Every barangay appears, including those with none.",
-    path: null,
+    path: "/reports/senior-citizens-by-barangay",
   },
   /** Core: §48's age-group widget, as a report (§40; #129). */
   "residents-by-age-group": {
@@ -177,7 +177,7 @@ export const REPORTS: {
     title: "Residents by age group",
     description:
       "Minors, adults and senior citizens, worked out as the report is read from this municipality's own thresholds.",
-    path: null,
+    path: "/reports/residents-by-age-group",
   },
   /** Core: §49's population-by-sex widget, as a report (§39; #129). */
   "residents-by-sex": {
@@ -186,7 +186,7 @@ export const REPORTS: {
     title: "Residents by sex",
     description:
       "The register's residents by sex. Every recorded value appears, including one nobody holds.",
-    path: null,
+    path: "/reports/residents-by-sex",
   },
   /** Core: §49's population-by-civil-status widget, as a report (§39; #129). */
   "residents-by-civil-status": {
@@ -195,7 +195,7 @@ export const REPORTS: {
     title: "Residents by civil status",
     description:
       "All six civil statuses, including the ones no resident in the register holds.",
-    path: null,
+    path: "/reports/residents-by-civil-status",
   },
   /**
    * Advanced: §48 fixes its activity window at thirty days and states it on

@@ -149,6 +149,41 @@ export function ageGroupHref(ageGroup: AgeGroup): string {
 }
 
 /**
+ * §53's minors and senior citizens per barangay: the registry filtered to one
+ * barangay **and** one of §40's three groups (§52; #129).
+ *
+ * **Two filters and exactly two**, which is the whole agreement between a cell
+ * of those reports and the page it opens. The figure is the crossing
+ * `residentsByAgeGroupAndBarangay` counts — `actorScoped` over
+ * `residentsInCirculation`, grouped by barangay, narrowed to the dates of birth
+ * `birthDateRangeForAgeGroup` puts in that group — and §52 already parses both
+ * of those as filters over the same fragments. So the list's total is the
+ * cell's figure.
+ *
+ * **Still a function per figure, and it takes two named arguments rather than a
+ * bag.** This file's rule is that the call site never chooses which filters a
+ * number means; a report crossing two of §52's fields is a new figure and
+ * therefore a new function, not `residentListHref` made public.
+ *
+ * The *group* travels and never the boundary dates, for `ageGroupHref`'s
+ * reason: an address carrying two dates would be a frozen copy of §40's
+ * arithmetic that stopped meaning "the minors" the moment a threshold moved or
+ * the day turned over.
+ *
+ * The id is the aggregate's own output, read from `barangays` under the
+ * caller's scope, so there is nothing here the reader could not already reach —
+ * and a barangay reader following it lands on their own rows by two routes at
+ * once, since `residentBarangayFilter` narrows to their scope whatever the
+ * address says.
+ */
+export function barangayAgeGroupResidentsHref(
+  barangayId: string,
+  ageGroup: AgeGroup,
+): string {
+  return residentListHref({ barangayId, ageGroup });
+}
+
+/**
  * §49's population by sex: the registry filtered to one of §39's two values
  * (§39, §52; #119).
  *

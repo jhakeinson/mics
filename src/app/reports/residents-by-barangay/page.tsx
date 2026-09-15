@@ -1,17 +1,18 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { notFound } from "next/navigation";
 
 import type { ReportBarangayPopulationPayload } from "@/app/api/reports/payload";
 import { ApiErrorAlert } from "@/components/failure/api-error-alert";
-import { FailureState } from "@/components/failure/failure-state";
 import { serverApiFetch } from "@/lib/api/server-fetch";
 import { REPORTS } from "@/modules/reports/contract";
 import { reportQuery } from "@/modules/reports/query-contract";
 
+import { barangayResidentsHref } from "@/app/dashboard/metric-links";
+
 import { reportPageAccess } from "../access";
+import { ReportBarangayTable } from "../barangay-table";
+import { ReportPageHeader, ReportRefusal } from "../report-page";
 import { reportParams } from "../query";
-import { BarangayPopulationTable } from "./population-table";
 
 const REPORT = REPORTS["residents-by-barangay"];
 
@@ -89,12 +90,7 @@ export default async function ResidentsByBarangayReportPage({
   }
 
   if (!access.mayRead) {
-    return (
-      <FailureState
-        title="This report is not available"
-        message="Your account cannot read this municipality's reports. Ask a municipal administrator if you need to."
-      />
-    );
+    return <ReportRefusal />;
   }
 
   const query = reportQuery.parse(params);
@@ -105,16 +101,7 @@ export default async function ResidentsByBarangayReportPage({
 
   return (
     <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-8 px-6 py-16">
-      <header className="flex flex-col gap-2">
-        <Link
-          href="/reports"
-          className="text-sm text-muted-foreground underline-offset-4 hover:underline"
-        >
-          Back to reports
-        </Link>
-        <h1 className="text-3xl font-semibold tracking-tight">{REPORT.title}</h1>
-        <p className="text-muted-foreground">{REPORT.description}</p>
-      </header>
+      <ReportPageHeader report={REPORT} />
 
       {report.ok ? (
         report.data.entries.length === 0 ? (
@@ -138,7 +125,14 @@ export default async function ResidentsByBarangayReportPage({
             before it has anything to show.
           </p>
         ) : (
-          <BarangayPopulationTable entries={report.data.entries} query={query} />
+          <ReportBarangayTable
+            report={REPORT.key}
+            entries={report.data.entries}
+            query={query}
+            figureLabel="Residents"
+            residentsHref={barangayResidentsHref}
+            caption="Every barangay you can reach, including those that have registered nobody. Archived and merged records are not counted."
+          />
         )
       ) : (
         <ApiErrorAlert error={report.error} />

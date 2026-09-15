@@ -151,7 +151,18 @@ describe("what a reader is offered on the index", () => {
   it("offers the core reports that exist to a municipality without the capability", () => {
     const offered = availableReports({ advanced: false });
 
-    expect(offered.map((report) => report.key)).toEqual(["residents-by-barangay"]);
+    // §53's six core reports, in §53's own order — the five #129 built and
+    // #127's. Written out rather than derived from `REPORTS`, so a report that
+    // quietly changed tier or acquired a path fails here rather than being
+    // compared against itself.
+    expect(offered.map((report) => report.key)).toEqual([
+      "residents-by-barangay",
+      "minors-by-barangay",
+      "senior-citizens-by-barangay",
+      "residents-by-age-group",
+      "residents-by-sex",
+      "residents-by-civil-status",
+    ]);
     // Absent rather than disabled: an advanced report is not in the list at
     // all for a tenant the rollout has not reached (§33, §63).
     expect(offered.every((report) => report.tier === "CORE")).toBe(true);
@@ -229,9 +240,52 @@ describe("the page and the index agree about every report", () => {
   });
 
   it("offers a built core report with the capability off", () => {
-    // #127's acceptance criterion, as the page asks it: residents by barangay
-    // is reachable with `advanced_reports` off.
+    // #127's acceptance criterion and #129's, as the page asks it: every core
+    // report that has been built is reachable with `advanced_reports` off.
+    // Exhaustive over the tier rather than named one by one, so the report
+    // #131 or #133 builds is covered the moment it fills in a path.
+    for (const key of REPORT_KEYS) {
+      const report = REPORTS[key];
+
+      if (report.tier === "CORE" && report.path !== null) {
+        expect(reportOffered(key, { advanced: false }), key).toBe(true);
+      }
+    }
+
     expect(reportOffered("residents-by-barangay", { advanced: false })).toBe(true);
+  });
+
+  /**
+   * #129's own acceptance criterion, stated over the five reports it built
+   * rather than over the tier: all five are core, so all five are reachable
+   * with the capability off given `org:report:read`, and none of them may
+   * quietly become advanced.
+   *
+   * Named one by one on purpose. The loop above proves "every core report is
+   * offered"; this proves "these five *are* core", which a loop over the tier
+   * cannot — it would pass just as well if all five were reclassified.
+   */
+  it("classifies every report #129 built as core, reachable with the flag off", () => {
+    const DEMOGRAPHIC_REPORTS = [
+      "residents-by-age-group",
+      "residents-by-sex",
+      "residents-by-civil-status",
+      "minors-by-barangay",
+      "senior-citizens-by-barangay",
+    ] as const;
+
+    for (const key of DEMOGRAPHIC_REPORTS) {
+      expect(REPORTS[key].tier, key).toBe("CORE");
+      // The flag is genuinely *off* here rather than merely unasked, which is
+      // the distinction #129 asked for: `advanced: false` is what a tenant the
+      // rollout has not reached evaluates to.
+      expect(reportOffered(key, { advanced: false }), key).toBe(true);
+      expect(reportOffered(key, { advanced: true }), key).toBe(true);
+      // And the tier decides there is no gate at all, which is what the
+      // endpoint's authorizer reads (`src/app/api/reports/authorize.ts`).
+      expect(reportFlag(key), key).toBeNull();
+      expect(REPORTS[key].path, key).toBe(`/reports/${key}`);
+    }
   });
 
   it("withholds a built advanced report until the municipality has the capability", () => {

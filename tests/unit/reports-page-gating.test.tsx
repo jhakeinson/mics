@@ -11,6 +11,7 @@ import type { SessionResolution } from "@/modules/auth";
 // re-exports the report readers and the database with them
 // (CODING_STANDARDS 6.6; the reason is the same one).
 import { ADVANCED_REPORTS_FLAG } from "@/modules/reports/capability";
+import { availableReports } from "@/modules/reports/contract";
 
 /**
  * Ticket #54 (PRD §32, §33, §63, §81): the server-rendered half of the gating
@@ -255,11 +256,34 @@ describe("a municipality the capability is disabled for", () => {
     expect(clientProps.calls).toHaveLength(0);
   });
 
-  it("still offers the core reports, which need no capability (#127)", async () => {
-    // The acceptance criterion "residents by barangay is reachable with
+  it("still offers the core reports, which need no capability (#127, #129)", async () => {
+    // The acceptance criterion "a core report is reachable with
     // `advanced_reports` off" begins on this page: a tenant the rollout has
-    // not reached is offered the report rather than a 404.
-    expect(await markup()).toContain("Residents by barangay");
+    // not reached is offered every core report rather than a 404.
+    //
+    // Walked over the classification rather than named one by one, so the
+    // report #131 or #133 builds is covered the moment it fills in a path —
+    // and so this cannot silently stop covering one that is removed from a
+    // hand-written list.
+    const rendered = await markup();
+
+    for (const report of availableReports({ advanced: false })) {
+      expect(rendered, report.key).toContain(report.title);
+      expect(rendered, report.key).toContain(report.path);
+    }
+
+    // #129's five, named so that a reclassification to ADVANCED fails here
+    // rather than quietly shrinking the loop above.
+    for (const title of [
+      "Residents by barangay",
+      "Minors by barangay",
+      "Senior citizens by barangay",
+      "Residents by age group",
+      "Residents by sex",
+      "Residents by civil status",
+    ]) {
+      expect(rendered, title).toContain(title);
+    }
   });
 
   it("never reaches the endpoint behind the gated section", async () => {
