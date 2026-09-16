@@ -209,6 +209,15 @@ describe("the exposed surface", () => {
 
     expect(routes.map(({ path }) => path)).toEqual([
       "src/app/api/audit-logs/[id]/route.ts",
+      /*
+        §54's export of the trail (ticket 133). Listed here rather than
+        matched by a pattern, which is the point of the assertion: a route
+        added under `audit-logs` fails this until somebody looks at it and
+        says what verbs it answers. This one answers `GET` and is a read —
+        the file it writes is composed from entries and the one row it
+        appends is `writeAuditLog`'s, through `recordReportExport`.
+      */
+      "src/app/api/audit-logs/export/route.ts",
       "src/app/api/audit-logs/route.ts",
     ]);
 

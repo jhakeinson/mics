@@ -10,6 +10,7 @@ import {
   auditActionLabel,
   auditActionSummary,
   auditActorRoleLabel,
+  auditEntryTimeText,
   type RenderedAuditDiff,
   type RenderedValue,
 } from "@/modules/audit/contract";
@@ -85,7 +86,7 @@ export function AuditEntryItem({ entry }: { entry: AuditEntryPayload }) {
           {auditActionLabel(entry.action)}
         </span>
         <time className="text-muted-foreground tabular-nums" dateTime={entry.createdAt}>
-          {ENTRY_TIME.format(new Date(entry.createdAt))}
+          {auditEntryTimeText(entry.createdAt)}
         </time>
       </div>
 
@@ -99,19 +100,6 @@ export function AuditEntryItem({ entry }: { entry: AuditEntryPayload }) {
     </li>
   );
 }
-
-/**
- * The time, in the municipality's own zone.
- *
- * Built once at module scope: `Intl.DateTimeFormat` is expensive to construct
- * and this is on the path of every row of every page
- * (`@/modules/residents/calendar` makes the same note).
- */
-const ENTRY_TIME = new Intl.DateTimeFormat("en-PH", {
-  timeZone: "Asia/Manila",
-  dateStyle: "medium",
-  timeStyle: "short",
-});
 
 /**
  * What the entry is about — and one click to it, where the server established

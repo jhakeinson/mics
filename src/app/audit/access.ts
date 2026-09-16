@@ -1,4 +1,4 @@
-import { mayReadAuditHistory } from "@/app/api/audit-logs/authorize";
+import { mayExportAuditTrail, mayReadAuditHistory } from "@/app/api/audit-logs/authorize";
 import { isTenantRequestContext } from "@/lib/auth/tenant-request-context";
 import { resolveRequestContext } from "@/modules/auth";
 
@@ -33,6 +33,7 @@ export async function auditViewerAccess(): Promise<AuditViewerAccess | null> {
 
   return {
     readable: mayReadAuditHistory(resolution.context),
+    exportable: mayExportAuditTrail(resolution.context),
     municipalityWide: resolution.context.scope?.kind === "MUNICIPALITY",
   };
 }
@@ -41,6 +42,21 @@ export type AuditViewerAccess = {
   /** Whether §21.3's grant and §22.1's scope are both there — the pairing the
    * route behind the page requires of the same reader. */
   readonly readable: boolean;
+  /**
+   * Whether §54's *Export CSV* control is offered (§21.3, §54, §63; #133).
+   *
+   * `mayExportAuditTrail` rather than a copy of it, so the screen cannot offer
+   * a download the route refuses nor withhold one it would serve — and so that
+   * the *scope* half cannot be forgotten here either (CODING_STANDARDS 1.3,
+   * 1.6).
+   *
+   * Strictly narrower than `readable` and kept apart from it because §21.3
+   * makes them different questions: a barangay administrator holds
+   * `org:audit:read` and **not** `org:report:export`, so they read the trail
+   * on screen and are offered no file. Folding the two into one flag would
+   * either hide the viewer from them or offer them a 403.
+   */
+  readonly exportable: boolean;
   /**
    * Whether their scope is the whole municipality, and therefore whether §46's
    * barangay filter is a control that means anything to them (§22.1, §61;

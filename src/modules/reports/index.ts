@@ -197,6 +197,7 @@ export {
  */
 export {
   recordReportExport,
+  AUDIT_TRAIL_EXPORT_ACTION,
   REPORT_EXPORT_ENTITY_TYPE,
   RESIDENT_EXPORT_ACTION,
   type ReportExportEvent,
