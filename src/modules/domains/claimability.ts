@@ -1,7 +1,6 @@
 import {
   type HostnameConfig,
   normalizeHostname,
-  RESERVED_SLUGS,
   resolveHostname,
 } from "@/lib/tenant/hostname";
 
@@ -25,7 +24,7 @@ import type { DomainType } from "@/db/schema";
  * configuration — **except one**. "Already registered" needs a query, so it is
  * deliberately not here: `UNIQUE(hostname)` is what decides it, and the
  * `CONFLICT` it raises says nothing about which municipality holds the
- * hostname (§7.2, §15, story 12).
+ * hostname (CODING_STANDARDS 7.2, §15, §79, story 12).
  */
 
 /**
@@ -39,8 +38,16 @@ import type { DomainType } from "@/db/schema";
  * neither resolves a tenant, so for *assignment* they are one answer. For an
  * operator reading story 16's log they are two different mistakes — one is
  * somebody trying to claim `mics.gov.ph` itself, the other is somebody choosing
- * `admin` as their subdomain — so this verdict tells them apart, and needs
- * `RESERVED_SLUGS` to do it.
+ * `admin` as their subdomain — so this verdict tells them apart.
+ *
+ * It does so by re-asking the *membership* question — is this one of
+ * `config.platformHostnames`? — and reading everything else the classifier
+ * called `PLATFORM` as a reserved name under our root domain. That is the
+ * cheaper of the classifier's two paths to restate, and the reason it is safe
+ * to restate at all is that both answers refuse: a wrong guess changes the log
+ * label and nothing about what may be claimed. Enumerating `RESERVED_SLUGS`
+ * here instead would mean re-deriving the label under the root domain and
+ * re-checking `SLUG_PATTERN`, which is the classifier's whole body.
  */
 export type ClaimRefusal =
   /** Not a usable hostname at all: a scheme, a space, a bare port, an empty string. */
@@ -83,40 +90,13 @@ export type HostnameClaim =
   | { readonly kind: "REFUSED"; readonly reason: ClaimRefusal };
 
 /**
- * The platform's own hostnames, normalized — the one rule this file restates.
- *
- * `resolveHostname` applies it internally and then discards which of its two
- * paths reached `PLATFORM`, so telling `PLATFORM_HOSTNAME` from
- * `RESERVED_SUBDOMAIN` means asking the cheaper of the two questions again.
- * Membership is asked here rather than the reserved-slug rule because it is the
- * smaller restatement: the slug rule would mean re-deriving the label under the
- * root domain and re-checking `SLUG_PATTERN`, which is the classifier's whole
- * body.
+ * The platform's own hostnames, normalized — the one rule this file restates,
+ * and `ClaimRefusal` above argues why it is allowed to.
  */
 function isPlatformHostname(hostname: string, config: HostnameConfig): boolean {
   return config.platformHostnames.some(
     (candidate) => normalizeHostname(candidate) === hostname,
   );
-}
-
-const RESERVED_SLUG_SET: ReadonlySet<string> = new Set(RESERVED_SLUGS);
-
-/**
- * Whether the hostname is one of `RESERVED_SLUGS` under the root domain.
- *
- * Only used to make the *log* more precise — both this and the deeper-name case
- * are `RESERVED_SUBDOMAIN`, so a wrong answer here cannot widen what may be
- * claimed. That is why it is allowed to be the simple suffix test rather than a
- * second copy of the classifier.
- */
-export function isReservedSubdomain(hostname: string, config: HostnameConfig): boolean {
-  const rootDomain = normalizeHostname(config.rootDomain);
-
-  if (!rootDomain || !hostname.endsWith(`.${rootDomain}`)) {
-    return false;
-  }
-
-  return RESERVED_SLUG_SET.has(hostname.slice(0, -(rootDomain.length + 1)));
 }
 
 /**

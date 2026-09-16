@@ -32,9 +32,10 @@ export const VERIFICATION_TOKEN_PATTERN = /^[A-Za-z0-9_-]+$/;
 /**
  * A fresh verification token.
  *
- * `randomBytes` rather than `Math.random`: the token is a credential, and the
- * default generator is seeded predictably enough that two domains registered in
- * the same tick could share one (CODING_STANDARDS 7.4).
+ * `randomBytes` rather than `Math.random`: the token is a credential — §12
+ * makes publishing it the whole proof of ownership — and `Math.random` is not a
+ * CSPRNG, so its output is predictable from enough observed values and two
+ * domains registered in the same tick can share one.
  */
 export function generateVerificationToken(): string {
   return randomBytes(TOKEN_BYTES).toString("base64url");

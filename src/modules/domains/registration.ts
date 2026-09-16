@@ -167,7 +167,7 @@ export async function registerDomain(
       // administrator typed: a trail quoting the input would not say which
       // hostname the municipality now claims. The token is deliberately absent
       // — the trail is readable by every `org:audit:read` holder in the tenant
-      // (§46), and a credential does not belong in it (§7.2).
+      // (§46), and a credential does not belong in it (CODING_STANDARDS 7.2).
       diff: buildAuditDiff(null, {
         municipalityId: row.municipalityId,
         hostname: row.hostname,

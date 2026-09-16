@@ -157,9 +157,6 @@ type DomainData = {
   isActive: boolean;
   verifiedAt: string | null;
   createdAt: string;
-  verificationCheckedAt: string | null;
-  verificationFailureReason: string | null;
-  verificationGivenUpAt: string | null;
   dnsRecords: { type: string; name: string; value: string; purpose: string }[];
 };
 
@@ -263,8 +260,21 @@ beforeAll(async () => {
   expect(process.env.DATABASE_URL).toBe(process.env.TEST_DATABASE_URL);
 });
 
+/**
+ * The structured log, silenced but readable.
+ *
+ * `logger` writes one JSON line per record through `console.log`
+ * (`src/lib/logging/logger.ts`), so spying on it is how a case asserts what
+ * reached the log rather than only what reached the caller — which is both
+ * halves of #137's ninth criterion.
+ */
+let logLines: string[] = [];
+
 beforeEach(async () => {
-  vi.spyOn(console, "log").mockImplementation(() => {});
+  logLines = [];
+  vi.spyOn(console, "log").mockImplementation((line: unknown) => {
+    logLines.push(String(line));
+  });
 
   await db.execute(
     sql`truncate table ${municipalities}, ${auditLogs}, ${systemSettings} cascade`,
@@ -496,17 +506,36 @@ describe("a hostname that may not be claimed", () => {
     expect(await domainRows(sanRoqueId)).toHaveLength(before.length);
   });
 
-  /** #137's ninth criterion: "with the reason in the log and not in the response". */
-  it("keeps the rule that refused it out of the response body", async () => {
+  /**
+   * #137's ninth criterion: "with the reason in the log and not in the
+   * response" — both halves, because either one alone is satisfied by a
+   * refusal that says nothing to anybody.
+   */
+  it.each([
+    ["a malformed hostname", "https://sanroque.gov.ph", "MALFORMED_HOSTNAME"],
+    ["a wildcard", "*.sanroque.gov.ph", "WILDCARD_HOSTNAME"],
+    ["the platform's own hostname", "localhost:3000", "PLATFORM_HOSTNAME"],
+    ["a reserved subdomain slug", "admin.localhost", "RESERVED_SUBDOMAIN"],
+  ])("puts %s's reason in the log and not in the response", async (_case, hostname, reason) => {
     await signInAtSanRoque(DOMAIN_REGISTRAR);
 
-    const body = await bodyOf(await register({ hostname: "admin.localhost" }));
+    const body = await bodyOf(await register({ hostname }));
 
-    expect(JSON.stringify(body)).not.toMatch(
-      /RESERVED_SUBDOMAIN|PLATFORM_HOSTNAME|WILDCARD_HOSTNAME|MALFORMED_HOSTNAME/,
-    );
-    // The caller gets the code's own plain-language message and a correlation
-    // id to quote (§85, §86).
+    // In the log, against the request's correlation id, so an operator
+    // diagnosing a stuck onboarding can read why (§85, §86, story 16).
+    const refusal = logLines.find((line) => line.includes(CORRELATION_ID));
+
+    expect(refusal).toBeDefined();
+    expect(JSON.parse(refusal!)).toMatchObject({
+      correlationId: CORRELATION_ID,
+      refusalReason: reason,
+      path: "/api/domains",
+      method: "POST",
+    });
+
+    // And not in the response: the caller gets the code's own plain-language
+    // message and a correlation id to quote, and no rule name at all.
+    expect(JSON.stringify(body)).not.toContain(reason);
     expect(body.error?.correlationId).toBe(CORRELATION_ID);
   });
 
@@ -790,7 +819,7 @@ describe("reading the tenant's domains back (story 3)", () => {
     expect(domains[0]).toMatchObject({ hostname: "sanroque.localhost", isPrimary: true });
   });
 
-  it("reports a pending domain as pending, with no failure and no give-up", async () => {
+  it("reports a pending domain as pending, and promises nothing #138 has not written", async () => {
     await signInAtSanRoque(DOMAIN_REGISTRAR);
     await register({ hostname: CUSTOM_HOSTNAME });
 
@@ -800,9 +829,19 @@ describe("reading the tenant's domains back (story 3)", () => {
 
     expect(listed).toMatchObject({
       status: "PENDING_VERIFICATION",
-      verificationCheckedAt: null,
-      verificationFailureReason: null,
-      verificationGivenUpAt: null,
+      isVerified: false,
+      isActive: false,
+      verifiedAt: null,
     });
+    // The retry bookkeeping is on the row and off the wire until #138 writes
+    // into it: a field that is null on every row this phase can produce would
+    // be a promise no code keeps (see `DomainPayload`).
+    for (const absent of [
+      "verificationCheckedAt",
+      "verificationFailureReason",
+      "verificationGivenUpAt",
+    ]) {
+      expect(listed).not.toHaveProperty(absent);
+    }
   });
 });

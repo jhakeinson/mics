@@ -77,12 +77,23 @@ export const DEFAULT_DNS_TARGETS: DnsTargets = {
 /**
  * The prefix the ownership TXT record is published under.
  *
- * Shared with Vercel's own domain-verification challenge deliberately, and it
- * does not collide: a TXT name holds many values, each checker looks for its
- * own among them, and asking an administrator for one record name instead of
- * two is the difference story 2 is about. Our token proves the zone to *us*
- * (§12: "a DNS TXT record containing a per-domain token, checked server-side");
- * the provider's challenge, when it issues one, is #139's and lands here too.
+ * Shared with Vercel's own domain-verification challenge deliberately. In DNS
+ * the two do not collide — a TXT name holds many values and each checker looks
+ * for its own among them — and asking an administrator for one record name
+ * instead of two is the difference story 2 is about. Our token proves the zone
+ * to *us* (§12: "a DNS TXT record containing a per-domain token, checked
+ * server-side"); the provider's challenge, when it issues one, lands at the
+ * same name.
+ *
+ * **The risk is the human step, not the protocol** (#139 owns it). Several DNS
+ * provider consoles present one row per record *name* and edit it in place, so
+ * an IT team handed a second `_vercel` value may replace ours with the
+ * provider's, or the reverse — and the symptom is one of the two verifications
+ * silently never passing. #139 adds the provider's challenge and is where this
+ * has to be handled: either by instructing both values as one record
+ * explicitly, or by moving our own token to a prefix of its own. The cost of
+ * moving it is one more record for every municipality, which is why it is not
+ * done pre-emptively here.
  */
 export const VERIFICATION_RECORD_PREFIX = "_vercel";
 

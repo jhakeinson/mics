@@ -36,18 +36,15 @@ export type DomainPayload = {
   isActive: boolean;
   verifiedAt: string | null;
   createdAt: string;
-  /**
-   * When the DNS check last ran, and why it did not pass — story 3's "succeeded,
-   * is pending, or has failed with a reason". Null on a `PLATFORM_SUBDOMAIN`,
-   * which is never checked.
-   */
-  verificationCheckedAt: string | null;
-  verificationFailureReason: string | null;
-  /**
-   * When the schedule stopped re-checking (story 5). Null while it is still
-   * trying, which is how a screen tells "pending" from "given up".
-   */
-  verificationGivenUpAt: string | null;
+  /*
+    The retry bookkeeping — last checked, failure reason, given up — is
+    deliberately **not** here. `TenantDomainRecord` carries it, because #137's
+    migration adds the columns, but nothing in this phase ever writes a value
+    into one: every field would be null on every row this route can produce, and
+    a payload field that is always null is a promise to a caller that no code
+    keeps. Story 3's "pending, or has failed with a reason" is #138's, and #138
+    adds them here when it has something to put in them.
+  */
   /**
    * The records the municipality's IT team has to create (story 2), built from
    * this domain's own token.
@@ -65,8 +62,13 @@ export type DomainPayload = {
  * Resolved here — at the boundary that is already reading the environment —
  * rather than inside the builder, which stays pure and takes them as an
  * argument so a test can drive both cases without one (ADR-0002).
+ *
+ * Exported and passed *in* to `domainPayload` rather than read inside it, for
+ * the reason `hostnameConfig()` is read once in the route: the list serializes
+ * a row at a time, and a read of the environment per row would make the number
+ * of `serverEnv()` calls a function of how many hostnames a tenant holds.
  */
-function dnsTargets(): DnsTargets {
+export function dnsTargets(): DnsTargets {
   const env = serverEnv();
 
   return {
@@ -75,7 +77,10 @@ function dnsTargets(): DnsTargets {
   };
 }
 
-export function domainPayload(record: TenantDomainRecord): DomainPayload {
+export function domainPayload(
+  record: TenantDomainRecord,
+  targets: DnsTargets,
+): DomainPayload {
   return {
     id: record.id,
     hostname: record.hostname,
@@ -86,9 +91,6 @@ export function domainPayload(record: TenantDomainRecord): DomainPayload {
     isActive: record.isActive,
     verifiedAt: record.verifiedAt?.toISOString() ?? null,
     createdAt: record.createdAt.toISOString(),
-    verificationCheckedAt: record.verificationCheckedAt?.toISOString() ?? null,
-    verificationFailureReason: record.verificationFailureReason,
-    verificationGivenUpAt: record.verificationGivenUpAt?.toISOString() ?? null,
     // Keyed off the token rather than off `domainType`, so the one row that
     // could carry instructions is the one row that has something to prove.
     dnsRecords:
@@ -96,7 +98,7 @@ export function domainPayload(record: TenantDomainRecord): DomainPayload {
         ? []
         : buildDnsInstructions(
             { hostname: record.hostname, verificationToken: record.verificationToken },
-            dnsTargets(),
+            targets,
           ),
   };
 }

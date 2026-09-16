@@ -8,7 +8,12 @@ import type { HostnameConfig } from "@/lib/tenant/hostname";
 import { listTenantDomains, registerDomain, registerDomainInput } from "@/modules/domains";
 
 import { requireDomainReader, requireDomainRegistrar } from "./authorize";
-import { domainPayload, type DomainListPayload, type DomainPayload } from "./payload";
+import {
+  dnsTargets,
+  domainPayload,
+  type DomainListPayload,
+  type DomainPayload,
+} from "./payload";
 
 /**
  * The tenant's own hostnames (PRD §12, §87; ticket #137, stories 1 and 2) —
@@ -50,8 +55,12 @@ function hostnameConfig(): HostnameConfig {
 export const GET = apiRoute(async (context) => {
   const tenant = requireDomainReader(context);
   const domains = await listTenantDomains(tenant, db);
+  // Read once for the whole list rather than per row (see `dnsTargets`).
+  const targets = dnsTargets();
 
-  return apiSuccess<DomainListPayload>(domains.map(domainPayload));
+  return apiSuccess<DomainListPayload>(
+    domains.map((domain) => domainPayload(domain, targets)),
+  );
 });
 
 /**
@@ -81,5 +90,5 @@ export const POST = apiRoute(async (context, request) => {
 
   // 201, and the created row: the administrator needs the DNS records back
   // from the registration itself (story 2), not from a second request.
-  return apiSuccess<DomainPayload>(domainPayload(domain), { status: 201 });
+  return apiSuccess<DomainPayload>(domainPayload(domain, dnsTargets()), { status: 201 });
 });

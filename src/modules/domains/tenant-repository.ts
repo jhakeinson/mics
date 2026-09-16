@@ -6,11 +6,10 @@ import {
   type DomainType,
   municipalityDomains,
 } from "@/db/schema";
-import { isUniqueViolation, uniqueViolationConstraint } from "@/db/unique-violation";
+import { isUniqueViolation } from "@/db/unique-violation";
 import type { TenantRequestContext } from "@/lib/auth/tenant-request-context";
-import { AppError } from "@/lib/errors/app-error";
 
-import { DOMAIN_RECORD_COLUMNS, type DomainRecord } from "./repository";
+import { DOMAIN_RECORD_COLUMNS, domainConflict, type DomainRecord } from "./repository";
 
 /**
  * `municipality_domains`, from the tenant's side (PRD §12, §87; ticket #137).
@@ -34,7 +33,7 @@ import { DOMAIN_RECORD_COLUMNS, type DomainRecord } from "./repository";
  *
  * The token is on it because the tenant is the one party that has to know it —
  * it is what their DNS record carries — and off `DomainRecord` because the
- * platform register has no use for a tenant's secret (§7.2). Every field below
+ * platform register has no use for a tenant's secret (CODING_STANDARDS 7.2). Every field below
  * `status` is null or zero on a `PLATFORM_SUBDOMAIN`, which has nothing to
  * prove.
  */
@@ -78,10 +77,17 @@ export async function listTenantDomains(
 /**
  * Whether this municipality already has the one hostname §12 calls its primary.
  *
- * Read inside the registration's transaction, for the reason `hasPrimaryDomain`
- * is: `municipality_domains_one_primary_idx` allows one such row per
- * municipality, and reading it outside would let two concurrent registrations
- * both believe they are the first.
+ * **The answer is advisory, and `municipality_domains_one_primary_idx` is the
+ * guard.** Read committed is what this runs under, so two concurrent
+ * registrations can both read "no primary yet" and both decide they are the
+ * first — reading inside the transaction does not serialize them, and a
+ * docblock claiming it does would be describing a lock that is not taken. What
+ * actually holds is the partial unique index: the second insert trips it and
+ * becomes `domainConflict`, which is why that helper names the primary index as
+ * well as `hostname`.
+ *
+ * It is still read inside the transaction, so the value the insert is built
+ * from and the row it writes are one atomic unit and a rollback takes both.
  */
 export async function hasTenantPrimaryDomain(
   context: TenantRequestContext,
@@ -115,7 +121,7 @@ export async function hasTenantPrimaryDomain(
  * **The conflict names nobody, and nothing here looks.** A hostname already
  * registered gets `CONFLICT` and its plain-language message whether the holder
  * is another municipality or this one, so the refusal cannot be used to ask
- * which municipality owns a hostname (§7.2, §15, §79, story 12). That is also
+ * which municipality owns a hostname (CODING_STANDARDS 7.2, §15, §79, story 12). That is also
  * why "already registered" is absent from the pure claim verdict: answering it
  * needs the table, and the table answers it by refusing rather than by
  * reporting.
@@ -145,16 +151,12 @@ export async function insertTenantDomain(
     return row!;
   } catch (cause) {
     if (isUniqueViolation(cause)) {
-      throw new AppError("CONFLICT", {
-        detail: "A unique constraint refused the domain",
-        logFields: {
-          municipalityId: context.municipalityId,
-          hostname: domain.hostname,
-          // Which index objected is the operator's to know and not the
-          // caller's, so it is named here and not in the detail (§85).
-          constraint: uniqueViolationConstraint(cause),
-        },
-        cause,
+      // `domainConflict` is shared with the platform insert, so the two
+      // refusals are the same refusal — see its docblock for why that is the
+      // one thing these two repositories may share.
+      throw domainConflict(cause, {
+        municipalityId: context.municipalityId,
+        hostname: domain.hostname,
       });
     }
 

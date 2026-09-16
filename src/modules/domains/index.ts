@@ -33,7 +33,6 @@ export {
 } from "./platform-subdomain";
 export {
   resolveHostnameClaim,
-  isReservedSubdomain,
   type ClaimRefusal,
   type HostnameClaim,
 } from "./claimability";
