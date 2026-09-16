@@ -111,6 +111,7 @@ export const AUDIT_ACTIONS = [
   "user_invitation.scope_dropped",
   "branding.updated",
   "municipality_domain.assigned",
+  "municipality_domain.registered",
   "feature_flag.created",
   "feature_flag.updated",
   "feature_flag.enabled",
@@ -410,6 +411,13 @@ const DUPLICATE_CANDIDATE_STATUS_VALUES = {
 const DOMAIN_TYPE_VALUES = {
   PLATFORM_SUBDOMAIN: "Platform subdomain",
   CUSTOM_DOMAIN: "Custom domain",
+} as const satisfies Record<string, string>;
+
+/** §87's onboarding lifecycle, as `municipality_domains.status` spells it (#137). */
+const DOMAIN_STATUS_VALUES = {
+  PENDING_VERIFICATION: "Awaiting DNS verification",
+  VERIFIED: "Verified, not yet serving",
+  ACTIVE: "Serving",
 } as const satisfies Record<string, string>;
 
 /** Why an invitation's chosen barangay was not applied on acceptance (§56.1). */
@@ -717,6 +725,7 @@ export const AUDIT_ENTITIES: {
       },
       isVerified: { label: "Verified", kind: booleanField("Verified", "Not verified") },
       isActive: { label: "Serving", kind: booleanField("Serving", "Not serving") },
+      status: { label: "Onboarding status", kind: enumField(DOMAIN_STATUS_VALUES) },
     },
   },
   feature_flag: {
@@ -1068,6 +1077,24 @@ export const AUDIT_ACTION_PRESENTATIONS: {
     entityType: "municipality_domain",
     label: "Assigned",
     summary: "A hostname was assigned to the municipality.",
+    creation: true,
+  },
+  /**
+   * The same table, written by the municipality itself rather than by the
+   * platform (#137, story 15).
+   *
+   * A second action rather than a reuse of `assigned`, because a reader of the
+   * trail is asking who decided: "assigned" is a super administrator giving a
+   * tenant an address (§21.4), and "registered" is the tenant claiming one. The
+   * row's `actor_role` distinguishes them too, but a label that says "Assigned"
+   * over a municipal administrator's own act would be the trail telling them
+   * something happened *to* them.
+   */
+  "municipality_domain.registered": {
+    action: "municipality_domain.registered",
+    entityType: "municipality_domain",
+    label: "Registered",
+    summary: "The municipality registered a hostname.",
     creation: true,
   },
   "feature_flag.created": {

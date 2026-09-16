@@ -204,6 +204,12 @@ const DASHBOARD_WRITES: { mutation: string; path: string; sections: TenantCacheS
  */
 const OTHER_TENANT_WRITES = [
   "src/app/api/branding/route.ts",
+  // #137's hostname registration. It names no section and moves no §48
+  // figure — the dashboard counts residents, barangays and duplicate
+  // candidates, and where the tenant is *served* is none of those — but it
+  // does change what `GET /api/domains` answers, so it takes ADR-0004's
+  // tenant-wide flush like branding does.
+  "src/app/api/domains/route.ts",
   "src/app/api/branding/assets/route.ts",
   "src/app/api/settings/duplicate-scoring/route.ts",
   "src/app/api/users/[id]/route.ts",

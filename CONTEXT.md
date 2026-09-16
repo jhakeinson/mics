@@ -227,6 +227,31 @@ which is an absent scope and therefore no access (CODING_STANDARDS 1.4).
 _Avoid_: User creation (MICS creates none), account, signup, membership (that
 is what an accepted invitation becomes)
 
+**Hostname Claim**:
+A `municipality_domains` row a municipality wrote for a hostname it does not yet
+answer on — registered, unverified, serving nothing. A request arriving on it
+meets the neutral 404 an unknown hostname meets, because tenant resolution reads
+`is_verified AND is_active` and a claim satisfies neither (§8.3, #137). It
+becomes a domain when DNS proves the zone is the municipality's. The one
+hostname that is *not* first a claim is a subdomain of the platform's own root
+domain: the platform owns that zone, so a municipality self-serving one is
+written verified and serving and resolves at once.
+_Avoid_: Pending domain (the row's status is one of several pending states),
+unverified domain (it is not a domain yet), custom domain (that is the kind, not
+the state)
+
+**Domain Status**:
+`municipality_domains.status`, where a hostname is in onboarding —
+`PENDING_VERIFICATION`, `VERIFIED`, `ACTIVE` — in the vocabulary a screen and an
+operator use. **It is not what tenant resolution reads**: `is_verified` and
+`is_active` have been the only gate since Phase 2 and remain it, and the status
+is written in the same transaction as the booleans it describes, agreeing with
+them by construction (`DOMAIN_STATUS_BOOLEANS`). A third column in the resolver's
+predicate would be a third thing that has to be right for a claim not to become
+an access path.
+_Avoid_: Domain state (drifts into the booleans), lifecycle stage, verification
+status (the retry columns are that)
+
 **Platform-Initiated Invitation**:
 The same invitation, sent by a platform administrator into a municipality they
 **name** (§21.4, ADR-0018; #68). One difference, and it is why this is a second

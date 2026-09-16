@@ -1,0 +1,186 @@
+/**
+ * The DNS records a municipality's IT team has to create, built from the
+ * hostname and its verification token (PRD §8.3, §12; ticket #137, story 2).
+ *
+ * Pure: a hostname, a token and the deployment's provider targets in, a list of
+ * records out. Nothing here looks anything up — the point of story 2 is that
+ * the administrator is handed the exact records without a support call, and the
+ * exactness is a property of a function that can be read and tested rather than
+ * of a page's copy.
+ *
+ * **The values below were read off Vercel's current documentation while this
+ * was written, not recalled** (#137 asks for this explicitly, because a
+ * remembered DNS target is a support call with extra steps):
+ *
+ * - https://vercel.com/docs/domains/working-with-domains/add-a-domain — an apex
+ *   domain is configured with an `A` record, a subdomain with a `CNAME`, and
+ *   "Each project has a unique CNAME record e.g.
+ *   `d1d4fc829fe7bc7c.vercel-dns-017.com`".
+ * - https://vercel.com/docs/domains/working-with-dns — the worked example
+ *   values, "for example, `76.76.21.21` or `cname.vercel-dns-0.com`".
+ * - https://vercel.com/kb/guide/a-record-and-caa-with-vercel — "for most
+ *   projects that value is `76.76.21.21`", and: "Always use the value shown in
+ *   your project's domain card. Newer projects draw a value from a pool of
+ *   anycast IPs … so your card may show a different address such as
+ *   `216.198.79.1`."
+ * - https://vercel.com/docs/platforms/multi-tenant-platforms/reference — the
+ *   verification TXT record's name, in the troubleshooting step "Verify TXT
+ *   record is set correctly: `dig TXT _vercel.tenant1.com`".
+ *
+ * That last documented fact — **the targets are per project, not universal** —
+ * is why `DnsTargets` is a parameter rather than a pair of constants here. The
+ * defaults are the documented "most projects" values so a development
+ * deployment has something to render; a real one sets them from its own domain
+ * card, which is the only source the docs call authoritative.
+ */
+
+/** A record as a person types it into a DNS provider's form. */
+export type DnsRecord = {
+  readonly type: "TXT" | "A" | "CNAME";
+  /**
+   * The **name** field, which is the prefix within the zone rather than the
+   * whole hostname — "For `www.example.com`, the name argument would be `www`"
+   * (Vercel's troubleshooting page, "Using the domain as part of the Name
+   * argument"). `@` is the zone apex, which is the spelling almost every
+   * provider's form accepts for "no prefix".
+   */
+  readonly name: string;
+  readonly value: string;
+  /** What the record is for, in the administrator's language (story 2). */
+  readonly purpose: string;
+};
+
+/** Where this deployment's project tells hostnames to point (read above). */
+export type DnsTargets = {
+  /** The `A` record value an apex domain points at. */
+  readonly apexIpv4: string;
+  /** The `CNAME` value a subdomain points at. */
+  readonly cnameTarget: string;
+};
+
+/**
+ * The documented worked-example values, and the default when a deployment has
+ * not been given its project's own.
+ *
+ * Wrong-by-default is a real risk and an accepted one: the records are
+ * *instructions*, not a security boundary — a municipality that publishes the
+ * wrong A record simply does not resolve, and #138's verification proves
+ * ownership from the TXT record regardless. A refusal to render any
+ * instructions until an environment variable existed would fail the story for
+ * every deployment that has not set one, which is worse.
+ */
+export const DEFAULT_DNS_TARGETS: DnsTargets = {
+  apexIpv4: "76.76.21.21",
+  cnameTarget: "cname.vercel-dns-0.com",
+};
+
+/**
+ * The prefix the ownership TXT record is published under.
+ *
+ * Shared with Vercel's own domain-verification challenge deliberately, and it
+ * does not collide: a TXT name holds many values, each checker looks for its
+ * own among them, and asking an administrator for one record name instead of
+ * two is the difference story 2 is about. Our token proves the zone to *us*
+ * (§12: "a DNS TXT record containing a per-domain token, checked server-side");
+ * the provider's challenge, when it issues one, is #139's and lands here too.
+ */
+export const VERIFICATION_RECORD_PREFIX = "_vercel";
+
+/**
+ * Multi-label public suffixes this builder recognizes, so the apex of a
+ * Philippine government domain is read correctly.
+ *
+ * `example.gov.ph` is an apex and `portal.example.gov.ph` is a subdomain of it;
+ * counting labels alone would call the first a subdomain and hand a
+ * municipality a `CNAME` where its registrar needs an `A` (RFC 1034 §3.6.2 —
+ * a CNAME at a zone apex is not allowed, which is the whole reason the two
+ * cases differ). The full Public Suffix List is not vendored for this: the
+ * tenants are Philippine municipalities and cities (CONTEXT.md), `gov.ph` is
+ * the case that matters, and the failure mode of a suffix this list misses is a
+ * wrong *instruction* that verification then refuses to confirm — not a wrong
+ * tenant.
+ */
+const MULTI_LABEL_SUFFIXES = [
+  "gov.ph",
+  "com.ph",
+  "net.ph",
+  "org.ph",
+  "edu.ph",
+  "mil.ph",
+  "ngo.ph",
+  "i.ph",
+] as const;
+
+/**
+ * The labels of `hostname` that sit below its registrable domain — empty at the
+ * apex, `["portal"]` for `portal.example.gov.ph`.
+ */
+function labelsBelowApex(hostname: string): string[] {
+  const suffix = MULTI_LABEL_SUFFIXES.find((candidate) =>
+    hostname.endsWith(`.${candidate}`),
+  );
+  const labels = hostname.split(".");
+  // The registrable domain is the suffix plus the one label to its left.
+  const registrableLabels = (suffix?.split(".").length ?? 1) + 1;
+
+  return labels.slice(0, Math.max(labels.length - registrableLabels, 0));
+}
+
+/** Whether the hostname *is* the registrable domain rather than a name under it. */
+export function isApexHostname(hostname: string): boolean {
+  return labelsBelowApex(hostname).length === 0;
+}
+
+/**
+ * The records for one registered custom domain.
+ *
+ * Two, always: the TXT that proves the zone is the municipality's, and the one
+ * record that points the hostname at the platform. The second is where the apex
+ * and the subdomain cases part — an `A` at `@` versus a `CNAME` at the prefix —
+ * and #137 asks for exactly that difference to be provable here, at the pure
+ * seam, rather than inferred from a rendered page.
+ *
+ * A `PLATFORM_SUBDOMAIN` never reaches this: it mints no token, and the
+ * platform already answers for its own root domain, so there is nothing for
+ * anybody to create. The caller's type keeps it out — this takes the token, and
+ * a platform subdomain has none.
+ */
+export function buildDnsInstructions(
+  domain: { readonly hostname: string; readonly verificationToken: string },
+  targets: DnsTargets = DEFAULT_DNS_TARGETS,
+): readonly DnsRecord[] {
+  const below = labelsBelowApex(domain.hostname);
+
+  const ownership: DnsRecord = {
+    type: "TXT",
+    // The prefix within the zone, like every other name here: at the apex that
+    // is `_vercel`, and under `portal.example.gov.ph` it is
+    // `_vercel.portal` — the full name being `_vercel.portal.example.gov.ph`,
+    // which is what the documented `dig` command looks up.
+    name: [VERIFICATION_RECORD_PREFIX, ...below].join("."),
+    value: domain.verificationToken,
+    purpose: "Proves to us that this domain is yours. Keep it in place.",
+  };
+
+  if (below.length === 0) {
+    return [
+      ownership,
+      {
+        type: "A",
+        name: "@",
+        value: targets.apexIpv4,
+        purpose: "Points the domain at the platform.",
+      },
+    ];
+  }
+
+  return [
+    ownership,
+    {
+      type: "CNAME",
+      name: below.join("."),
+      value: targets.cnameTarget,
+      purpose: "Points the subdomain at the platform.",
+    },
+  ];
+}

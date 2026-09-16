@@ -121,6 +121,12 @@ const QUERY_BUILDERS: Record<string, string> = {
     "the hostname lookup that produces the tenant; it cannot filter by one",
   "src/modules/domains/repository.ts":
     "a repository: it writes and reads the hostname-to-tenant map itself, which is what a tenant predicate is later derived from (#31)",
+  "src/modules/domains/tenant-repository.ts":
+    "a repository, which applies it: the same hostname-to-tenant map read and written from the *tenant's* side, and the counterpart the platform repository's docblock promised (#137). Its predicate is `municipality_id = context.municipalityId` taken from the resolved `TenantRequestContext` and never a parameter — the row it inserts is what a later request's hostname will resolve *through*, so a caller able to name the tenant would be choosing whose traffic a hostname carries. It is a second file rather than four more functions in `./repository.ts` because those take a `PlatformContext` by construction, and widening one so both could call it would delete §21.4's proof for the platform caller too",
+  "src/modules/domains/registration.ts":
+    "not a query at all: it imports `DOMAIN_STATUS_BOOLEANS` from `@/db/schema`, which is the written agreement between `status` and the two booleans tenant resolution reads, so the row it builds cannot state a combination the migration's backfill would disagree with (#137). Every read and write it performs goes through `./tenant-repository.ts`, which owns the predicate",
+  "src/modules/domains/claimability.ts":
+    "not a query either, and deliberately cannot be one: it is the pure claim verdict, and its `@/db/schema` import is the `DomainType` union alone — which of §12's two kinds the row *would* be. Naming it from the schema rather than restating the two literals is what keeps the verdict and the column from drifting apart (#137, CODING_STANDARDS 2.1, 8.1)",
   "src/modules/branding/repository.ts":
     "a repository, which applies it: the tenant's one branding row, reached by hostname and never by an id a caller sent (#39)",
   "src/modules/municipalities/repository.ts":
