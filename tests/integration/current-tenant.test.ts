@@ -123,6 +123,8 @@ async function seedTenant(hostname: string): Promise<string> {
     isPrimary: true,
     isVerified: true,
     isActive: true,
+    // `status` has no column default (#137); a verified, serving row is ACTIVE.
+    status: "ACTIVE",
   });
 
   return row!.id;

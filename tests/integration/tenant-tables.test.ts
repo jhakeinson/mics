@@ -117,6 +117,7 @@ it("rejects a duplicate hostname across the whole table (§60)", async () => {
     municipalityId: first.id,
     hostname: "sanroque.localhost",
     domainType: "PLATFORM_SUBDOMAIN",
+    status: "ACTIVE",
   });
 
   // A different tenant, so this would pass a per-municipality constraint: the
@@ -126,6 +127,7 @@ it("rejects a duplicate hostname across the whole table (§60)", async () => {
       municipalityId: second.id,
       hostname: "sanroque.localhost",
       domainType: "CUSTOM_DOMAIN",
+      status: "PENDING_VERIFICATION",
     }),
   ).rejects.toThrow();
 });
@@ -138,6 +140,7 @@ it("keeps one primary hostname per tenant (§12)", async () => {
     hostname: "sanroque.localhost",
     domainType: "PLATFORM_SUBDOMAIN",
     isPrimary: true,
+    status: "ACTIVE",
   });
 
   await expect(
@@ -146,6 +149,7 @@ it("keeps one primary hostname per tenant (§12)", async () => {
       hostname: "mis.sanroque.gov.ph",
       domainType: "CUSTOM_DOMAIN",
       isPrimary: true,
+      status: "PENDING_VERIFICATION",
     }),
   ).rejects.toThrow();
 });
@@ -167,6 +171,10 @@ it("stores a domain's defaults per §12", async () => {
       municipalityId: municipality.id,
       hostname: "mis.sanroque.gov.ph",
       domainType: "CUSTOM_DOMAIN",
+      // Named because the column carries no default (#137) — which is the
+      // point: the defaults asserted below are the two booleans' and this row
+      // states the status they describe.
+      status: "PENDING_VERIFICATION",
     })
     .returning();
 

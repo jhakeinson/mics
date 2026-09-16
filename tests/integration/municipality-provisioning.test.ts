@@ -384,6 +384,8 @@ describe("when Clerk fails (ADR-0005's reason for PROVISIONING)", () => {
       isPrimary: true,
       isVerified: true,
       isActive: true,
+      // `status` has no column default (#137); a verified, serving row is ACTIVE.
+      status: "ACTIVE",
     });
 
     const resolution = await resolveTenant(db, "bacoor.localhost:3000", HOSTNAME_CONFIG);

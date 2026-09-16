@@ -1,7 +1,12 @@
 import { and, asc, desc, eq } from "drizzle-orm";
 
 import type { SchemaDatabase } from "@/db/client";
-import { type DomainType, municipalityDomains } from "@/db/schema";
+import {
+  type DomainStatus,
+  type DomainType,
+  DOMAIN_STATUS_BOOLEANS,
+  municipalityDomains,
+} from "@/db/schema";
 import { isUniqueViolation, uniqueViolationConstraint } from "@/db/unique-violation";
 import type { PlatformContext } from "@/lib/api/platform-route";
 import { AppError } from "@/lib/errors/app-error";
@@ -19,7 +24,11 @@ import { AppError } from "@/lib/errors/app-error";
  * the hostname will later resolve *through* (CODING_STANDARDS 1.1, 1.2).
  *
  * The tenant-scoped counterpart, for the municipal administrator who manages
- * their own domains, is Phase 11's.
+ * their own domains, is `./tenant-repository.ts` (#137). It applies the
+ * `municipality_id` predicate itself from a `TenantRequestContext` rather than
+ * sharing these functions: loosening a `PlatformContext` parameter so both
+ * could call one function would take away the thing that makes a §21.4
+ * operation unreachable from a tenant route (CODING_STANDARDS 1.2).
  */
 
 /** A domain as the platform administrator sees it (PRD §12). */
@@ -31,12 +40,25 @@ export type DomainRecord = {
   isPrimary: boolean;
   isVerified: boolean;
   isActive: boolean;
+  /**
+   * Where the hostname is in §87's lifecycle (#137). Beside the two booleans
+   * rather than instead of them: they are what tenant resolution reads, and
+   * this is the same fact in the vocabulary a screen uses.
+   */
+  status: DomainStatus;
   verifiedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
 };
 
-const RECORD_COLUMNS = {
+/**
+ * The projection both sides of the table share (#137).
+ *
+ * Exported so the tenant-scoped repository selects the same columns rather than
+ * its own list: two projections of one row are two places a column added to
+ * `DomainRecord` can be forgotten, and the second one only fails at runtime.
+ */
+export const DOMAIN_RECORD_COLUMNS = {
   id: municipalityDomains.id,
   municipalityId: municipalityDomains.municipalityId,
   hostname: municipalityDomains.hostname,
@@ -44,10 +66,44 @@ const RECORD_COLUMNS = {
   isPrimary: municipalityDomains.isPrimary,
   isVerified: municipalityDomains.isVerified,
   isActive: municipalityDomains.isActive,
+  status: municipalityDomains.status,
   verifiedAt: municipalityDomains.verifiedAt,
   createdAt: municipalityDomains.createdAt,
   updatedAt: municipalityDomains.updatedAt,
 };
+
+/**
+ * `UNIQUE(hostname)`'s refusal, and the partial primary index's, as the one
+ * `AppError` both sides of this module raise (#31, #137).
+ *
+ * Shared deliberately, and it is the *only* thing the platform and tenant
+ * repositories share. Their context types are separate on purpose — that is
+ * what makes a §21.4 operation unreachable from a tenant route — but how a
+ * conflict is *reported* is a disclosure rule rather than an authorization one,
+ * and two copies of it are two places the wrong thing can be said.
+ *
+ * **It names no holder, and nothing here looks.** The caller gets `CONFLICT`
+ * and its plain-language message whether the hostname belongs to another
+ * municipality or to their own, so the refusal cannot be used to ask which
+ * municipality owns a hostname (CODING_STANDARDS 7.2, §15, §79).
+ */
+export function domainConflict(
+  cause: unknown,
+  fields: { municipalityId: string; hostname: string },
+): AppError {
+  return new AppError("CONFLICT", {
+    detail: "A unique constraint refused the domain",
+    logFields: {
+      ...fields,
+      // Which of the table's two unique indexes objected is the operator's to
+      // know and not the caller's, so it is named here and not in the detail:
+      // `hostname`, or the partial index that allows one primary per
+      // municipality, which two concurrent *first* writes can both trip (§85).
+      constraint: uniqueViolationConstraint(cause),
+    },
+    cause,
+  });
+}
 
 /**
  * Every municipality's domains, primary first, for the register that lists the
@@ -62,7 +118,7 @@ export async function listPlatformDomains(
   db: SchemaDatabase,
 ): Promise<DomainRecord[]> {
   return db
-    .select(RECORD_COLUMNS)
+    .select(DOMAIN_RECORD_COLUMNS)
     .from(municipalityDomains)
     .orderBy(desc(municipalityDomains.isPrimary), asc(municipalityDomains.hostname));
 }
@@ -127,12 +183,28 @@ export async function insertMunicipalityDomain(
     isVerified: boolean;
   },
 ): Promise<DomainRecord> {
+  // A platform subdomain is assigned to serve the municipality from the next
+  // request, so a verified one is `ACTIVE`; an unverified one is a claim and
+  // serves nothing, which is what §8.3 means and what Phase 11 proves by DNS.
+  const status = domain.isVerified ? "ACTIVE" : "PENDING_VERIFICATION";
+
   try {
     const [row] = await db
       .insert(municipalityDomains)
       .values({
         ...domain,
-        isActive: true,
+        // `status` carries no column default (#137), so the write names the
+        // state it is in — and then takes **both booleans from the status**
+        // rather than stating one of them here. `isActive: true` used to be
+        // hard-coded beside a derived status, which agreed only because the
+        // one caller passes `isVerified: true`: an unverified row would have
+        // been written `PENDING_VERIFICATION` *and* serving, which is the
+        // (false, true) pair `DOMAIN_STATUS_BOOLEANS` declares unreachable and
+        // the pair that would let an unproven hostname resolve a tenant.
+        // Going through the agreement in one direction makes that
+        // unrepresentable instead of merely unreached.
+        status,
+        ...DOMAIN_STATUS_BOOLEANS[status],
         // Null even for a verified row, deliberately: `verified_at` records
         // the moment a verification happened, and in this phase none did. A
         // platform subdomain is usable because the platform answers for its
@@ -141,26 +213,16 @@ export async function insertMunicipalityDomain(
         // domain's DNS (§8.3).
         verifiedAt: null,
       })
-      .returning(RECORD_COLUMNS);
+      .returning(DOMAIN_RECORD_COLUMNS);
 
     // A returning insert of one row returns one row; the assertion narrows the
     // array type rather than assuming anything about the database.
     return row!;
   } catch (cause) {
     if (isUniqueViolation(cause)) {
-      throw new AppError("CONFLICT", {
-        detail: "A unique constraint refused the domain",
-        logFields: {
-          municipalityId: domain.municipalityId,
-          hostname: domain.hostname,
-          // Which of the table's two unique indexes objected is the
-          // operator's to know and not the caller's, so it is named here and
-          // not in the detail: `hostname`, or the partial index that allows
-          // one primary per municipality, which two concurrent *first*
-          // assignments to one municipality can both trip.
-          constraint: uniqueViolationConstraint(cause),
-        },
-        cause,
+      throw domainConflict(cause, {
+        municipalityId: domain.municipalityId,
+        hostname: domain.hostname,
       });
     }
 

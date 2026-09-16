@@ -206,6 +206,10 @@ export const DEMO_MUNICIPALITIES: readonly DemoMunicipality[] = [
       isPrimary: true,
       isVerified: true,
       isActive: true,
+      // Named rather than defaulted, because the column has no default (#137):
+      // a seeded platform subdomain is verified and serving, so it is `ACTIVE`,
+      // and `DOMAIN_STATUS_BOOLEANS` is the agreement it is holding to.
+      status: "ACTIVE",
     },
     branding: {
       appName: "San Roque Municipal Information System",
@@ -237,6 +241,10 @@ export const DEMO_MUNICIPALITIES: readonly DemoMunicipality[] = [
       isPrimary: true,
       isVerified: true,
       isActive: true,
+      // Named rather than defaulted, because the column has no default (#137):
+      // a seeded platform subdomain is verified and serving, so it is `ACTIVE`,
+      // and `DOMAIN_STATUS_BOOLEANS` is the agreement it is holding to.
+      status: "ACTIVE",
     },
     branding: {
       appName: "Example City Information System",
@@ -268,6 +276,10 @@ export const DEMO_MUNICIPALITIES: readonly DemoMunicipality[] = [
       isPrimary: true,
       isVerified: true,
       isActive: true,
+      // Named rather than defaulted, because the column has no default (#137):
+      // a seeded platform subdomain is verified and serving, so it is `ACTIVE`,
+      // and `DOMAIN_STATUS_BOOLEANS` is the agreement it is holding to.
+      status: "ACTIVE",
     },
   },
 ];

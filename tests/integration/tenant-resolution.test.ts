@@ -5,6 +5,7 @@ import {
   type NewMunicipality,
   type NewMunicipalityDomain,
   auditLogs,
+  domainStatusFor,
   municipalities,
   municipalityBranding,
   municipalityDomains,
@@ -66,6 +67,12 @@ function subdomain(
     isPrimary: true,
     isVerified: true,
     isActive: true,
+    // Derived from the booleans rather than stated, so an override that flips
+    // one of them cannot leave the row disagreeing with itself (#137).
+    status: domainStatusFor({
+      isVerified: overrides.isVerified ?? true,
+      isActive: overrides.isActive ?? true,
+    }),
     ...overrides,
   };
 }

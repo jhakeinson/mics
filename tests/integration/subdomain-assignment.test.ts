@@ -487,6 +487,8 @@ describe("who may reach the operation (§21.4, CODING_STANDARDS 8.2)", () => {
       isPrimary: true,
       isVerified: true,
       isActive: true,
+      // `status` has no column default (#137); a verified, serving row is ACTIVE.
+      status: "ACTIVE",
     });
 
     const response = await assign(id, { hostname: "other.localhost" });
