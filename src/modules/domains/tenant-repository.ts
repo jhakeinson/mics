@@ -235,6 +235,18 @@ export type VerificationCheck = {
  * bounded by this column and by `verification_checked_at`, which is the same
  * column #138's minimum interval reads (see `MINIMUM_VERIFICATION_INTERVAL_MS`)
  * — one mechanism, as #138's decision requires.
+ *
+ * **A check that did not pass may only land on a row that is not yet
+ * verified**, which the predicate enforces rather than the caller. Without it
+ * two checks racing can un-verify a proven domain: an administrator
+ * double-clicks, both requests read the row as pending and both clear the
+ * minimum interval because neither has written `verification_checked_at` yet,
+ * one finds the record and commits `VERIFIED`, and the other — whose resolver
+ * merely timed out — commits `PENDING_VERIFICATION` over the top of it. The
+ * losing check then matches no row and is reported as such, which is truthful:
+ * the domain is verified, and this check is not the news. From #139 on the
+ * same overwrite would take a *serving* hostname dark, so the guard belongs in
+ * the statement and not in a comment asking callers not to do it.
  */
 export async function recordVerificationCheck(
   context: TenantRequestContext,
@@ -253,6 +265,9 @@ export async function recordVerificationCheck(
         eq(municipalityDomains.id, id),
         eq(municipalityDomains.municipalityId, context.municipalityId),
         eq(municipalityDomains.domainType, "CUSTOM_DOMAIN"),
+        // Only on the failure path: a passing check is idempotent over an
+        // already-verified row, and re-proving one is not a state this guards.
+        ...(check.isVerified ? [] : [eq(municipalityDomains.isVerified, false)]),
       ),
     )
     .returning(TENANT_RECORD_COLUMNS);

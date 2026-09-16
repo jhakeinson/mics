@@ -3,7 +3,12 @@ import { DOMAIN_STATUS_BOOLEANS } from "@/db/schema";
 import type { ScopedRequestContext } from "@/lib/auth/tenant-request-context";
 import { AppError } from "@/lib/errors/app-error";
 import { requestLogger } from "@/lib/logging/server";
-import { buildAuditDiff, writeAuditLog, type AuditRequestContext } from "@/modules/audit";
+import {
+  buildAuditDiff,
+  writeAuditLog,
+  DOMAIN_VERIFICATION_FAILURE_VALUES,
+  type AuditRequestContext,
+} from "@/modules/audit";
 
 import { MUNICIPALITY_DOMAIN_ENTITY_TYPE } from "./assignment";
 import type { TxtAnswer, TxtLookup } from "./dns";
@@ -84,16 +89,21 @@ export const MINIMUM_VERIFICATION_INTERVAL_MS = 60_000;
  * (§12, story 3). It discloses nothing about another tenant
  * (CODING_STANDARDS 7.2): every one of them is an answer about a hostname the
  * caller's own municipality registered.
+ *
+ * The four members, each of which the trail labels:
+ *
+ * - `NO_DNS_RECORD` — NXDOMAIN: nothing is published at `_vercel.<hostname>` yet.
+ * - `NO_TXT_RECORD` — the name resolves but carries no TXT record, usually one
+ *   created at the wrong name.
+ * - `TOKEN_MISMATCH` — TXT records are published and none is this domain's token.
+ * - `LOOKUP_FAILED` — our resolver could not answer. Not the municipality's
+ *   fault, and the one an operator acts on.
+ *
+ * Derived from the audit vocabulary rather than declared beside it, so a fifth
+ * reason cannot be added here without a label for a reader (#140). See
+ * `DOMAIN_VERIFICATION_FAILURE_VALUES` for why the dependency runs this way.
  */
-export type VerificationFailureReason =
-  /** NXDOMAIN: nothing is published at `_vercel.<hostname>` yet. */
-  | "NO_DNS_RECORD"
-  /** The name resolves but carries no TXT record — usually one created at the wrong name. */
-  | "NO_TXT_RECORD"
-  /** TXT records are published and none of them is this domain's token. */
-  | "TOKEN_MISMATCH"
-  /** Our resolver could not answer. Not the municipality's fault, and the one an operator acts on. */
-  | "LOOKUP_FAILED";
+export type VerificationFailureReason = keyof typeof DOMAIN_VERIFICATION_FAILURE_VALUES;
 
 export type VerificationOutcome =
   | { readonly kind: "VERIFIED" }
@@ -109,6 +119,9 @@ export type VerificationOutcome =
  * ours" is never a reason to refuse. Each is compared through
  * `verificationTokenMatches`, which is length-then-constant-time — a DNS answer
  * is attacker-chosen input, and `===` on a secret is a timing oracle.
+ *
+ * An empty expected token verifies nothing, whatever is published. See the
+ * comment on the `RECORDS` case.
  *
  * Values are trimmed first. A resolver strips a TXT string's quoting, but a
  * provider's console will happily store the whitespace an administrator pasted
@@ -127,9 +140,14 @@ export function evaluateTxtAnswer(
     case "LOOKUP_FAILED":
       return { kind: "FAILED", reason: "LOOKUP_FAILED" };
     case "RECORDS":
-      return answer.values.some((value) =>
-        verificationTokenMatches(value.trim(), expectedToken),
-      )
+      // An empty expectation matches an empty published value under the
+      // constant-time comparison's own rules, so a tokenless row reaching this
+      // function would verify against a zone that published nothing but a blank
+      // record. `verifyDomain` refuses such a row before it gets here, and this
+      // is the second lock on the same door: the whole proof this phase rests
+      // on must not have a state in which nothing proves it.
+      return expectedToken !== "" &&
+        answer.values.some((value) => verificationTokenMatches(value.trim(), expectedToken))
         ? { kind: "VERIFIED" }
         : { kind: "FAILED", reason: "TOKEN_MISMATCH" };
   }
@@ -157,6 +175,11 @@ export function evaluateTxtAnswer(
  *   not this request is the one that proved it**, so #139's retry path is the
  *   same call site: a domain left verified-but-dark by a failed provider call
  *   reaches it on the next on-demand verify with no second lookup.
+ *
+ * **Return the row you were given when you wrote nothing**, and the row your
+ * `RETURNING` produced when you wrote. `verifyDomain` reads that identity to
+ * decide whether the tenant's cached reads need flushing (ADR-0004), so an
+ * activator that rebuilt an unchanged record would flush on every press.
  *
  * What #139 replaces is this default and nothing else: it registers the
  * hostname with the provider, writes `is_active` with
@@ -261,18 +284,38 @@ function auditableState(domain: TenantDomainRecord) {
  *    transaction (§84, CODING_STANDARDS 4.2).
  * 5. Hand a verified, dark row to #139's seam, *after* the commit.
  *
- * A failing check deliberately does **not** un-verify anything. It can only be
- * reached from `PENDING_VERIFICATION` by step 2, which is the point: a
- * transient resolver failure must never take a municipality's live portal dark,
- * and nothing in this phase asks for verification to be revoked. #141's removal
- * is how a domain stops serving.
+ * A failing check deliberately does **not** un-verify anything. Step 2 is the
+ * ordinary reason it cannot, and `recordVerificationCheck`'s predicate is the
+ * reason it cannot even when two checks race past step 2 together: a write
+ * that clears `is_verified` only matches a row where it is already false. A
+ * transient resolver failure must never take a municipality's live portal
+ * dark, and nothing in this phase asks for verification to be revoked. #141's
+ * removal is how a domain stops serving.
+ *
+ * Returns `wrote` alongside the row so the route knows whether anything
+ * actually changed. The two paths that answer from what is already stored —
+ * the minimum interval and an already-verified domain — must not flush the
+ * tenant's cached reads, or an administrator holding the control down would
+ * invalidate the whole municipality at request rate and the interval would be
+ * bounding the resolver but nothing else (ADR-0004).
  */
+export type VerificationResult = {
+  /** The domain as it now stands. */
+  readonly domain: TenantDomainRecord;
+  /**
+   * Whether this call changed the row — false when the answer came from the
+   * minimum interval or from a domain that was already verified and nothing
+   * was activated. What `revalidateTenantCache` is conditioned on.
+   */
+  readonly wrote: boolean;
+};
+
 export async function verifyDomain(
   context: ScopedRequestContext,
   db: SchemaDatabase,
   id: string,
   dependencies: DomainVerificationDependencies,
-): Promise<TenantDomainRecord | null> {
+): Promise<VerificationResult | null> {
   const { lookup, activate = noProviderActivation, now = () => new Date() } = dependencies;
 
   const domain = await findTenantCustomDomain(context, db, id);
@@ -285,7 +328,7 @@ export async function verifyDomain(
     // Verified and serving: there is nothing left for this path to do. Verified
     // but not yet serving means the provider registration is what is missing,
     // not the proof.
-    return domain.isActive ? domain : activate(context, domain);
+    return domain.isActive ? { domain, wrote: false } : activated(context, domain, activate);
   }
 
   if (domain.verificationToken === null) {
@@ -302,13 +345,11 @@ export async function verifyDomain(
   const at = now();
 
   if (withinMinimumInterval(domain.verificationCheckedAt, at)) {
-    return domain;
+    return { domain, wrote: false };
   }
 
   const answer = await lookup(verificationRecordName(domain.hostname));
   const outcome = evaluateTxtAnswer(answer, domain.verificationToken);
-
-  await reportOutcome(domain, outcome, answer);
 
   const checked = await db.transaction(async (tx) => {
     const row = await recordVerificationCheck(context, tx, domain.id, {
@@ -331,9 +372,12 @@ export async function verifyDomain(
     });
 
     if (row === null) {
-      // The row was read a moment ago under the same predicate; it disappearing
-      // between the two statements is a removal racing a check, and answering
-      // "not found" is the truthful outcome.
+      // Two ways to match nothing, and both are another request having got here
+      // first: the domain was removed (#141), or — on the failure path only — a
+      // concurrent check proved it and this one may no longer clear the flag.
+      // Neither is this check's news to report, so nothing is written and the
+      // caller re-reads below rather than being told the outcome of a check
+      // that did not land.
       return null;
     }
 
@@ -353,11 +397,53 @@ export async function verifyDomain(
     return row;
   });
 
+  // After the commit, never before: a log line saying a check passed for a
+  // transaction that rolled back is an operator reading story 16's log for an
+  // outcome the row never took (§84).
+  await reportOutcome(domain, outcome, answer, checked !== null);
+
   if (checked === null) {
-    return null;
+    // Re-read under the same predicate. A domain a concurrent check just
+    // verified is still this municipality's and still answerable; only one that
+    // was removed is genuinely gone, and that one answers `null` here too.
+    const current = await findTenantCustomDomain(context, db, id);
+
+    return current === null ? null : { domain: current, wrote: false };
   }
 
-  return outcome.kind === "VERIFIED" ? activate(context, checked) : checked;
+  // `wrote` is unconditional from here: this call reached the write, so the row
+  // moved whatever the outcome was — a failure still advances
+  // `verification_checked_at`, `verification_attempts` and the reason, which are
+  // what the administrator's screen is showing. Whether #139's seam wrote *on
+  // top* of that does not change the answer.
+  return {
+    domain: outcome.kind === "VERIFIED" ? await activate(context, checked) : checked,
+    wrote: true,
+  };
+}
+
+/**
+ * Hands an **already-verified**, dark row to #139's seam and reports whether it
+ * changed.
+ *
+ * Only this path needs to ask. A check that ran wrote by definition; a press on
+ * a domain that was proved by some earlier request writes only if the seam
+ * does, and in this tree it never does — so without the question every such
+ * press would flush the tenant's cached reads for nothing.
+ *
+ * Reference identity is the signal, and it is part of `DomainActivator`'s
+ * stated contract rather than an inference about it: an activator that wrote
+ * returns the row its `RETURNING` produced, and one that did not returns the
+ * argument it was given — which is exactly what `noProviderActivation` does.
+ */
+async function activated(
+  context: ScopedRequestContext,
+  domain: TenantDomainRecord,
+  activate: DomainActivator,
+): Promise<VerificationResult> {
+  const next = await activate(context, domain);
+
+  return { domain: next, wrote: next !== domain };
 }
 
 /**
@@ -380,6 +466,7 @@ async function reportOutcome(
   domain: TenantDomainRecord,
   outcome: VerificationOutcome,
   answer: TxtAnswer,
+  landed: boolean,
 ): Promise<void> {
   const logger = await requestLogger();
   const fields = {
@@ -388,6 +475,18 @@ async function reportOutcome(
     domainId: domain.id,
     recordName: verificationRecordName(domain.hostname),
   };
+
+  if (!landed) {
+    // The check ran but its write matched no row — removed, or overtaken by a
+    // concurrent check. Recorded so the log accounts for the lookup that was
+    // performed, and at `info` because nothing is wrong with the domain.
+    logger.info("Domain verification was overtaken and not recorded", {
+      ...fields,
+      outcome: outcome.kind,
+    });
+
+    return;
+  }
 
   if (outcome.kind === "VERIFIED") {
     logger.info("Domain verification passed", fields);

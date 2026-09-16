@@ -23,6 +23,12 @@ export {
   AUDIT_ACTION_PRESENTATIONS,
   AUDIT_ENTITIES,
   AUDIT_ENTITY_TYPES,
+  /**
+   * #138's verification failure vocabulary, which the domains module derives
+   * `VerificationFailureReason` from rather than restating — see its docblock
+   * for why the dependency runs in this direction.
+   */
+  DOMAIN_VERIFICATION_FAILURE_VALUES,
   type AuditAction,
   type AuditActionPresentation,
   type AuditAudience,

@@ -46,11 +46,11 @@ export const POST = apiRoute(
     const tenant = requireDomainVerifier(context);
     const id = await uuidRouteParam(routeContext.params, "id");
 
-    const domain = await verifyDomain(tenant, transactionalDb(), id, {
+    const result = await verifyDomain(tenant, transactionalDb(), id, {
       lookup: resolveTxtRecords,
     });
 
-    if (domain === null) {
+    if (result === null) {
       throw missingDomain(id);
     }
 
@@ -59,12 +59,17 @@ export const POST = apiRoute(
     // flush, as the registration does — a hostname names no section, it is
     // where the whole tenant is served.
     //
-    // Unconditional, including the check that failed and the one the minimum
-    // interval answered from the stored result: a failed check still moves
-    // `verification_checked_at`, `verification_attempts` and the reason, which
-    // are what the administrator's own screen is showing them.
-    revalidateTenantCache(tenant);
+    // Conditional on something having been written, which a failed check has —
+    // it moves `verification_checked_at`, `verification_attempts` and the
+    // reason, and those are what the administrator's own screen is showing
+    // them. The two paths that answer from what was already stored have not:
+    // flushing on those would hand an administrator holding the control down a
+    // tenant-wide invalidation at request rate, which is the cost the minimum
+    // interval exists to refuse.
+    if (result.wrote) {
+      revalidateTenantCache(tenant);
+    }
 
-    return apiSuccess<DomainPayload>(domainPayload(domain, dnsTargets()));
+    return apiSuccess<DomainPayload>(domainPayload(result.domain, dnsTargets()));
   },
 );

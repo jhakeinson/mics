@@ -129,13 +129,21 @@ describe("an answer that does not", () => {
     });
   });
 
-  it("refuses an empty published value against an empty expectation", () => {
-    // Defensive: `verificationTokenMatches("", "")` is true by the constant-time
-    // comparison's own rules, and a row reaching the check with no token is
-    // refused before this point (`verifyDomain` reports it as ours). Asserted
-    // here so a future caller that skipped that guard cannot verify a domain
-    // against nothing at all by way of this function.
-    expect(evaluateTxtAnswer(answer([""]), "")).toEqual({ kind: "VERIFIED" });
+  it("verifies nothing against an empty expected token", () => {
+    // `verificationTokenMatches("", "")` is true by the constant-time
+    // comparison's own rules, so without the guard in `evaluateTxtAnswer` a row
+    // that reached the check with no token would be *proved* by a zone that
+    // published a blank record. `verifyDomain` refuses such a row first; this
+    // is the second lock, and it is asserted rather than described because the
+    // whole of this phase's proof is what it protects.
+    expect(evaluateTxtAnswer(answer([""]), "")).toEqual({
+      kind: "FAILED",
+      reason: "TOKEN_MISMATCH",
+    });
+    expect(evaluateTxtAnswer(answer([TOKEN]), "")).toEqual({
+      kind: "FAILED",
+      reason: "TOKEN_MISMATCH",
+    });
     expect(evaluateTxtAnswer(answer([""]), TOKEN)).toEqual({
       kind: "FAILED",
       reason: "TOKEN_MISMATCH",

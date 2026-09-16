@@ -102,6 +102,13 @@ vi.mock("@clerk/nextjs/server", async (importOriginal) => {
 const dns = vi.hoisted(() => ({
   answer: { kind: "NO_DOMAIN" } as Record<string, unknown>,
   names: [] as string[],
+  /**
+   * Runs while the lookup is in flight, which is the only place a second
+   * request can be interleaved deterministically: everything before it has read
+   * the row and everything after it writes. Used to stage the check-versus-check
+   * race below.
+   */
+  duringLookup: null as null | (() => Promise<void>),
 }));
 
 vi.mock("@/modules/domains/dns", async (importOriginal) => {
@@ -111,6 +118,8 @@ vi.mock("@/modules/domains/dns", async (importOriginal) => {
     ...actual,
     resolveTxtRecords: async (name: string) => {
       dns.names.push(name);
+
+      await dns.duringLookup?.();
 
       return dns.answer;
     },
@@ -315,6 +324,7 @@ beforeEach(async () => {
   cache.revalidated = [];
   dns.answer = { kind: "NO_DOMAIN" };
   dns.names = [];
+  dns.duringLookup = null;
 
   const [sanRoque, exampleCity] = await Promise.all(
     DEMO_MUNICIPALITIES.map(async (demo) => {
@@ -646,6 +656,59 @@ describe("the minimum interval (#138's decision, criterion 6)", () => {
   });
 });
 
+describe("a check racing another check", () => {
+  /**
+   * The failure path may not un-verify a domain, and step 2's early return is
+   * not on its own enough to guarantee that.
+   *
+   * Two requests can both read the row as pending and both clear the minimum
+   * interval, because neither has written `verification_checked_at` yet — an
+   * administrator double-clicking "Check again" is all it takes. If one finds
+   * the record and the other's resolver merely times out, the loser would
+   * otherwise commit `PENDING_VERIFICATION` over a proof that had just landed,
+   * and from #139 on the same overwrite would take a serving hostname dark.
+   * `recordVerificationCheck`'s predicate is what forbids it: a write clearing
+   * `is_verified` matches only a row where it is already false.
+   *
+   * Staged by verifying the row from inside the loser's own lookup, which is
+   * the one point where the interleaving is deterministic.
+   */
+  it("cannot un-verify a domain that a concurrent check just proved", async () => {
+    await signInAtSanRoque();
+    const { id } = await registerCustomDomain();
+
+    dns.answer = { kind: "LOOKUP_FAILED", detail: "ETIMEOUT" };
+    dns.duringLookup = async () => {
+      // The winner, landing while this request is still waiting on its resolver.
+      await db
+        .update(municipalityDomains)
+        .set({
+          status: "VERIFIED",
+          isVerified: true,
+          verifiedAt: new Date(),
+          verificationFailureReason: null,
+        })
+        .where(eq(municipalityDomains.id, id));
+    };
+
+    const data = await oneOf(await verify(id));
+
+    // The loser reports the domain as it actually stands, not the outcome of a
+    // check that was refused.
+    expect(data).toMatchObject({ status: "VERIFIED", isVerified: true });
+
+    const row = await rowById(id);
+
+    expect(row.isVerified).toBe(true);
+    expect(row.verifiedAt).not.toBeNull();
+    expect(row.verificationFailureReason).toBeNull();
+    // Nothing was written, so no failure was recorded against the trail either.
+    expect((await auditRowsFor(sanRoqueId)).map((event) => event.action)).toEqual([
+      "municipality_domain.registered",
+    ]);
+  });
+});
+
 describe("only a custom domain is reachable by this transition (criterion 8)", () => {
   /**
    * #12's comment names this as the phase's standing hazard. A platform
@@ -690,7 +753,7 @@ describe("only a custom domain is reachable by this transition (criterion 8)", (
 });
 
 describe("the permission the route requires (§21.3, criterion 1)", () => {
-  it("verifies under org:domain:verify", async () => {
+  it("refuses a holder of read and create who lacks org:domain:verify", async () => {
     await signInAtSanRoque(DOMAIN_REGISTRAR);
     const { id } = await registerCustomDomain();
 
@@ -859,6 +922,27 @@ describe("what a check invalidates (ADR-0004)", () => {
     cache.revalidated = [];
     await verify(id);
 
+    expect(cache.revalidated).toEqual([]);
+  });
+
+  /**
+   * The minimum interval bounds the resolver; without this it would bound
+   * nothing else. `revalidateTenantCache` is ADR-0004's *tenant-wide* flush —
+   * it drops the municipality's residents, dashboard, duplicates and audit
+   * reads — so a verifier holding the control down would invalidate the whole
+   * municipality at request rate while performing no lookup at all.
+   */
+  it("invalidates nothing when the answer came from the stored result", async () => {
+    await signInAtSanRoque();
+    const { id } = await registerCustomDomain();
+
+    dns.answer = { kind: "NO_DOMAIN" };
+    await verify(id);
+
+    cache.revalidated = [];
+    await verify(id);
+
+    expect(dns.names).toHaveLength(1);
     expect(cache.revalidated).toEqual([]);
   });
 
