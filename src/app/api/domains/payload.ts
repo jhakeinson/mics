@@ -36,15 +36,25 @@ export type DomainPayload = {
   isActive: boolean;
   verifiedAt: string | null;
   createdAt: string;
-  /*
-    The retry bookkeeping — last checked, failure reason, given up — is
-    deliberately **not** here. `TenantDomainRecord` carries it, because #137's
-    migration adds the columns, but nothing in this phase ever writes a value
-    into one: every field would be null on every row this route can produce, and
-    a payload field that is always null is a promise to a caller that no code
-    keeps. Story 3's "pending, or has failed with a reason" is #138's, and #138
-    adds them here when it has something to put in them.
-  */
+  /**
+   * When the DNS check last ran, and what it found (#137 left these off until
+   * something wrote into them; #138 writes into them).
+   *
+   * Story 3's whole answer: "succeeded, is pending, or has failed with a
+   * reason, so that I know whether to chase our IT team". The reason is a code
+   * from `VerificationFailureReason` rather than a sentence — the words belong
+   * to whatever renders it, the way every other enumeration on the wire works —
+   * and unlike a *claim* refusal it is deliberately the caller's to see: it is
+   * a fact about their own zone and discloses nothing about another tenant
+   * (CODING_STANDARDS 7.2).
+   *
+   * `verificationCheckedAt` is also what tells an administrator that a second
+   * press inside the minimum interval returned the stored result: the timestamp
+   * did not move. `verificationGivenUpAt` stays off the wire until #140 can
+   * write one.
+   */
+  verificationCheckedAt: string | null;
+  verificationFailureReason: string | null;
   /**
    * The records the municipality's IT team has to create (story 2), built from
    * this domain's own token.
@@ -91,6 +101,8 @@ export function domainPayload(
     isActive: record.isActive,
     verifiedAt: record.verifiedAt?.toISOString() ?? null,
     createdAt: record.createdAt.toISOString(),
+    verificationCheckedAt: record.verificationCheckedAt?.toISOString() ?? null,
+    verificationFailureReason: record.verificationFailureReason,
     // Keyed off the token rather than off `domainType`, so the one row that
     // could carry instructions is the one row that has something to prove.
     dnsRecords:

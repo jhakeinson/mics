@@ -112,6 +112,8 @@ export const AUDIT_ACTIONS = [
   "branding.updated",
   "municipality_domain.assigned",
   "municipality_domain.registered",
+  "municipality_domain.verified",
+  "municipality_domain.verification_failed",
   "feature_flag.created",
   "feature_flag.updated",
   "feature_flag.enabled",
@@ -185,6 +187,13 @@ export type AuditFieldKind =
   | { readonly kind: "IDENTIFIER" }
   /** A calendar day, stored as `YYYY-MM-DD` and read as a date (§39, #75). */
   | { readonly kind: "DATE" }
+  /**
+   * An *instant*, stored as a timestamp and printed in the municipality's own
+   * zone — distinct from `DATE`, which truncates to the calendar day it is
+   * given and would report a 01:00 Manila verification as the previous day
+   * (#138).
+   */
+  | { readonly kind: "TIMESTAMP" }
   /**
    * A flag, with the words each side of it means. "true"/"false" is the
    * column's vocabulary; "On file"/"None on file" is the reader's.
@@ -420,6 +429,33 @@ const DOMAIN_STATUS_VALUES = {
   ACTIVE: "Serving",
 } as const satisfies Record<string, string>;
 
+/**
+ * Why a DNS check did not prove a domain (#138).
+ *
+ * Declared *here* and imported by the domains module, rather than restated on
+ * both sides the way `DOMAIN_STATUS_VALUES` above restates the status enum.
+ * The direction matters: this file is read by the browser and may not import
+ * from a module that carries repositories (CODING_STANDARDS 6.6), but the
+ * dependency the other way is already there — `verification.ts` imports
+ * `writeAuditLog` from this module — so the vocabulary lives at the end every
+ * side can reach.
+ *
+ * That is what makes drift impossible rather than merely tested for.
+ * `VerificationFailureReason` is `keyof typeof` this object, so #140's fifth
+ * reason does not typecheck until it has a label here — where the alternative
+ * was a second list and a test that does not in fact watch it, since
+ * `audit-presentation-coverage` scans for action constants and entity types
+ * and never looks at a field's vocabulary (see the note on
+ * `AUDIT_ENTITIES`). An unlabelled key is dropped from the rendered entry
+ * silently, which is exactly the failure a type is better at catching.
+ */
+export const DOMAIN_VERIFICATION_FAILURE_VALUES = {
+  NO_DNS_RECORD: "No record found at that name yet",
+  NO_TXT_RECORD: "The name exists but publishes no TXT record",
+  TOKEN_MISMATCH: "A TXT record is published, but not this domain's token",
+  LOOKUP_FAILED: "The check could not be performed",
+} as const satisfies Record<string, string>;
+
 /** Why an invitation's chosen barangay was not applied on acceptance (§56.1). */
 const SCOPE_DROP_REASON_VALUES = {
   BARANGAY_INACTIVE: "The chosen barangay was no longer active",
@@ -512,6 +548,7 @@ const TEXT = { kind: "TEXT" } as const satisfies AuditFieldKind;
 const NUMBER = { kind: "NUMBER" } as const satisfies AuditFieldKind;
 const IDENTIFIER = { kind: "IDENTIFIER" } as const satisfies AuditFieldKind;
 const DATE = { kind: "DATE" } as const satisfies AuditFieldKind;
+const TIMESTAMP = { kind: "TIMESTAMP" } as const satisfies AuditFieldKind;
 const WITHHELD = { kind: "WITHHELD" } as const satisfies AuditFieldKind;
 
 const booleanField = (whenTrue: string, whenFalse: string): AuditFieldKind => ({
@@ -726,6 +763,24 @@ export const AUDIT_ENTITIES: {
       isVerified: { label: "Verified", kind: booleanField("Verified", "Not verified") },
       isActive: { label: "Serving", kind: booleanField("Serving", "Not serving") },
       status: { label: "Onboarding status", kind: enumField(DOMAIN_STATUS_VALUES) },
+      /** When DNS proved the zone was the municipality's (#138). */
+      verifiedAt: { label: "Verified on", kind: TIMESTAMP },
+      /**
+       * Why the last check did not prove it — the one refusal reason in this
+       * phase that *is* the reader's to see, because it is a fact about their
+       * own zone rather than a rule of ours (see `VerificationFailureReason`).
+       */
+      verificationFailureReason: {
+        label: "Reason",
+        kind: enumField(DOMAIN_VERIFICATION_FAILURE_VALUES),
+      },
+      /**
+       * How many checks have run. On the trail because it is what makes two
+       * identical failures two legible entries rather than one repeated with
+       * an empty diff, and because it is the count #140's give-up is bounded
+       * by.
+       */
+      verificationAttempts: { label: "Checks run", kind: NUMBER },
     },
   },
   feature_flag: {
@@ -1097,6 +1152,34 @@ export const AUDIT_ACTION_PRESENTATIONS: {
     summary: "The municipality registered a hostname.",
     creation: true,
   },
+  /**
+   * The DNS proof landing (#138, story 15).
+   *
+   * `creation: false`: the row existed — the registration created it — and what
+   * this entry records is a column moving. #104 renders a creation with no
+   * before side, and a verification whose before side was hidden would not say
+   * the thing an auditor is reading it for, which is that the domain was
+   * *previously* unproven.
+   */
+  "municipality_domain.verified": {
+    action: "municipality_domain.verified",
+    entityType: "municipality_domain",
+    label: "Verified",
+    summary: "A DNS check proved the municipality controls this domain.",
+    creation: false,
+  },
+  /**
+   * And not landing, which is its own event rather than the same one with a
+   * different diff: an operator and an auditor both ask "how many times has
+   * this failed, and why", and §46's action filter is what answers it.
+   */
+  "municipality_domain.verification_failed": {
+    action: "municipality_domain.verification_failed",
+    entityType: "municipality_domain",
+    label: "Verification failed",
+    summary: "A DNS check did not prove this domain, and it stays unverified.",
+    creation: false,
+  },
   "feature_flag.created": {
     action: "feature_flag.created",
     entityType: "feature_flag",
@@ -1424,6 +1507,11 @@ function renderValue(kind: AuditFieldKind, value: unknown): RenderedValue {
     case "DATE":
       return { kind: "TEXT", text: calendarDayText(value) };
 
+    // The same formatting the entry's own `createdAt` gets, for the same
+    // reason: two times on one screen must be one calendar.
+    case "TIMESTAMP":
+      return { kind: "TEXT", text: instantText(value) };
+
     case "IDENTIFIER":
       return { kind: "IDENTIFIER", text: stringify(value) };
 
@@ -1499,6 +1587,22 @@ const ENTRY_TIME = new Intl.DateTimeFormat("en-PH", {
  * repository, or the ISO string a payload carries. */
 export function auditEntryTimeText(at: Date | string): string {
   return ENTRY_TIME.format(typeof at === "string" ? new Date(at) : at);
+}
+
+/**
+ * An instant as the trail prints it, in `Asia/Manila`.
+ *
+ * `verified_at` is a `timestamp`, not a `date`, so `calendarDayText` would
+ * take the leading `YYYY-MM-DD` off its UTC serialization and print a check
+ * that passed at 01:00 Manila as the day before (#138). An unparseable value
+ * is returned verbatim rather than as "Invalid Date", which is what every
+ * other renderer in this file does with a value it cannot read.
+ */
+function instantText(value: unknown): string {
+  const raw = stringify(value);
+  const at = new Date(raw);
+
+  return Number.isNaN(at.getTime()) ? raw : ENTRY_TIME.format(at);
 }
 
 /**

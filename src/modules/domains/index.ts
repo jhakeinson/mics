@@ -27,6 +27,19 @@ export {
 } from "./assignment";
 export { registerDomain, MUNICIPALITY_DOMAIN_REGISTERED } from "./registration";
 export {
+  verifyDomain,
+  evaluateTxtAnswer,
+  noProviderActivation,
+  MINIMUM_VERIFICATION_INTERVAL_MS,
+  MUNICIPALITY_DOMAIN_VERIFIED,
+  MUNICIPALITY_DOMAIN_VERIFICATION_FAILED,
+  type DomainActivator,
+  type DomainVerificationDependencies,
+  type VerificationFailureReason,
+  type VerificationOutcome,
+} from "./verification";
+export { resolveTxtRecords, type TxtAnswer, type TxtLookup } from "./dns";
+export {
   resolvePlatformSubdomain,
   type PlatformSubdomainVerdict,
   type SubdomainRejection,
@@ -44,6 +57,7 @@ export {
 export {
   buildDnsInstructions,
   isApexHostname,
+  verificationRecordName,
   DEFAULT_DNS_TARGETS,
   VERIFICATION_RECORD_PREFIX,
   type DnsRecord,

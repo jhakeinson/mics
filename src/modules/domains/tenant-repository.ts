@@ -1,4 +1,4 @@
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, sql } from "drizzle-orm";
 
 import type { SchemaDatabase } from "@/db/client";
 import {
@@ -162,4 +162,115 @@ export async function insertTenantDomain(
 
     throw cause;
   }
+}
+
+/**
+ * One of this municipality's custom domains, by id — the read every #138
+ * transition starts from.
+ *
+ * **`domain_type = 'CUSTOM_DOMAIN'` is in the predicate, not checked
+ * afterwards**, and it is the same hazard #12's comment names. A platform
+ * subdomain is `is_verified: true` with a **null `verified_at`**, verified by
+ * construction because the platform owns the zone; it never entered §87's
+ * lifecycle and has no token to prove. A lifecycle read that could return one
+ * is a lifecycle write that could touch one, and the failure mode of touching
+ * them is a neutral 404 for every tenant at once. So the filter is here, where
+ * a caller cannot forget it, and the id of a platform subdomain is as absent
+ * from this municipality as an id belonging to nobody (§15,
+ * CODING_STANDARDS 7.2).
+ */
+export async function findTenantCustomDomain(
+  context: TenantRequestContext,
+  db: SchemaDatabase,
+  id: string,
+): Promise<TenantDomainRecord | null> {
+  const [row] = await db
+    .select(TENANT_RECORD_COLUMNS)
+    .from(municipalityDomains)
+    .where(
+      and(
+        eq(municipalityDomains.id, id),
+        eq(municipalityDomains.municipalityId, context.municipalityId),
+        eq(municipalityDomains.domainType, "CUSTOM_DOMAIN"),
+      ),
+    )
+    .limit(1);
+
+  return row ?? null;
+}
+
+/**
+ * What one verification check leaves behind (§12, §87; #138).
+ *
+ * The three booleans-and-status fields arrive together from
+ * `DOMAIN_STATUS_BOOLEANS`, so the column a screen reads and the columns the
+ * resolver reads cannot be written out of agreement (#137's third decision).
+ * `verifiedAt` is absent on a failure rather than null: a check that did not
+ * pass has nothing to say about when one did, and passing null would make a
+ * failing re-check able to erase a verification.
+ */
+export type VerificationCheck = {
+  status: DomainStatus;
+  isVerified: boolean;
+  isActive: boolean;
+  verifiedAt?: Date;
+  verificationCheckedAt: Date;
+  /** The failure's reason code, or null when the check passed. */
+  verificationFailureReason: string | null;
+};
+
+/**
+ * Records the outcome of one check against one custom domain.
+ *
+ * The same three-part predicate `findTenantCustomDomain` reads under, restated
+ * on the update rather than trusted from the read: the row was read in an
+ * earlier statement, and an `UPDATE ... WHERE id = ?` alone would be a
+ * lifecycle write with nothing stopping it landing on a platform subdomain if
+ * the read above ever widened.
+ *
+ * `verification_attempts` is incremented in SQL rather than read and written
+ * back, so two checks racing cannot both write "1" — and because "how many
+ * checks have run" is a count of statements, which is a thing the database is
+ * better placed to know than this process is. **#140 reads it**: its backoff is
+ * bounded by this column and by `verification_checked_at`, which is the same
+ * column #138's minimum interval reads (see `MINIMUM_VERIFICATION_INTERVAL_MS`)
+ * — one mechanism, as #138's decision requires.
+ *
+ * **A check that did not pass may only land on a row that is not yet
+ * verified**, which the predicate enforces rather than the caller. Without it
+ * two checks racing can un-verify a proven domain: an administrator
+ * double-clicks, both requests read the row as pending and both clear the
+ * minimum interval because neither has written `verification_checked_at` yet,
+ * one finds the record and commits `VERIFIED`, and the other — whose resolver
+ * merely timed out — commits `PENDING_VERIFICATION` over the top of it. The
+ * losing check then matches no row and is reported as such, which is truthful:
+ * the domain is verified, and this check is not the news. From #139 on the
+ * same overwrite would take a *serving* hostname dark, so the guard belongs in
+ * the statement and not in a comment asking callers not to do it.
+ */
+export async function recordVerificationCheck(
+  context: TenantRequestContext,
+  db: SchemaDatabase,
+  id: string,
+  check: VerificationCheck,
+): Promise<TenantDomainRecord | null> {
+  const [row] = await db
+    .update(municipalityDomains)
+    .set({
+      ...check,
+      verificationAttempts: sql`${municipalityDomains.verificationAttempts} + 1`,
+    })
+    .where(
+      and(
+        eq(municipalityDomains.id, id),
+        eq(municipalityDomains.municipalityId, context.municipalityId),
+        eq(municipalityDomains.domainType, "CUSTOM_DOMAIN"),
+        // Only on the failure path: a passing check is idempotent over an
+        // already-verified row, and re-proving one is not a state this guards.
+        ...(check.isVerified ? [] : [eq(municipalityDomains.isVerified, false)]),
+      ),
+    )
+    .returning(TENANT_RECORD_COLUMNS);
+
+  return row ?? null;
 }

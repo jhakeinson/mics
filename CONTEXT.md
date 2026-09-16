@@ -252,6 +252,25 @@ an access path.
 _Avoid_: Domain state (drifts into the booleans), lifecycle stage, verification
 status (the retry columns are that)
 
+**Verification Check**:
+One server-side DNS lookup of `_vercel.<hostname>`, compared against the
+domain's own token — the whole proof that a municipality controls the zone its
+hostname sits in (§8.3, #138). A hostname is never accepted on the strength of
+an HTTP request reaching it or of where it points; the TXT record is the only
+proof. A check that finds the token moves the claim to `VERIFIED` and stamps
+`verified_at`; one that does not leaves the row exactly where it was, with a
+reason recorded, and writes **no activation** — proving a domain and turning it
+on are two acts, and only the second makes a hostname resolve.
+
+It is bounded by a **minimum interval** per domain
+(`MINIMUM_VERIFICATION_INTERVAL_MS`): a second check inside that window returns
+the stored result and performs no lookup, so the control an administrator
+presses cannot drive the resolver. The interval reads
+`verification_checked_at`, which is the same column the scheduled re-check's
+backoff uses — one mechanism, not two.
+_Avoid_: Domain validation (that is the claim rules, which are pure), DNS check
+(too broad — nothing checks the `A` or `CNAME` record), ownership challenge
+
 **Platform-Initiated Invitation**:
 The same invitation, sent by a platform administrator into a municipality they
 **name** (§21.4, ADR-0018; #68). One difference, and it is why this is a second

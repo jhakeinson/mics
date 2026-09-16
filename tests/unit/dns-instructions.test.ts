@@ -4,6 +4,7 @@ import {
   buildDnsInstructions,
   DEFAULT_DNS_TARGETS,
   isApexHostname,
+  verificationRecordName,
   VERIFICATION_RECORD_PREFIX,
   type DnsTargets,
 } from "@/modules/domains/dns-instructions";
@@ -168,6 +169,45 @@ describe("the provider targets", () => {
 
     expect(records).toContainEqual(
       expect.objectContaining({ type: "A", value: DEFAULT_DNS_TARGETS.apexIpv4 }),
+    );
+  });
+});
+
+/**
+ * Ticket #138: the name the check looks up is the record the instructions asked
+ * for.
+ *
+ * This is the one way this phase could fail *silently*. If the two spellings
+ * ever parted, every municipality would publish a correct record and no domain
+ * would ever verify — and neither file would look wrong on its own, because
+ * each is internally consistent. So the instruction is expanded into its zone
+ * here and asserted to be exactly what `verificationRecordName` asks a resolver
+ * for.
+ */
+describe("the name the instruction creates and the name #138 looks up", () => {
+  const txtOf = (hostname: string) =>
+    buildDnsInstructions({ hostname, verificationToken: TOKEN }, TARGETS).find(
+      (record) => record.type === "TXT",
+    )!;
+
+  it.each([
+    ["an apex", "sanroque.gov.ph", "sanroque.gov.ph"],
+    ["a subdomain", "portal.sanroque.gov.ph", "sanroque.gov.ph"],
+    ["a deeper name", "mis.portal.sanroque.gov.ph", "sanroque.gov.ph"],
+    ["a two-label apex", "example.com", "example.com"],
+  ])("agree for %s", (_case, hostname, zone) => {
+    // What an administrator's provider stores: the name field, inside the zone
+    // whose apex the registrar gave them.
+    const asStored = `${txtOf(hostname).name}.${zone}`;
+
+    expect(asStored).toBe(verificationRecordName(hostname));
+  });
+
+  it("is the hostname under the documented prefix", () => {
+    // The `dig TXT _vercel.tenant1.com` of Vercel's own troubleshooting step,
+    // which is where the prefix came from (see `VERIFICATION_RECORD_PREFIX`).
+    expect(verificationRecordName("portal.sanroque.gov.ph")).toBe(
+      `${VERIFICATION_RECORD_PREFIX}.portal.sanroque.gov.ph`,
     );
   });
 });

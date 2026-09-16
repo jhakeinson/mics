@@ -143,6 +143,28 @@ export function isApexHostname(hostname: string): boolean {
 }
 
 /**
+ * The fully-qualified name #138's TXT lookup asks about — the same record the
+ * instruction above tells the municipality to create, spelled the way a
+ * resolver wants it.
+ *
+ * The two spellings differ and both are right: a DNS provider's form takes the
+ * name *within the zone* (`_vercel`, or `_vercel.portal`), and a resolver takes
+ * the whole name (`_vercel.example.gov.ph`). Appending the prefix to the
+ * hostname produces the second from the first for every case, apex and
+ * subdomain alike, because the zone-relative name is exactly the hostname's own
+ * labels below the apex with the prefix in front.
+ *
+ * **Here, beside the builder, on purpose.** If the check looked up a name the
+ * instructions never asked for, every municipality would publish a correct
+ * record and never verify — and nothing in either file would look wrong on its
+ * own. `tests/unit/dns-instructions.test.ts` holds the two together by
+ * expanding the instruction into the zone and asserting it is this.
+ */
+export function verificationRecordName(hostname: string): string {
+  return `${VERIFICATION_RECORD_PREFIX}.${hostname}`;
+}
+
+/**
  * The records for one registered custom domain.
  *
  * Two, always: the TXT that proves the zone is the municipality's, and the one

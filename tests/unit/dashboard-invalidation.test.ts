@@ -210,6 +210,12 @@ const OTHER_TENANT_WRITES = [
   // does change what `GET /api/domains` answers, so it takes ADR-0004's
   // tenant-wide flush like branding does.
   "src/app/api/domains/route.ts",
+  // #138's on-demand DNS check, for the same reason and with the same flush:
+  // verification moves `status`, `verified_at` and the recorded reason, which
+  // are what `GET /api/domains` shows the administrator — and it moves no §48
+  // figure, because proving a hostname changes nothing about who is on the
+  // register.
+  "src/app/api/domains/[id]/verify/route.ts",
   "src/app/api/branding/assets/route.ts",
   "src/app/api/settings/duplicate-scoring/route.ts",
   "src/app/api/users/[id]/route.ts",
