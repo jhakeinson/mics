@@ -6,10 +6,11 @@ import type { AuditTrailPayload } from "@/app/api/audit-logs/payload";
 import { AuditEntryList } from "@/components/audit/audit-entry-list";
 import { ApiErrorAlert } from "@/components/failure/api-error-alert";
 import { FailureState } from "@/components/failure/failure-state";
-import { serverApiFetch } from "@/lib/api/server-fetch";
+import { currentScopeKey, serverApiFetch } from "@/lib/api/server-fetch";
 import { auditFiltersApplied, auditTrailQuery } from "@/modules/audit/list-contract";
 
 import { auditViewerAccess } from "./access";
+import { AuditTrailExportLink } from "./export-link";
 import { auditTrailParams, clearedFiltersAddress } from "./query";
 import { AuditTrailFilters } from "./trail-filters";
 import { AuditTrailPagination } from "./trail-pagination";
@@ -88,19 +89,41 @@ export default async function AuditTrailPage({ searchParams }: PageProps<"/audit
 
   const query = auditTrailQuery.parse(params);
 
-  // `no-store`, like the registry's: ADR-0004's key covers the tenant, the
-  // actor's role, their permissions and their scope — not the state of the
-  // trail — and the trail grows on every mutation in the municipality, so a
-  // cached page is a page that is wrong as soon as anybody does anything.
-  const trail = await serverApiFetch<AuditTrailPayload>(
-    `/api/audit-logs${auditTrailParams(query)}`,
-    { cache: "no-store" },
-  );
+  const [trail, exportScopeKey] = await Promise.all([
+    // `no-store`, like the registry's: ADR-0004's key covers the tenant, the
+    // actor's role, their permissions and their scope — not the state of the
+    // trail — and the trail grows on every mutation in the municipality, so a
+    // cached page is a page that is wrong as soon as anybody does anything.
+    serverApiFetch<AuditTrailPayload>(`/api/audit-logs${auditTrailParams(query)}`, {
+      cache: "no-store",
+    }),
+    /*
+      ADR-0004's key for §54's control, minted only for the reader who is
+      offered one — a key computed for somebody who will not see the button is
+      a key nothing uses (§63, ticket 133). The route recomputes it from the
+      hostname-resolved tenant and the session either way, so this grants
+      nothing (CODING_STANDARDS 1.1).
+    */
+    access.exportable ? currentScopeKey() : null,
+  ]);
 
   return (
     <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-8 px-6 py-16">
       <header className="flex flex-col gap-2">
-        <h1 className="text-3xl font-semibold tracking-tight">Audit trail</h1>
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <h1 className="text-3xl font-semibold tracking-tight">Audit trail</h1>
+          {/*
+            Beside the heading and outside the `trail.ok` branch, deliberately:
+            the file is the server's answer to the address and not to what this
+            page managed to render, so a read that failed still leaves the
+            reader able to take the entries out. What decides whether it is
+            offered at all is §21.3 — a barangay administrator reads this trail
+            and does not export it (`./access.ts`).
+          */}
+          {access.exportable ? (
+            <AuditTrailExportLink query={query} scopeKey={exportScopeKey} />
+          ) : null}
+        </div>
         <p className="text-muted-foreground">
           {/*
             What this reader is looking at is not spelled out by scope, for the

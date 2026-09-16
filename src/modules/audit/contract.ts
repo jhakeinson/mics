@@ -1,13 +1,14 @@
 import type { OrganizationRole } from "@/lib/auth/scope";
 import type { OrganizationPermission } from "@/lib/authorization/permissions";
 import { DUPLICATE_SIGNALS } from "@/modules/duplicates/contract";
+import { RESIDENT_CONTACT_PERMISSION } from "@/modules/residents/contact";
 import type { ResidentField } from "@/modules/residents/contract";
 
 /**
  * What an audit row's diff says, in the words the reader of the trail uses
  * (PRD §46, §73; #104).
  *
- * `previous_values`, `new_values` and `changed_fields` are written by eleven
+ * `previous_values`, `new_values` and `changed_fields` are written by twelve
  * modules in the database's vocabulary — `dateOfBirth`, `psgcCode`,
  * `mobileNumberRecorded` — because that is what a diff of a record is. This
  * file is the one place that vocabulary is translated, and it is the only
@@ -25,7 +26,7 @@ import type { ResidentField } from "@/modules/residents/contract";
  * are tuples, and the two maps below are indexed by them — the pattern
  * `FEATURE_FLAG_KEYS` uses in `@/lib/feature-flags/registry` — so an entity or
  * an action named in a tuple with no presentation fails to compile and vice
- * versa. What the compiler cannot see is a *twelfth* module starting to write
+ * versa. What the compiler cannot see is a *thirteenth* module starting to write
  * a type nobody added to the tuple, so
  * `tests/unit/audit-presentation-coverage.test.ts` reads the constants the
  * modules actually declare and fails when one of them has no label here. The
@@ -44,8 +45,8 @@ import type { ResidentField } from "@/modules/residents/contract";
  * The tuple is what closes the set; `AUDIT_ENTITIES` below is indexed by it.
  * Each member is the value of an exported `*_ENTITY_TYPE` constant in the
  * module that writes it — the coverage test is what pins that correspondence,
- * because the constants live in eleven modules and importing them here would
- * pull eleven repositories into a file the browser reads.
+ * because the constants live in twelve modules and importing them here would
+ * pull twelve repositories into a file the browser reads.
  */
 export const AUDIT_ENTITY_TYPES = [
   "resident",
@@ -59,6 +60,25 @@ export const AUDIT_ENTITY_TYPES = [
   "duplicate_candidate",
   "duplicate_scoring",
   "classification_thresholds",
+  /**
+   * §54's data releases — a file of the register leaving the platform (§64,
+   * §46; #132).
+   *
+   * A twelfth type rather than filing an export against `resident`, and the
+   * reason is what a reader of the trail asks. An export has **no single row
+   * behind it**: `entity_id` is null, which is the null `writeAuditLog` has
+   * always named "a bulk import, a report export". Filed against `resident` it
+   * would sit inside §46's resident history and inside the `resident` filter,
+   * so somebody asking "what happened to the people on my register" would be
+   * answered with events that happened to *nobody* — and a resident's own page
+   * would have to exclude it by hand.
+   *
+   * It is also the type that generalises. #133 exports the audit trail itself,
+   * which is not a resident at all; it adds `audit_trail.exported` against
+   * this same type and nothing else. One entity type, one action per exported
+   * subject, which is why the subject is on the action and not here.
+   */
+  "report_export",
 ] as const;
 
 export type AuditEntityType = (typeof AUDIT_ENTITY_TYPES)[number];
@@ -102,6 +122,25 @@ export const AUDIT_ACTIONS = [
   "duplicate_candidate.reviewed",
   "duplicate_scoring.updated",
   "classification_thresholds.updated",
+  /**
+   * The subject is `resident` and the entity type is `report_export`, which is
+   * the `user.invited` shape: the file is of residents, and the thing that
+   * exists at that moment is the release rather than any one of them.
+   */
+  "resident.exported",
+  /**
+   * §46's own trail leaving the platform as a file (§46, §54, §64; #133).
+   *
+   * The second action against `report_export` and the one that proves the type
+   * generalises: the subject is the trail rather than a resident, so it is a
+   * different §37 event with its own count and its own filters, filed against
+   * the same entity type and written through the same `recordReportExport`.
+   *
+   * It is an `audit_logs` row *about* `audit_logs`, which is not circular in
+   * any way that matters: the trail is append-only, and reading it appends
+   * exactly one entry that a later reader can see for what it is.
+   */
+  "audit_trail.exported",
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
@@ -423,6 +462,25 @@ const CIVIL_STATUS_VALUES = {
   DIVORCED: "Divorced",
 } as const satisfies Record<string, string>;
 
+/** §40's three classifications, as §52's filter names them (#75). */
+const AGE_GROUP_VALUES = {
+  MINOR: "Minor",
+  ADULT: "Adult",
+  SENIOR: "Senior citizen",
+} as const satisfies Record<string, string>;
+
+/**
+ * What bounded an export's rows — the actor's own resolved scope (§22.1, §61).
+ *
+ * The *scope*, never the `barangayId` filter beside it: a barangay-scoped
+ * actor's file is their own barangay whatever they filtered by, because the
+ * repository applies the scope first and drops that filter entirely.
+ */
+const EXPORT_SCOPE_VALUES = {
+  MUNICIPALITY: "Every barangay in the municipality",
+  BARANGAY: "The exporter's own barangay",
+} as const satisfies Record<string, string>;
+
 /** §42's signals, for the weight each one carries (§42's tuning, #98). */
 const DUPLICATE_SIGNAL_VALUES = {
   NAME_EXACT: "identical names",
@@ -468,6 +526,45 @@ const detailsField = (keys?: Readonly<Record<string, string>>): AuditFieldKind =
   kind: "DETAILS",
   keys,
 });
+
+/**
+ * This file's own two vocabularies, read **at render time** rather than built
+ * at module evaluation (#133).
+ *
+ * §46's export records which action and which entity type the reader narrowed
+ * the trail to (`filter.action`, `filter.entityType` below), and the words for
+ * those are `AUDIT_ACTION_PRESENTATIONS` and `AUDIT_ENTITIES` — the very maps
+ * the field is declared inside. A copy of twenty-eight action labels written
+ * out here would be the second spelling that rots the day somebody renames
+ * one, and `enumField(…)` called where the field is declared would read a
+ * `const` that is still in its temporal dead zone.
+ *
+ * So the kind is a getter over a memoized lookup: nothing is read until an
+ * entry is rendered, by which time both maps exist, and the record is built
+ * once per process rather than once per field of every row. `renderValue`
+ * falls back to the stored key for a value the record does not name, so the
+ * degradation if either map ever loses a member is the raw key rather than a
+ * throw.
+ */
+let actionVocabulary: Readonly<Record<string, string>> | null = null;
+
+function auditActionVocabulary(): Readonly<Record<string, string>> {
+  actionVocabulary ??= Object.fromEntries(
+    AUDIT_ACTIONS.map((action) => [action, AUDIT_ACTION_PRESENTATIONS[action].label]),
+  );
+
+  return actionVocabulary;
+}
+
+let entityTypeVocabulary: Readonly<Record<string, string>> | null = null;
+
+function auditEntityTypeVocabulary(): Readonly<Record<string, string>> {
+  entityTypeVocabulary ??= Object.fromEntries(
+    AUDIT_ENTITY_TYPES.map((entityType) => [entityType, AUDIT_ENTITIES[entityType].label]),
+  );
+
+  return entityTypeVocabulary;
+}
 
 /**
  * §42's weights, which are the one field set built rather than written: the
@@ -689,6 +786,161 @@ export const AUDIT_ENTITIES: {
       seniorMinAge: { label: "Youngest age classified a senior citizen", kind: NUMBER },
     },
   },
+  /**
+   * §54's export, as the entry that accounts for it afterwards (§64, §46;
+   * #132).
+   *
+   * Three things and no record: **what bounded it** (`scope`), **how it was
+   * narrowed** (the `filter.` keys) and **how much left** (the count). There
+   * is deliberately no resident here — the entry accounts for a release, and a
+   * copy of the rows released would be the register a second time, in the one
+   * table that may never be edited.
+   *
+   * **Who** is not in this map because it is not a field: `actor_id` and
+   * `actor_role` are the row's own columns. **Where** likewise — the resolved
+   * barangay is `audit_logs.barangay_id`, which is §46's scope column and what
+   * the viewer's barangay filter reads, so `scope` below names the *mode* and
+   * does not restate the id beside it.
+   *
+   * The `filter.` prefix is `duplicate_scoring`'s `weight.` shape, and it earns
+   * its place here: it keeps §52's nine filters and §51's term visibly apart
+   * from the two facts that are not filters at all, in a `changed_fields` list
+   * a reader scans.
+   *
+   * These keys are recorded **as the caller's query was parsed**, which is why
+   * `filter.barangayId` can name a barangay the file is not of: a
+   * barangay-scoped actor's file is their own barangay whatever they asked
+   * for, because the repository applies the scope first and drops that filter.
+   * Recorded anyway rather than quietly dropped, because what an actor *asked
+   * for* is the fact an auditor is most likely to want and the one nothing
+   * else records; `scope` beside it is what the file was actually bounded by.
+   *
+   * The window is absent on purpose. §54's file is the whole filtered set and
+   * `streamResidentExport` reads neither `limit` nor `offset`, so recording
+   * them would claim a bound that did not apply.
+   */
+  report_export: {
+    entityType: "report_export",
+    label: "Report export",
+    fields: {
+      scope: { label: "Rows bounded to", kind: enumField(EXPORT_SCOPE_VALUES) },
+      /**
+       * **The size of the filtered set at the moment the export opened**, not
+       * a tally of rows the reader received — which no server ever observes.
+       *
+       * §46 wants the entry written before the first byte, because an export
+       * that fell over halfway is still a release of everything already sent.
+       * A streamed export does not know its length until it has finished, so
+       * the figure is counted first, over the identical predicate the file is
+       * walked with (`countResidentExport`). For an export that completes it
+       * equals the data rows in the file exactly; for a cancelled download it
+       * over-reports, which is the safe direction for a release trail. That
+       * function's own note is where the trade-off is argued.
+       */
+      residentCount: { label: "Residents in this export", kind: NUMBER },
+      /**
+       * The same fact for #133's export of the trail, under a different word
+       * because it counts a different thing: an entry of §46's trail, not a
+       * person on the register. `ReportExportEvent.count` names the field for
+       * exactly this reason, and this map is the union of what every writer
+       * against `report_export` records.
+       *
+       * Counted before the file opens, over the identical predicate the file
+       * is walked with (`countAuditTrail`), so it is exact for an export that
+       * completes and over-reports for a cancelled download — the same
+       * trade-off, argued in full beside `residentCount` above.
+       */
+      auditEntryCount: { label: "Audit entries in this export", kind: NUMBER },
+      /**
+       * The barangay filter, shared by both exports because it is the same
+       * filter: §46's trail and §50's registry each narrow by a unit of this
+       * municipality, and a second key would be two spellings of one fact.
+       */
+      "filter.barangayId": { label: "Filtered to barangay", kind: IDENTIFIER },
+      "filter.ageGroup": {
+        label: "Filtered to classification",
+        kind: enumField(AGE_GROUP_VALUES),
+      },
+      "filter.sex": { label: "Filtered to sex", kind: enumField(SEX_VALUES) },
+      "filter.civilStatus": {
+        label: "Filtered to civil status",
+        kind: enumField(CIVIL_STATUS_VALUES),
+      },
+      "filter.status": {
+        label: "Filtered to record status",
+        kind: enumField(RESIDENT_STATUS_VALUES),
+      },
+      "filter.registeredFrom": { label: "Registered on or after", kind: DATE },
+      "filter.registeredTo": { label: "Registered on or before", kind: DATE },
+      "filter.updatedFrom": { label: "Updated on or after", kind: DATE },
+      "filter.updatedTo": { label: "Updated on or before", kind: DATE },
+      /**
+       * §51's term, as typed — and **restricted**, which is the one field here
+       * that needs to be.
+       *
+       * A term is usually a name, and a name would be no more than every
+       * holder of `org:audit:read` is served on the resident's own page. But
+       * §51's search also matches `normalized_phone`, so a term can *be* a
+       * mobile number — and `RESIDENT_CONTACT_PERMISSION` says in as many
+       * words that **seeing a number and confirming one by search are one
+       * disclosure**. Recorded unrestricted, this field would undo that: a
+       * municipal administrator holds the contact grant and may search by
+       * number, a municipal employee holds `org:audit:read` and does *not*
+       * hold the contact grant, and the trail would hand the second the number
+       * the first typed — the side door §73 closes on the resident's page, on
+       * §51's results and, through `WITHHELD`, on every other entry here.
+       *
+       * The grant is the contact one rather than a term-shaped guess, because
+       * nothing at serialisation can tell a name from a number reliably and a
+       * rule that tried would be wrong in the direction that discloses. A
+       * reader without it is not shown that a term was used at all, which is
+       * `renderAuditChanges`'s treatment of every restricted field and the
+       * reason it drops them rather than blanking them.
+       */
+      "filter.q": {
+        label: "Search term",
+        kind: TEXT,
+        restrictedTo: RESIDENT_CONTACT_PERMISSION,
+      },
+      /**
+       * §46's filters, as #133's export of the trail recorded them.
+       *
+       * **None of them is restricted, and that is a decision rather than an
+       * omission** — the hazard `filter.q` above is the answer to was checked
+       * against each of these and none of them carries it. §46's trail offers
+       * no free-text search: every filter is a closed tuple (`action`,
+       * `entityType`), an identifier of a row this reader may already name
+       * (`actor`, `barangayId`), or a calendar day (`recordedFrom`,
+       * `recordedTo`). There is no field a reader could type a mobile number
+       * into, so there is nothing here that could carry one into the trail
+       * the way §51's term could.
+       *
+       * The actor is the *filter's own value* — `user:<clerk id>` or
+       * `role:<role key>` — and is recorded as the contract parsed it rather
+       * than resolved to a person. `IDENTIFIER` because that is what it is:
+       * the mirror holds a Clerk id and never a name or an address (#103), and
+       * every reader of this trail is already shown that same id on every
+       * entry an identified actor wrote.
+       */
+      "filter.actor": { label: "Filtered to actor", kind: IDENTIFIER },
+      "filter.action": {
+        label: "Filtered to action",
+        // A getter for the reason `auditActionVocabulary` gives: the words are
+        // this file's own action map, which is declared below this one.
+        get kind() {
+          return enumField(auditActionVocabulary());
+        },
+      },
+      "filter.entityType": {
+        label: "Filtered to record type",
+        get kind() {
+          return enumField(auditEntityTypeVocabulary());
+        },
+      },
+      "filter.recordedFrom": { label: "Recorded on or after", kind: DATE },
+      "filter.recordedTo": { label: "Recorded on or before", kind: DATE },
+    },
+  },
 };
 
 /**
@@ -880,6 +1132,44 @@ export const AUDIT_ACTION_PRESENTATIONS: {
     label: "Decided",
     summary: "A possible duplicate pair was decided.",
     creation: false,
+  },
+  /**
+   * §54's release of the register (§64, §46; #132).
+   *
+   * `creation: true`, and it is the right answer for the reason the flag
+   * exists rather than by analogy: an export has **no before**. Nothing
+   * changed, so a two-column diff would print "None" against every filter and
+   * invite a reader to look for a previous state that never existed. With it
+   * false the entry renders as one column of facts about the release, which is
+   * what it is (`RenderedAuditDiff.hasPrevious`).
+   */
+  "resident.exported": {
+    action: "resident.exported",
+    entityType: "report_export",
+    label: "Exported",
+    summary:
+      "A file of the register was exported, and these are the filters it was taken under and the number of residents it held.",
+    creation: true,
+  },
+  "audit_trail.exported": {
+    action: "audit_trail.exported",
+    entityType: "report_export",
+    /**
+     * Named for its subject, unlike `resident.exported` beside it, because on
+     * this screen the two would otherwise be one word.
+     *
+     * The action is the headline of an entry and the entity type is "Report
+     * export" for both releases, so labelling this one "Exported" as well
+     * would leave a reader scanning the trail unable to tell a file of the
+     * register from a file of the trail without opening each entry. The other
+     * label is #132's and is deliberately left alone — renaming it is a change
+     * to what an existing entry reads as, and this asymmetry is the smaller
+     * cost.
+     */
+    label: "Audit trail exported",
+    summary:
+      "A file of this municipality's audit trail was exported, and these are the filters it was taken under and the number of entries it held.",
+    creation: true,
   },
   "duplicate_scoring.updated": {
     action: "duplicate_scoring.updated",
@@ -1148,6 +1438,40 @@ function renderValue(kind: AuditFieldKind, value: unknown): RenderedValue {
     default:
       return { kind: "TEXT", text: stringify(value) };
   }
+}
+
+/**
+ * When an entry was recorded, in the municipality's own zone — the one
+ * formatting of an audit timestamp in the application (§46; #106, #133).
+ *
+ * `Asia/Manila` rather than the reader's browser, for the reason §56's staff
+ * table gives: a trail whose times shift with whoever opens it is not
+ * evidence. It is the same zone §46's date filter turns a day into an instant
+ * against (`auditRecordedRange`), so a reader who narrows to "the 12th" and a
+ * reader reading a row's time are looking at one calendar.
+ *
+ * Here rather than inside the list component, because #133 gave it a second
+ * reader: §54's export writes the same instant into a cell, and a file that
+ * spelled the time differently from the screen it was exported from would be
+ * the screen and the file disagreeing about when something happened
+ * (CODING_STANDARDS 9.3). This file is the presentation layer and is pure, so
+ * both a server component and a route handler may reach it
+ * (CODING_STANDARDS 6.6).
+ *
+ * Built once at module scope, like `CALENDAR_DAY_TEXT` below:
+ * `Intl.DateTimeFormat` is expensive to construct and this is on the path of
+ * every row of every page and of every row of every export.
+ */
+const ENTRY_TIME = new Intl.DateTimeFormat("en-PH", {
+  timeZone: "Asia/Manila",
+  dateStyle: "medium",
+  timeStyle: "short",
+});
+
+/** The entry's `createdAt`, as the trail prints it — a `Date` from the
+ * repository, or the ISO string a payload carries. */
+export function auditEntryTimeText(at: Date | string): string {
+  return ENTRY_TIME.format(typeof at === "string" ? new Date(at) : at);
 }
 
 /**

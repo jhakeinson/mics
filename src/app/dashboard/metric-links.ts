@@ -149,6 +149,41 @@ export function ageGroupHref(ageGroup: AgeGroup): string {
 }
 
 /**
+ * §53's minors and senior citizens per barangay: the registry filtered to one
+ * barangay **and** one of §40's three groups (§52; #129).
+ *
+ * **Two filters and exactly two**, which is the whole agreement between a cell
+ * of those reports and the page it opens. The figure is the crossing
+ * `residentsByAgeGroupAndBarangay` counts — `actorScoped` over
+ * `residentsInCirculation`, grouped by barangay, narrowed to the dates of birth
+ * `birthDateRangeForAgeGroup` puts in that group — and §52 already parses both
+ * of those as filters over the same fragments. So the list's total is the
+ * cell's figure.
+ *
+ * **Still a function per figure, and it takes two named arguments rather than a
+ * bag.** This file's rule is that the call site never chooses which filters a
+ * number means; a report crossing two of §52's fields is a new figure and
+ * therefore a new function, not `residentListHref` made public.
+ *
+ * The *group* travels and never the boundary dates, for `ageGroupHref`'s
+ * reason: an address carrying two dates would be a frozen copy of §40's
+ * arithmetic that stopped meaning "the minors" the moment a threshold moved or
+ * the day turned over.
+ *
+ * The id is the aggregate's own output, read from `barangays` under the
+ * caller's scope, so there is nothing here the reader could not already reach —
+ * and a barangay reader following it lands on their own rows by two routes at
+ * once, since `residentBarangayFilter` narrows to their scope whatever the
+ * address says.
+ */
+export function barangayAgeGroupResidentsHref(
+  barangayId: string,
+  ageGroup: AgeGroup,
+): string {
+  return residentListHref({ barangayId, ageGroup });
+}
+
+/**
  * §49's population by sex: the registry filtered to one of §39's two values
  * (§39, §52; #119).
  *
@@ -232,6 +267,59 @@ export function newRegistrationsHref(window: RecentActivityWindow): string {
  */
 export function recentlyUpdatedHref(window: RecentActivityWindow): string {
   return residentListHref({
+    updatedFrom: window.from,
+    updatedTo: window.to,
+  });
+}
+
+/**
+ * §53's recently-registered report, one row at a time: the residents one
+ * barangay added inside the report's window (§52, §53; #130).
+ *
+ * **`barangayResidentsHref` and `newRegistrationsHref` crossed**, and written
+ * out as its own function rather than assembled at the call site for the
+ * reason this file's header gives: which filters a figure means is decided
+ * here, beside the aggregate it belongs to, and never where the link is
+ * rendered. §53's activity report is a distribution — a count per barangay
+ * over a window — so its row's link is exactly those two filters and no
+ * others.
+ *
+ * `barangayId` is a **filter and not a scope** (`list-contract.ts` says so):
+ * the repository applies the actor's scope first and drops this filter
+ * entirely for a barangay-scoped reader, so the id in the address can never
+ * widen what anybody sees. The ids in these rows are the reader's own
+ * barangays anyway — the aggregate was computed under their scope.
+ *
+ * The window arrives as an argument, from the report's own payload, for
+ * `newRegistrationsHref`'s reason: the figure and the list must be about the
+ * two days that actually reached the `WHERE`, not the two a second reading of
+ * the clock would produce.
+ */
+export function barangayRegistrationsHref(
+  barangayId: string,
+  window: RecentActivityWindow,
+): string {
+  return residentListHref({
+    barangayId,
+    registeredFrom: window.from,
+    registeredTo: window.to,
+  });
+}
+
+/**
+ * §53's recently-modified report, one row at a time (§52, §53; #130).
+ *
+ * The same crossing over §52's update-date filter, and it overlaps the one
+ * above on purpose for `recentlyUpdatedHref`'s reason: a resident registered
+ * and then corrected inside the window is listed by both addresses, because
+ * the two reports ask two questions rather than partitioning one.
+ */
+export function barangayUpdatesHref(
+  barangayId: string,
+  window: RecentActivityWindow,
+): string {
+  return residentListHref({
+    barangayId,
     updatedFrom: window.from,
     updatedTo: window.to,
   });

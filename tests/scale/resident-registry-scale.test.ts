@@ -182,7 +182,7 @@ const TENANT_BARANGAY_INDEXES: ReadonlySet<string> = new Set([
 ]);
 
 const READ = "org:resident:read";
-/** §51's mobile-number path is a permission (`mobileNumberSearchable`). Held
+/** §51's mobile-number path is a permission (`mobileNumberPermitted`). Held
  * here so the search measured is the whole search rather than the half a
  * reader without it gets. */
 const CONTACT = "org:resident:contact:read";

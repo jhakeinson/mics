@@ -24,6 +24,25 @@ import {
  * rather than enumerated — see the loop below for why that matters.
  */
 export function auditTrailParams(query: AuditTrailQuery): string {
+  return `?${auditTrailSearchParams(query).toString()}`;
+}
+
+/**
+ * The same address as the parameters themselves, for a caller that has one
+ * more to add (#133).
+ *
+ * §54's export control links to a different path carrying this same query plus
+ * ADR-0004's scope key, and it needs somewhere to put the key. Taking the
+ * string above and cutting the `?` back off it would make the leading
+ * character of `auditTrailParams`'s answer part of this file's contract — a
+ * dependency nothing states and a refactor would not notice breaking. So the
+ * object is what is built and the string is derived from it, rather than the
+ * reverse; `src/app/residents/query.ts` made the same split for the registry's
+ * export.
+ *
+ * A fresh `URLSearchParams` each call: the caller mutates it.
+ */
+export function auditTrailSearchParams(query: AuditTrailQuery): URLSearchParams {
   const params = new URLSearchParams();
 
   /*
@@ -62,7 +81,7 @@ export function auditTrailParams(query: AuditTrailQuery): string {
   // shortest address that names it.
   if (query.offset > 0) params.set("offset", String(query.offset));
 
-  return `?${params.toString()}`;
+  return params;
 }
 
 /**

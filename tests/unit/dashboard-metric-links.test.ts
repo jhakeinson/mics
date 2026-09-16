@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   ageGroupHref,
   archivedResidentsHref,
+  barangayAgeGroupResidentsHref,
   barangayResidentsHref,
   civilStatusResidentsHref,
   newRegistrationsHref,
@@ -523,5 +524,90 @@ describe("a barangay entry's address (#118)", () => {
     ).searchParams) {
       expect(known.has(name), name).toBe(true);
     }
+  });
+});
+
+/**
+ * #129's crossed address: one barangay and one of §40's three groups.
+ *
+ * The two per-barangay demographic reports are the first figures on any surface
+ * that are a count under *two* of §52's filters, so the claim this section
+ * makes is the one the file's header makes about every other figure — the
+ * address asks the registry for exactly the rows the figure counted — with the
+ * extra half that neither filter goes missing and no third one appears.
+ */
+describe("a per-barangay age-group cell's address (#129)", () => {
+  it("opens §50's list filtered to that barangay and that group, and to nothing else", () => {
+    for (const ageGroup of AGE_GROUPS) {
+      const query = asParsedByTheList(
+        barangayAgeGroupResidentsHref(BARANGAY_ONE, ageGroup),
+      );
+
+      expect(query.barangayId, ageGroup).toBe(BARANGAY_ONE);
+      expect(query.ageGroup, ageGroup).toBe(ageGroup);
+
+      // Exactly two filters and no third: a filter §52 grows later cannot
+      // start narrowing this address unnoticed, which is what building on the
+      // cleared query buys.
+      for (const field of RESIDENT_FILTER_FIELDS) {
+        if (field === "barangayId" || field === "ageGroup") continue;
+
+        expect(query[field], `${ageGroup}/${field}`).toBeUndefined();
+      }
+    }
+  });
+
+  it("leaves the lifecycle filter absent, so the list totals what the cell counted", () => {
+    // §52's absent lifecycle filter *is* `residentsInCirculation()`, which is
+    // what `residentsByAgeGroupAndBarangay` composed with `actorScoped` on the
+    // joined side of its `LEFT JOIN`.
+    const query = asParsedByTheList(barangayAgeGroupResidentsHref(BARANGAY_ONE, "MINOR"));
+
+    expect(query.status).toBeUndefined();
+  });
+
+  it("carries the group and never the boundary dates it implies", () => {
+    // An address carrying two dates would be a frozen copy of §40's arithmetic
+    // that stopped meaning "the minors" the moment a threshold moved or the day
+    // turned over (ADR-0020). A reader who shares this link next year shares
+    // the group.
+    for (const ageGroup of AGE_GROUPS) {
+      expect(
+        barangayAgeGroupResidentsHref(BARANGAY_ONE, ageGroup),
+        ageGroup,
+      ).not.toMatch(/\d{4}-\d{2}-\d{2}/);
+    }
+  });
+
+  it("names a barangay and never a municipality", () => {
+    expect(barangayAgeGroupResidentsHref(BARANGAY_ONE, "SENIOR")).not.toContain(
+      "municipality",
+    );
+  });
+
+  it("is a different address from either filter on its own", () => {
+    const crossed = barangayAgeGroupResidentsHref(BARANGAY_ONE, "MINOR");
+
+    expect(crossed).not.toBe(barangayResidentsHref(BARANGAY_ONE));
+    expect(crossed).not.toBe(ageGroupHref("MINOR"));
+    // And narrowing something, which is what the list reads to tell an empty
+    // registry from a filter that matched nobody — the sentence a barangay with
+    // no minors at all lands on.
+    expect(residentFiltersApplied(asParsedByTheList(crossed))).toBe(true);
+  });
+
+  it("gives every barangay-and-group pairing its own address", () => {
+    const barangays = [BARANGAY_ONE, "2f3b6b7e-5f43-4f3a-9f6c-3f0b6f2a1c55"];
+    const addresses = barangays.flatMap((barangay) =>
+      AGE_GROUPS.map((ageGroup) => barangayAgeGroupResidentsHref(barangay, ageGroup)),
+    );
+
+    expect(new Set(addresses).size).toBe(addresses.length);
+  });
+
+  it("is a function of its arguments alone", () => {
+    expect(barangayAgeGroupResidentsHref(BARANGAY_ONE, "MINOR")).toBe(
+      barangayAgeGroupResidentsHref(BARANGAY_ONE, "MINOR"),
+    );
   });
 });

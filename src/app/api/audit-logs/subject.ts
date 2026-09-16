@@ -256,6 +256,13 @@ const SUBJECT_LINKS: Readonly<Record<AuditEntityType, SubjectLink | null>> = {
     mayFollow: mayReadSettings,
     needsSubject: false,
   },
+  /**
+   * No link, for the reason no subject resolves: an export is an event and not
+   * a record, so there is nowhere to send a reader (#132). The file itself is
+   * gone — it was streamed to whoever took it — and §46 deliberately keeps no
+   * copy, so the entry is the whole of what can be shown.
+   */
+  report_export: null,
 };
 
 /**

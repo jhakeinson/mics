@@ -6,6 +6,7 @@ import { mayReadAuditHistory } from "@/app/api/audit-logs/authorize";
 import {
   mayArchiveResidents,
   mayEditResidents,
+  mayExportResidents,
   mayReadResidents,
   mayRegisterResidents,
   mayRestoreResidents,
@@ -70,6 +71,19 @@ export type ResidentRegistryAccess = {
    * granted only the other the day the matrix stops granting them together.
    */
   readonly mayRestore: boolean;
+  /**
+   * Whether §54's export is a control on this screen for them (§21.3's
+   * `org:report:export`, §22.1; #128).
+   *
+   * `mayExportResidents`'s pairing, so the registry cannot offer a download the
+   * route refuses nor withhold one it would serve
+   * (CODING_STANDARDS 1.3, 1.6). It is what makes a **barangay employee** meet
+   * no export control at all: §21.3 grants them `org:report:read` and not
+   * `org:report:export`, so they read the registry and are offered no way to
+   * take it out of the platform. Absent rather than disabled, and
+   * `requireResidentExporter` refuses them independently either way (§63).
+   */
+  readonly mayExport: boolean;
   /**
    * Whether a term that looks like a mobile number reaches the column for
    * them (§51's "mobile number where permitted"; #78).
@@ -159,6 +173,7 @@ export async function residentRegistryAccess(): Promise<ResidentRegistryAccess |
     mayEdit: mayEditResidents(context),
     mayArchive: mayArchiveResidents(context),
     mayRestore: mayRestoreResidents(context),
+    mayExport: mayExportResidents(context),
     maySearchMobileNumber: maySeeMobileNumber(context),
     municipalityWide: context.scope?.kind === "MUNICIPALITY",
     mayReadHistory: mayReadResidents(context) && mayReadAuditHistory(context),

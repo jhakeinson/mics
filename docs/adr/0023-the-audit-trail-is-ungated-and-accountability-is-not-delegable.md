@@ -55,7 +55,13 @@ demonstrated in two halves. The page-level half did not move at all:
 what that key was always about — §53's required reports are
 "recently registered residents" and "recently modified residents" — and
 `tests/e2e/feature-flag-gating.spec.ts` still browses a surface that is
-genuinely absent for a municipality the flag is off for. Phase 10's reports gate
+genuinely absent for a municipality the flag is off for.
+
+(Phase 10 narrowed that to the *panel* rather than the whole route — #127, and
+ADR-0013 carries the amendment. `/reports` is now §53's reports index and its
+core reports need no capability, so the route answers 200 with the flag off and
+the panel is what is absent. The panel was kept on this route for exactly the
+reason this paragraph gives: it is what that spec browses.) Phase 10's reports gate
 on the same constant, which is now named `ADVANCED_REPORTS_FLAG` rather than
 `AUDIT_HISTORY_FLAG`: the old name described the subject the gate was borrowed
 for and would have outlived the borrowing.

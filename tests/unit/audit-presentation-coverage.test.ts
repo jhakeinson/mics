@@ -20,9 +20,9 @@ import {
  * `AUDIT_ACTION_PRESENTATIONS` are indexed by the two tuples in
  * `@/modules/audit/contract`, so a member with no presentation — or a
  * presentation for something not in the tuple — does not build. What the
- * compiler cannot see is a *twelfth* module beginning to write an entity type
- * or a §37 event that nobody added to a tuple: the eleven constants live in
- * eleven modules, and importing them into the contract would pull eleven
+ * compiler cannot see is a *thirteenth* module beginning to write an entity
+ * type or a §37 event that nobody added to a tuple: the twelve constants live
+ * in twelve modules, and importing them into the contract would pull twelve
  * repositories into a file the browser reads (CODING_STANDARDS 6.6).
  *
  * So this reads the source instead, the way

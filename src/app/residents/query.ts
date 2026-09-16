@@ -50,6 +50,23 @@ import {
  * out, and §52's filters are walked from the contract's own list below.
  */
 export function residentListParams(query: ResidentListQuery): string {
+  return `?${residentListSearchParams(query).toString()}`;
+}
+
+/**
+ * The same address as the parameters themselves, for a caller that has one more
+ * to add (ticket 128).
+ *
+ * §54's export control links to a different path carrying this same query plus
+ * ADR-0004's scope key, and it needs somewhere to put the key. Taking the
+ * string and cutting the `?` back off it would make the leading character of
+ * `residentListParams`'s answer part of this file's contract — a dependency
+ * nothing states and a refactor would not notice breaking. So the object is
+ * what is built and the string is derived from it, rather than the reverse.
+ *
+ * A fresh `URLSearchParams` each call: the caller mutates it.
+ */
+export function residentListSearchParams(query: ResidentListQuery): URLSearchParams {
   const params = new URLSearchParams();
 
   // First, because it is the state a reader is most likely to recognise in a
@@ -88,7 +105,7 @@ export function residentListParams(query: ResidentListQuery): string {
   // a navigation and the link a "page 1" control produces are the same URL.
   if (query.offset > 0) params.set("offset", String(query.offset));
 
-  return `?${params.toString()}`;
+  return params;
 }
 
 /**
