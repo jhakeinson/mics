@@ -65,8 +65,20 @@ const WRITES: readonly {
     isVerified: true,
     isActive: true,
   },
-  // #138 — a custom domain whose DNS was proven but which is not yet serving:
-  //   { status: "VERIFIED", isVerified: true, isActive: false }
+  {
+    ticket: "#138",
+    what: "a custom domain whose TXT record was found: proven by DNS, not yet serving",
+    status: "VERIFIED",
+    isVerified: true,
+    isActive: false,
+  },
+  {
+    ticket: "#138",
+    what: "a custom domain whose check did not pass: still a claim, and still serving nothing",
+    status: "PENDING_VERIFICATION",
+    isVerified: false,
+    isActive: false,
+  },
   // #139 — the same row once the provider has it and it is turned on.
   // #141 — a removed domain, which is where the phase decides whether
   //   `VERIFIED` covers "proven, no longer serving" or a fourth value is added.

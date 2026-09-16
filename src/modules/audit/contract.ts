@@ -112,6 +112,8 @@ export const AUDIT_ACTIONS = [
   "branding.updated",
   "municipality_domain.assigned",
   "municipality_domain.registered",
+  "municipality_domain.verified",
+  "municipality_domain.verification_failed",
   "feature_flag.created",
   "feature_flag.updated",
   "feature_flag.enabled",
@@ -420,6 +422,23 @@ const DOMAIN_STATUS_VALUES = {
   ACTIVE: "Serving",
 } as const satisfies Record<string, string>;
 
+/**
+ * Why a DNS check did not prove a domain, as `VerificationFailureReason`
+ * spells it (#138).
+ *
+ * Restated here rather than imported, exactly as `DOMAIN_STATUS_VALUES` above
+ * restates the status enum: this file is read by the browser, and importing it
+ * from the domains module would pull that module's repositories in behind it
+ * (CODING_STANDARDS 6.6). `tests/unit/audit-presentation-coverage.test.ts` is
+ * what keeps the two lists the same list.
+ */
+const DOMAIN_VERIFICATION_FAILURE_VALUES = {
+  NO_DNS_RECORD: "No record found at that name yet",
+  NO_TXT_RECORD: "The name exists but publishes no TXT record",
+  TOKEN_MISMATCH: "A TXT record is published, but not this domain's token",
+  LOOKUP_FAILED: "The check could not be performed",
+} as const satisfies Record<string, string>;
+
 /** Why an invitation's chosen barangay was not applied on acceptance (§56.1). */
 const SCOPE_DROP_REASON_VALUES = {
   BARANGAY_INACTIVE: "The chosen barangay was no longer active",
@@ -726,6 +745,24 @@ export const AUDIT_ENTITIES: {
       isVerified: { label: "Verified", kind: booleanField("Verified", "Not verified") },
       isActive: { label: "Serving", kind: booleanField("Serving", "Not serving") },
       status: { label: "Onboarding status", kind: enumField(DOMAIN_STATUS_VALUES) },
+      /** When DNS proved the zone was the municipality's (#138). */
+      verifiedAt: { label: "Verified on", kind: DATE },
+      /**
+       * Why the last check did not prove it — the one refusal reason in this
+       * phase that *is* the reader's to see, because it is a fact about their
+       * own zone rather than a rule of ours (see `VerificationFailureReason`).
+       */
+      verificationFailureReason: {
+        label: "Reason",
+        kind: enumField(DOMAIN_VERIFICATION_FAILURE_VALUES),
+      },
+      /**
+       * How many checks have run. On the trail because it is what makes two
+       * identical failures two legible entries rather than one repeated with
+       * an empty diff, and because it is the count #140's give-up is bounded
+       * by.
+       */
+      verificationAttempts: { label: "Checks run", kind: NUMBER },
     },
   },
   feature_flag: {
@@ -1096,6 +1133,34 @@ export const AUDIT_ACTION_PRESENTATIONS: {
     label: "Registered",
     summary: "The municipality registered a hostname.",
     creation: true,
+  },
+  /**
+   * The DNS proof landing (#138, story 15).
+   *
+   * `creation: false`: the row existed — the registration created it — and what
+   * this entry records is a column moving. #104 renders a creation with no
+   * before side, and a verification whose before side was hidden would not say
+   * the thing an auditor is reading it for, which is that the domain was
+   * *previously* unproven.
+   */
+  "municipality_domain.verified": {
+    action: "municipality_domain.verified",
+    entityType: "municipality_domain",
+    label: "Verified",
+    summary: "A DNS check proved the municipality controls this domain.",
+    creation: false,
+  },
+  /**
+   * And not landing, which is its own event rather than the same one with a
+   * different diff: an operator and an auditor both ask "how many times has
+   * this failed, and why", and §46's action filter is what answers it.
+   */
+  "municipality_domain.verification_failed": {
+    action: "municipality_domain.verification_failed",
+    entityType: "municipality_domain",
+    label: "Verification failed",
+    summary: "A DNS check did not prove this domain, and it stays unverified.",
+    creation: false,
   },
   "feature_flag.created": {
     action: "feature_flag.created",

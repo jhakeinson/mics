@@ -53,3 +53,17 @@ export function requireDomainReader(context: RequestContext): ScopedRequestConte
 export function requireDomainRegistrar(context: RequestContext): ScopedRequestContext {
   return requireDomains(context, "org:domain:create");
 }
+
+/**
+ * Asking the platform to check the DNS: §21.3's `org:domain:verify`, which
+ * neither reading nor registering implies (#138, criterion 1).
+ *
+ * A third grant for what looks like a read-shaped act, and §21.3 is right to
+ * separate it: a verify writes — it moves the row's status, stamps
+ * `verified_at` and, from #139 on, is the step that makes the hostname start
+ * serving the tenant. Somebody who may see the list is not thereby somebody who
+ * may set that in motion (story 14).
+ */
+export function requireDomainVerifier(context: RequestContext): ScopedRequestContext {
+  return requireDomains(context, "org:domain:verify");
+}

@@ -819,7 +819,7 @@ describe("reading the tenant's domains back (story 3)", () => {
     expect(domains[0]).toMatchObject({ hostname: "sanroque.localhost", isPrimary: true });
   });
 
-  it("reports a pending domain as pending, and promises nothing #138 has not written", async () => {
+  it("reports a pending domain as pending, with nothing checked yet", async () => {
     await signInAtSanRoque(DOMAIN_REGISTRAR);
     await register({ hostname: CUSTOM_HOSTNAME });
 
@@ -832,16 +832,14 @@ describe("reading the tenant's domains back (story 3)", () => {
       isVerified: false,
       isActive: false,
       verifiedAt: null,
+      // #138 put these on the wire, because #138 is what writes into them: a
+      // registration has been checked by nobody, so both are null and say so.
+      verificationCheckedAt: null,
+      verificationFailureReason: null,
     });
-    // The retry bookkeeping is on the row and off the wire until #138 writes
-    // into it: a field that is null on every row this phase can produce would
-    // be a promise no code keeps (see `DomainPayload`).
-    for (const absent of [
-      "verificationCheckedAt",
-      "verificationFailureReason",
-      "verificationGivenUpAt",
-    ]) {
-      expect(listed).not.toHaveProperty(absent);
-    }
+    // The give-up state stays on the row and off the wire until #140 can write
+    // one: a field that is null on every row the phase can produce would be a
+    // promise no code keeps (see `DomainPayload`).
+    expect(listed).not.toHaveProperty("verificationGivenUpAt");
   });
 });
