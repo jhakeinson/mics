@@ -78,6 +78,24 @@ export const REPORT_EXPORT_ENTITY_TYPE = "report_export";
 export const RESIDENT_EXPORT_ACTION = "resident.exported";
 
 /**
+ * §37's naming for #133's export of §46's trail.
+ *
+ * The second writer against `REPORT_EXPORT_ENTITY_TYPE`, and the one this file
+ * was shaped for: the subject is the trail rather than a resident, so it is
+ * its own action with its own count field — `auditEntryCount` — and the rest
+ * of the machinery is unchanged. Nothing about a release's *shape* differs
+ * between the two, which is what `ReportExportEvent` says by naming the count
+ * rather than declaring one.
+ *
+ * Declared here rather than in `@/modules/audit`, beside the action it is a
+ * sibling of, because this file is where §46's account of a data release lives
+ * and because the trail's own module must not gain a writer: the export is a
+ * read, and `writeAuditLog` reached through `recordReportExport` is the only
+ * write on the path (CODING_STANDARDS 4.6).
+ */
+export const AUDIT_TRAIL_EXPORT_ACTION = "audit_trail.exported";
+
+/**
  * One data release, as the facts that account for it.
  *
  * Deliberately not "a CSV": nothing here knows the file's format, its columns

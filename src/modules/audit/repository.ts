@@ -8,6 +8,8 @@ import {
   isNotNull,
   isNull,
   lt,
+  or,
+  sql,
   type SQL,
 } from "drizzle-orm";
 
@@ -765,6 +767,37 @@ export type AuditLogPage = {
 };
 
 /**
+ * **The one predicate every tenant-scoped read of the trail is built from**
+ * (§46, §61, CODING_STANDARDS 1.2; #107, #133).
+ *
+ * The filters are the variadic tail and never the predicate itself:
+ * `actorScoped` puts the tenant and the actor's barangay in front of them, so
+ * there is no value of `query` that reaches a row outside this reader's
+ * scope — a barangay-scoped reader naming another barangay gets the
+ * intersection of two barangays, which is nothing (§22.1, §61).
+ *
+ * A function rather than three spellings of one `and(…)`, and #133 is what
+ * made that worth extracting. §54's export of the trail must hold **the
+ * viewer's rows for the same filters** and its entry must record **the count
+ * of those rows**, which is three reads — the page, the file and the count —
+ * of one set. Sharing the predicate is what makes that a property of the code
+ * rather than three call sites that agree today; it is the same argument
+ * `residentSelection` makes for the registry, and the same reason
+ * `countResidentExport` builds its `where` from the function the stream does.
+ */
+async function auditTrailWhere(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+  query: AuditTrailQuery,
+): Promise<SQL | undefined> {
+  return actorScoped(
+    context,
+    auditLogs,
+    ...auditTrailConditions(query, await resolveAuditActorFilter(context, db, query.actor)),
+  );
+}
+
+/**
  * The tenant's own audit events, newest first — the order
  * `audit_logs_municipality_id_created_at_idx` exists for (§83).
  *
@@ -816,19 +849,7 @@ export async function listAuditLogs(
   db: SchemaDatabase,
   query: AuditTrailQuery,
 ): Promise<AuditLogPage> {
-  /*
-    The filters are the variadic tail and never the predicate itself (#107).
-    `actorScoped` puts the tenant and the actor's barangay in front of them, so
-    there is no value of `query` that reaches a row outside this reader's
-    scope — a barangay-scoped reader naming another barangay gets the
-    intersection of two barangays, which is nothing (§22.1, §61,
-    CODING_STANDARDS 1.2).
-  */
-  const where = actorScoped(
-    context,
-    auditLogs,
-    ...auditTrailConditions(query, await resolveAuditActorFilter(context, db, query.actor)),
-  );
+  const where = await auditTrailWhere(context, db, query);
   // Re-applied rather than trusted from the boundary, which is the one place
   // this deviates from CODING_STANDARDS 2.4: the ceiling is §82's property of
   // the query, not of the request, and a caller with no request behind it —
@@ -855,6 +876,329 @@ export async function listAuditLogs(
     total: Number(counted?.total ?? 0),
     limit,
     offset: query.offset,
+  };
+}
+
+/* -------------------------------------------------------------------------
+ * §54's export of the trail (#133)
+ * ---------------------------------------------------------------------- */
+
+/**
+ * Entries per statement while the trail is streamed to a file.
+ *
+ * A thousand, for `RESIDENT_EXPORT_PAGE_SIZE`'s three reasons and one of its
+ * own: an audit entry carries two `jsonb` columns, so a page of them is
+ * heavier than a page of registry rows and a larger one would be a bigger
+ * thing to hold for no gain. It is also the unit the *subject* resolution is
+ * batched over — `resolveAuditSubjects` issues one statement per entity type
+ * present on a page — so a page is the same shape of work the viewer already
+ * does, once per page rather than once per entry (#103's rule, kept).
+ *
+ * Exported so a later scale proof can measure the page size the route actually
+ * uses rather than one chosen to make a plan look good — which is what
+ * `RESIDENT_EXPORT_PAGE_SIZE` is exported for and what
+ * `docs/runbooks/scale-proof.md` records the method of.
+ */
+export const AUDIT_EXPORT_PAGE_SIZE = 1_000;
+
+/**
+ * **How many entries the export the next call opens will hold** (§46, §54;
+ * #133's count, over the predicate the file is walked with).
+ *
+ * `auditTrailWhere`'s, built from the same `ScopedRequestContext` and the same
+ * `AuditTrailQuery` that `streamAuditTrailPages` builds its own from — the
+ * *same function*, not a second spelling that agrees today. So §46's filters,
+ * the tenant predicate and the actor's barangay narrow the count exactly as
+ * they narrow the file.
+ *
+ * **The window takes no part**, exactly as it takes none in the file: §54's
+ * export is the whole filtered set, so `limit` and `offset` are not read here
+ * and `listAuditLogs`'s `total` — which *is* this number — is the figure a
+ * reader sees under the viewer's pager for the same filters.
+ *
+ * The count and the pages are separate statements and therefore separate
+ * snapshots, which is the bounded inconsistency `streamAuditTrailPages`
+ * already accepts for the keyset walk itself. It is narrower here than for the
+ * registry, because the trail is append-only (CODING_STANDARDS 4.6): an entry
+ * cannot change or disappear between the two, so the only divergence possible
+ * is an entry appended between them.
+ *
+ * **Which direction that divergence runs is the route's choice, not this
+ * function's**, and it is worth reading `src/app/api/audit-logs/export/route.ts`
+ * for. That handler opens the walk *first* and counts second — the opposite of
+ * ticket 132's order, so that the entry accounting for the release stays out of
+ * the file it accounts for. The consequence is that an entry appended by
+ * another request in that window is **counted and not in the file**, so the
+ * recorded figure over-reports. Over-reporting is the safe direction for a
+ * trail of releases, and it is the same direction ticket 132 chose for a
+ * cancelled download.
+ *
+ * Once the walk has opened, anything appended is *newer* than its newest row
+ * and is therefore ahead of a descending cursor — never reached, whatever the
+ * count said.
+ *
+ * Reads open no transaction (CODING_STANDARDS 4.3; `neon-http` cannot open one
+ * at all).
+ */
+export async function countAuditTrail(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+  query: AuditTrailQuery,
+): Promise<number> {
+  const where = await auditTrailWhere(context, db, query);
+  // No join: the actor's resolution is a left join on a primary key and cannot
+  // change how many rows there are — `listAuditLogs`'s count says the same.
+  const [counted] = await db.select({ total: count() }).from(auditLogs).where(where);
+
+  return Number(counted?.total ?? 0);
+}
+
+/**
+ * Where the keyset walk has got to: the last entry of the last page, by the
+ * two columns the trail is ordered on.
+ *
+ * Both of them, because `created_at` alone is not unique — two rows written in
+ * one transaction share a timestamp, and a cursor on the timestamp alone would
+ * either repeat them or drop one at every page boundary. The id is UUID v7 and
+ * so orders by mint time (ADR-0003), which is what makes it a *tiebreak* and
+ * not an arbitrary second key.
+ */
+type AuditCursor = {
+  /**
+   * `created_at` **as PostgreSQL printed it**, and never as a `Date`.
+   *
+   * The column is `timestamp with time zone` at the default microsecond
+   * precision and `defaultNow()` fills it from `now()`, so a stored value
+   * essentially never lands on a whole millisecond. A JavaScript `Date` holds
+   * milliseconds, so the driver's mapping truncates: a row stored at
+   * `…123456` comes back as `…123000`, and binding that back as the cursor
+   * would make the next page's bound `created_at <= …123000`.
+   *
+   * What that loses is not the cursor row — it is every row in `[…123000,
+   * …123456)`, which are rows *older* than the cursor and squarely inside the
+   * set. They would be skipped by every subsequent page, silently, in a file
+   * whose recorded count had already counted them. It also disables the `id`
+   * tiebreak below, because `created_at = …123000` matches nothing.
+   *
+   * So the value is carried as text and cast back on the way in, which is
+   * lossless in both directions and still an ordinary indexable comparison.
+   * This is the same class of silent truncation `residentsAfterCursor` guards
+   * against when a sort term has no value — an export that ends early, with
+   * nothing in the file saying so.
+   */
+  readonly at: string;
+  /**
+   * The tiebreak, for two entries sharing a timestamp exactly — which is
+   * ordinary: `writeAuditLog` is called inside a transaction, and `now()` is
+   * the transaction's own clock, so every entry one mutation writes carries
+   * the *same* instant. The id is UUID v7 and so orders by mint time
+   * (ADR-0003), which is what makes it a tiebreak and not an arbitrary second
+   * key.
+   */
+  readonly id: string;
+};
+
+/**
+ * `created_at` in a form a cursor can carry — see `AuditCursor.at`.
+ *
+ * Selected beside the entry's own columns rather than derived from them,
+ * because the truncation happens in the driver and there is nothing left to
+ * recover by the time a row is a JavaScript object.
+ */
+const CURSOR_AT = sql<string>`${auditLogs.createdAt}::text`;
+
+/** The export's projection: an entry, and the value the walk resumes from.
+ * `toEntry` builds its answer field by field, so the extra column reaches no
+ * caller. */
+function selectExportEntries(context: TenantRequestContext, db: SchemaDatabase) {
+  return db
+    .select({ ...ENTRY_COLUMNS, cursorAt: CURSOR_AT })
+    .from(auditLogs)
+    .leftJoin(users, actorJoin(context));
+}
+
+/**
+ * The whole filtered trail, a page of entries at a time, newest first (§54,
+ * §82; #133).
+ *
+ * ## It is the viewer's rows, walked rather than paged
+ *
+ * The predicate is `auditTrailWhere`'s and the order is `listAuditLogs`'s —
+ * `created_at` then `id`, both descending, which is the order
+ * `audit_logs_municipality_id_created_at_idx` exists for (§83). So the entries
+ * this yields are the entries the viewer shows for the same filters, in the
+ * same sequence, and "the file matches the screen" is a property of the two
+ * reading one predicate and one order rather than of two functions being kept
+ * in step.
+ *
+ * **The window takes no part**, which is the one field of the contract this
+ * does not honour: §54's file is the whole filtered set and not the page in
+ * front of the reader. It cannot widen anything — `limit` and `offset` cut
+ * into a set the scope has already bounded, and dropping them returns rows
+ * this reader could have reached by turning pages.
+ *
+ * ## Why a keyset and not `OFFSET`
+ *
+ * `streamResidentExport` argues it at length and the argument is the same one:
+ * an offset is a count and not a position, so a row that arrives between two
+ * pages shifts every later row down one. The trail is append-only, so what
+ * arrives is always *newer* than the newest row the walk has seen — which
+ * lands ahead of a descending cursor and is therefore excluded rather than
+ * duplicated. An offset-paged walk of a growing table would instead repeat one
+ * entry per insert, silently, in a file whose whole value is being trustworthy
+ * about what happened.
+ *
+ * The comparison is the lexicographic one, written as nested `or`/`and` with a
+ * redundant non-strict bound on the leading column — `residentsAfterCursor`'s
+ * shape, for its reason: a bare `(a < $1 or (a = $1 and b < $2))` is a
+ * *filter*, so the index scan starts at the newest entry and skips its way to
+ * the cursor and the walk is quadratic. `created_at <= $1` beside it removes
+ * no row and is an index *condition*, so the scan starts at the cursor.
+ *
+ * ## An `AsyncGenerator` of pages, not of entries
+ *
+ * The caller needs the page, not the row: serialising an entry the way the
+ * viewer serialises one needs its *subject* resolved, and `resolveAuditSubjects`
+ * answers a page in one statement per entity type rather than one per entry
+ * (#103, #106). Yielding rows would force the caller to re-batch them, and a
+ * caller that forgot would turn a page of a hundred into a hundred statements.
+ */
+export async function* streamAuditTrailPages(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+  query: AuditTrailQuery,
+  options: {
+    /**
+     * Entries per statement. Defaults to `AUDIT_EXPORT_PAGE_SIZE`, which is
+     * what the route uses.
+     *
+     * A parameter only so a test can drive the page boundary itself: the
+     * property worth asserting is that a file paged at two entries is the same
+     * file as one paged at a thousand, and a fixture of a thousand entries
+     * would be a different test. Production never passes it
+     * (`src/app/api/audit-logs/export/route.ts`).
+     */
+    readonly pageSize?: number;
+  } = {},
+): AsyncGenerator<AuditEntry[], void, undefined> {
+  const where = await auditTrailWhere(context, db, query);
+  /*
+    At least one entry per statement whatever a caller asks for: a page size of
+    zero would answer nothing, conclude the export was complete, and produce a
+    file holding only a header — a truncation nobody can detect from the file.
+  */
+  const pageSize = Math.max(1, Math.trunc(options.pageSize ?? AUDIT_EXPORT_PAGE_SIZE));
+
+  let cursor: AuditCursor | undefined;
+
+  for (;;) {
+    const rows = await selectExportEntries(context, db)
+      .where(cursor === undefined ? where : and(where, auditEntriesAfterCursor(cursor)))
+      .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id))
+      .limit(pageSize);
+
+    if (rows.length > 0) {
+      yield rows.map(toEntry);
+    }
+
+    /*
+      A short page is the end of the set, which saves the walk a final
+      statement that answers nothing. A page that is exactly full is
+      ambiguous, so the loop asks once more and stops on the empty answer.
+    */
+    if (rows.length < pageSize) {
+      return;
+    }
+
+    /*
+      The cursor is the last row of the page *as the database answered it* —
+      `cursorAt` rather than the mapped `createdAt`, for the reason
+      `AuditCursor.at` gives at length. `streamResidentExport` makes the same
+      note about reading the cursor before the row is projected.
+    */
+    const last = rows[rows.length - 1]!;
+
+    cursor = { at: last.cursorAt, id: last.id };
+  }
+}
+
+/**
+ * The entries strictly after the cursor in the trail's own order — see
+ * `streamAuditTrailPages` for why the leading bound is repeated, and
+ * `AuditCursor.at` for why the timestamp is bound as text and cast back rather
+ * than handed over as a `Date`.
+ *
+ * Written with `sql` rather than drizzle's `lt`/`eq` for the timestamp, and
+ * that is forced rather than chosen: those operators encode their value
+ * through the *column's* type, which is exactly the `Date` round trip that
+ * loses the microseconds. The id's comparison is an ordinary `lt`, because a
+ * uuid survives the trip.
+ */
+function auditEntriesAfterCursor(cursor: AuditCursor): SQL {
+  const at = sql`${cursor.at}::timestamptz`;
+
+  return and(
+    // Implied by the disjunction and therefore removing no row: it is here
+    // because the planner cannot derive it, and without it the index scan
+    // starts at the newest entry and skips its way to the cursor — so page `k`
+    // walks `k` pages' worth of index and the paging is quadratic after all.
+    sql`${auditLogs.createdAt} <= ${at}`,
+    or(
+      sql`${auditLogs.createdAt} < ${at}`,
+      and(sql`${auditLogs.createdAt} = ${at}`, lt(auditLogs.id, cursor.id)),
+    ),
+  )!;
+}
+
+/**
+ * **The export with its first page already read** — which is what makes a
+ * failure on that page a refusal rather than an empty file (#131's argument,
+ * #133's export, §85).
+ *
+ * `streamAuditTrailPages` is a generator, so calling it sends nothing: the
+ * first statement would go out when the response's stream is first pulled,
+ * which is after the route handler has returned and after `apiRoute`'s `catch`
+ * has gone out of scope. `csvDocumentStream` has by then already enqueued the
+ * mark and the header, so a database failure on the very first page would
+ * reach the reader as **HTTP 200, `text/csv`, and a file containing only a
+ * header row** — byte-identical to the legitimate export of a filter that
+ * matched nothing. On a trail that is the worse of the two files to get
+ * wrong: "nothing was recorded under these filters" is exactly the conclusion
+ * an investigation draws from it.
+ *
+ * So the first page is read here, inside the handler, and a failure on it
+ * throws where §85's JSON is still reachable. The rest are read as the reader
+ * takes them, which is §82's requirement.
+ *
+ * Returns an `AsyncIterable` rather than the generator, because the first page
+ * has been taken out of it and has to be put back in front. `yield*`
+ * propagates a consumer's cancellation into the underlying generator, and the
+ * `finally` is for the reader who cancels before taking even that page.
+ */
+export async function openAuditTrailExport(
+  context: ScopedRequestContext,
+  db: SchemaDatabase,
+  query: AuditTrailQuery,
+  options: { readonly pageSize?: number } = {},
+): Promise<AsyncIterable<AuditEntry[]>> {
+  const pages = streamAuditTrailPages(context, db, query, options);
+  // The first statement, sent here and awaited here. A rejection leaves this
+  // function rather than the stream.
+  const first = await pages.next();
+
+  return {
+    async *[Symbol.asyncIterator]() {
+      try {
+        if (first.done === true) {
+          return;
+        }
+
+        yield first.value;
+        yield* pages;
+      } finally {
+        await pages.return(undefined);
+      }
+    },
   };
 }
 

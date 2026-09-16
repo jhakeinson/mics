@@ -18,6 +18,7 @@ export {
   auditActionSummary,
   auditActorRoleLabel,
   auditEntityLabel,
+  auditEntryTimeText,
   AUDIT_ACTIONS,
   AUDIT_ACTION_PRESENTATIONS,
   AUDIT_ENTITIES,
@@ -37,6 +38,21 @@ export {
 export { writeAuditLog, type AuditEvent } from "./writer";
 export {
   auditTrailConditions,
+  /**
+   * §54's export of the trail (#133) — the count, the walk and the walk with
+   * its first page already read.
+   *
+   * Three reads and no fourth: every one of them builds its predicate with the
+   * same private `auditTrailWhere` the viewer's page does, which is what makes
+   * the file's rows the screen's rows and the recorded count the size of that
+   * same set. None of them is a write — the module is still append-only, and
+   * §46's account of the release is `recordReportExport`'s, in
+   * `@/modules/reports` (CODING_STANDARDS 4.6).
+   */
+  countAuditTrail,
+  openAuditTrailExport,
+  streamAuditTrailPages,
+  AUDIT_EXPORT_PAGE_SIZE,
   findAuditLog,
   listAuditActors,
   listAuditLogs,

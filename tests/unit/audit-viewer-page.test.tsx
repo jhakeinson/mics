@@ -52,7 +52,17 @@ vi.mock("@/lib/api/server-fetch", () => ({
 
     return api.read();
   },
+  /*
+    ADR-0004's key, which §54's export control carries on its address
+    (ticket 133). A constant rather than a spy: what the cases below assert is
+    that the *control* is offered or withheld by §21.3, and the key is the one
+    thing on that address a browser could not have computed.
+  */
+  currentScopeKey: async () => SCOPE_KEY,
 }));
+
+/** The scope key the mocked `currentScopeKey` mints. */
+const SCOPE_KEY = "scope-key-for-this-reader";
 
 /** `notFound()` throws in Next and unwinds the render. */
 const NOT_FOUND = "NEXT_NOT_FOUND";
@@ -120,7 +130,7 @@ const THRESHOLDS = entry({
 });
 
 function signedInAs(
-  role: "org:municipal_admin" | "org:barangay_employee",
+  role: "org:municipal_admin" | "org:barangay_admin" | "org:barangay_employee",
   scope: MaybeScope = { kind: "MUNICIPALITY" },
   municipalityId: string | null = SAN_ROQUE_ID,
 ): void {
@@ -383,5 +393,83 @@ describe("the filters", () => {
     // is `and`-ed on top of their scope rather than replacing it (§22.1, §61).
     expect(rendered).not.toContain('id="filter-barangay"');
     expect(rendered).toContain('id="filter-actor"');
+  });
+});
+
+/**
+ * §54's control on the viewer (PRD §21.3, §54, §63; ticket 133).
+ *
+ * The screen's half only. Whether the *route* serves a file is
+ * `requireAuditExporter`'s and is proved in
+ * `tests/integration/audit-trail-export.test.ts`; what these cases hold is
+ * that the button offered here and the refusal there cannot disagree, because
+ * both read the same pairing (CODING_STANDARDS 1.3, 1.6).
+ *
+ * The roles are the two §21.3 separates: a municipal administrator holds
+ * `org:report:export` and a barangay administrator — who holds
+ * `org:audit:read` and reads this very page — does not. The permissions come
+ * from `permissionsForRole`, so a matrix change that granted or withdrew the
+ * export moves these cases rather than leaving them asserting yesterday's
+ * matrix.
+ */
+describe("§54's export control", () => {
+  const EXPORT_PATH = "/api/audit-logs/export";
+
+  it("carries the address the reader is looking at, and ADR-0004's key", async () => {
+    const rendered = await markup({
+      action: "resident.archived",
+      recordedFrom: "2026-09-12",
+      limit: "25",
+      offset: "50",
+    });
+
+    expect(rendered).toContain("Export CSV");
+    // The same filters the page read the trail with, so the file is what is on
+    // screen rather than a second reading of the state (CODING_STANDARDS 6.5).
+    expect(rendered).toContain(`${EXPORT_PATH}?limit=25&amp;`);
+    expect(rendered).toContain("action=resident.archived");
+    expect(rendered).toContain("recordedFrom=2026-09-12");
+    // The window travels too, and the route ignores it: the file is the whole
+    // filtered set. Stripping it here would be a second rule about the window
+    // kept in the browser, which the server does not enforce.
+    expect(rendered).toContain("offset=50");
+    expect(rendered).toContain(`scopeKey=${SCOPE_KEY}`);
+  });
+
+  it("is withheld from a reader who may read the trail and not export it", async () => {
+    // §21.3's barangay administrator: `org:audit:read` and no
+    // `org:report:export`. They still get the viewer — the two are different
+    // questions, and folding them together would hide the trail from them.
+    signedInAs("org:barangay_admin", { kind: "BARANGAY", barangayId: BARANGAY_ID });
+
+    const rendered = await markup();
+
+    expect(rendered).toContain("Audit entries");
+    expect(rendered).not.toContain(EXPORT_PATH);
+    expect(rendered).not.toContain("Export CSV");
+  });
+
+  it("is withheld from a reader holding the grant with no scope yet (§56.1)", async () => {
+    // The offer has to fail on the *pairing* and not on the permission alone:
+    // a control shown here would be a download `requireScope` refuses.
+    signedInAs("org:municipal_admin", null);
+
+    const rendered = await markup();
+
+    expect(rendered).not.toContain(EXPORT_PATH);
+  });
+
+  it("is still offered when the trail itself could not be read", async () => {
+    api.read.mockResolvedValue({
+      ok: false,
+      error: { code: "INTERNAL", message: "no", correlationId: "x" },
+    } as never);
+
+    const rendered = await markup();
+
+    // The file is the server's answer to the address, not to what this page
+    // managed to render — and a reader whose page failed is precisely the one
+    // who wants the entries out.
+    expect(rendered).toContain(EXPORT_PATH);
   });
 });
