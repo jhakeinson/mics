@@ -29,6 +29,8 @@ export {
    * for why the dependency runs in this direction.
    */
   DOMAIN_VERIFICATION_FAILURE_VALUES,
+  /** #139's activation failure vocabulary, derived from in the same direction. */
+  DOMAIN_ACTIVATION_FAILURE_VALUES,
   type AuditAction,
   type AuditActionPresentation,
   type AuditAudience,

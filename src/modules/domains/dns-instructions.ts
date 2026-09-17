@@ -94,6 +94,15 @@ export const DEFAULT_DNS_TARGETS: DnsTargets = {
  * explicitly, or by moving our own token to a prefix of its own. The cost of
  * moving it is one more record for every municipality, which is why it is not
  * done pre-emptively here.
+ *
+ * **#139 took the first option.** Our token stays at this prefix, and the
+ * provider's challenge — which only appears when another account already holds
+ * the domain, so most municipalities never meet one — is rendered with a
+ * `purpose` that says in words that it is an *additional* value at a name that
+ * already has one (`challengeRecords` in `./vercel.ts`). The second option was
+ * refused because it costs every municipality a record to protect the few that
+ * meet a challenge, and because moving the prefix would strand the token every
+ * already-registered domain has published.
  */
 export const VERIFICATION_RECORD_PREFIX = "_vercel";
 
@@ -140,6 +149,48 @@ function labelsBelowApex(hostname: string): string[] {
 /** Whether the hostname *is* the registrable domain rather than a name under it. */
 export function isApexHostname(hostname: string): boolean {
   return labelsBelowApex(hostname).length === 0;
+}
+
+/**
+ * A fully-qualified name as a DNS provider's **name** field wants it, within
+ * the zone `hostname` sits in — `@` at the apex, `portal` for
+ * `portal.example.gov.ph`, `_vercel.portal` for `_vercel.portal.example.gov.ph`.
+ *
+ * Exported for #139, which renders two kinds of record the *hosting provider*
+ * names: the TXT challenge it demands when another account holds the domain,
+ * and the `A`/`CNAME` it recommends when the hostname resolves elsewhere. Both
+ * arrive fully qualified and both must be spelled the way
+ * `buildDnsInstructions` already spells its own, or an IT team is handed one
+ * list containing two conventions.
+ *
+ * **The zone is the registrable domain, not the hostname.** Relative to
+ * `mis.sanroque.gov.ph` the challenge `_vercel.mis.sanroque.gov.ph` is
+ * `_vercel`; relative to the *zone* it is `_vercel.mis`, which is what the
+ * registrar's form is asking for and what `buildDnsInstructions` produces for
+ * the token record at the same name. Getting this wrong publishes the record a
+ * label too high, where nothing looks for it.
+ *
+ * A name that is not under the zone at all is returned as it arrived: a person
+ * can still create that record, and inventing a prefix that is wrong is worse
+ * than a value that is merely verbose.
+ */
+export function relativeToZoneOf(name: string, hostname: string): string {
+  const below = labelsBelowApex(hostname);
+  const apex = below.length === 0 ? hostname : hostname.slice(below.join(".").length + 1);
+
+  if (name === apex) {
+    return "@";
+  }
+
+  return name.endsWith(`.${apex}`) ? name.slice(0, -(apex.length + 1)) : name;
+}
+
+/**
+ * The hostname itself in that spelling — `relativeToZoneOf(hostname, hostname)`,
+ * named because it is the common case and reads better at its two call sites.
+ */
+export function zoneRelativeName(hostname: string): string {
+  return relativeToZoneOf(hostname, hostname);
 }
 
 /**

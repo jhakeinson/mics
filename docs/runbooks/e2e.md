@@ -173,6 +173,28 @@ why the token must not be a throwaway, and how to tell a bad signature from an
 absent secret. Only one checkout should run it at a time — two listeners on one
 inbox split the deliveries between them.
 
+## 4b. Custom domains need no provider credentials (#139)
+
+Nothing in the browser suite needs `VERCEL_API_TOKEN`, and nothing should be
+given one. Activation goes through a single injected boundary whose
+implementation is chosen by `selectDomainRegistrar`, and outside production a
+deployment with no credentials gets a provider that **activates the row without
+calling Vercel** and logs a `warn` saying so. That is what lets a worktree — and
+`.github/workflows/e2e.yml`, which builds the production output and reads no
+secret at all — exercise the whole path from registration to a hostname that
+serves its tenant.
+
+"Outside production" is `VERCEL_ENV`, not `NODE_ENV`: the latter is `production`
+for every `next start`, including the workflow's, and reading it would turn that
+run's first activation into a loud failure. Leave `VERCEL_ENV` blank and it
+reads as `development`.
+
+So a spec that activates a domain needs no new variable. What it does need is
+the DNS proof to pass first, which is a real TXT lookup at `_vercel.<hostname>`
+— so a browser journey that goes all the way to a serving hostname must use a
+hostname whose zone you actually control, or stop at the verified-and-dark
+state. There is no way to fake the lookup from outside the process.
+
 ## 5. Set the variables, then run
 
 Write what you just verified into `.env` (gitignored; `.env.example` carries the

@@ -3,10 +3,11 @@ import { apiSuccess } from "@/lib/api/response";
 import { apiRoute } from "@/lib/api/route";
 import { uuidRouteParam } from "@/lib/api/route-params";
 import { revalidateTenantCache } from "@/lib/api/tenant-cache";
-import { resolveTxtRecords, verifyDomain } from "@/modules/domains";
+import { resolveTxtRecords, providerActivation, verifyDomain } from "@/modules/domains";
 
 import { requireDomainVerifier } from "../../authorize";
 import { dnsTargets, domainPayload, type DomainPayload } from "../../payload";
+import { domainRegistrar } from "../../provider";
 import { missingDomain } from "../../refusal";
 
 /**
@@ -32,10 +33,18 @@ import { missingDomain } from "../../refusal";
  * called. Nothing else in the module performs a lookup, and
  * `tests/unit/domain-dns-boundary.test.ts` scans the tree to keep it that way.
  *
- * #139's provider registration plugs in one layer down, at `DomainActivator`;
- * this route passes no activator, so a passing verify here leaves the domain
- * verified and **not serving** — `findTenantByHostname` requires both columns,
- * so the hostname still resolves no tenant (criterion 5).
+ * **The provider boundary is resolved here too** (#139, criterion 1), beside
+ * the DNS one and for the same reason: two injected collaborators, both real
+ * only at this layer, both drivable from a test. That is what makes an outage,
+ * a rejection and a success three cases the integration suite can produce, and
+ * what lets it assert the *absence* of a provider call.
+ *
+ * With both wired, a passing verify registers the hostname with the host and
+ * turns it on in the same request — the phase's central rule, and the point at
+ * which `findTenantByHostname`'s two columns both say yes. A provider failure
+ * leaves the domain verified and dark with the reason recorded, and the next
+ * press retries the provider call alone: `verifyDomain` hands an
+ * already-verified row straight to the activator without looking anything up.
  *
  * `transactionalDb()` rather than the pooled client: the row and its audit
  * entry commit together (§84, CODING_STANDARDS 4.2, 4.3), which the default
@@ -46,8 +55,13 @@ export const POST = apiRoute(
     const tenant = requireDomainVerifier(context);
     const id = await uuidRouteParam(routeContext.params, "id");
 
-    const result = await verifyDomain(tenant, transactionalDb(), id, {
+    // One client for both, and `transactionalDb()` rather than the pooled one:
+    // every write on this path commits with its audit entry (§84), which the
+    // default `neon-http` driver cannot do at all.
+    const db = transactionalDb();
+    const result = await verifyDomain(tenant, db, id, {
       lookup: resolveTxtRecords,
+      activate: providerActivation(db, { register: await domainRegistrar() }),
     });
 
     if (result === null) {

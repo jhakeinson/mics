@@ -56,6 +56,43 @@ export type DomainPayload = {
   verificationCheckedAt: string | null;
   verificationFailureReason: string | null;
   /**
+   * What the *host* said about serving this domain, and when it was asked
+   * (#139, criteria 6 and 7).
+   *
+   * Three fields rather than one because there are three outcomes and #142 has
+   * to render each. `activationFailureReason` is a code from
+   * `ActivationFailureReason`, which partitions into the one outage
+   * (`PROVIDER_UNAVAILABLE` — retryable, and nothing for the municipality to
+   * do) and the rejections (`PROVIDER_REJECTION_REASONS` — the provider
+   * answered no, and said why); `isProviderRejection` is that partition, so a
+   * screen does not have to restate it.
+   *
+   * **Deliberately separate from `verificationFailureReason` above.** A domain
+   * can carry one of each and they ask for different things: that one is about
+   * the `_vercel` TXT record proving the zone is theirs, this one is about
+   * whether the host will serve the hostname. Telling an administrator their
+   * verification failed when it passed is how they spend a day re-reading a
+   * record that was never the problem.
+   *
+   * `activationFailureDetail` is the provider's own words, and is on the wire
+   * for rejections only — an outage's detail names our failure to reach a third
+   * party and stays in the log (CODING_STANDARDS 7.1). The column is null for
+   * an outage, so this needs no filter of its own.
+   */
+  activationAttemptedAt: string | null;
+  activationFailureReason: string | null;
+  activationFailureDetail: string | null;
+  /**
+   * Any further record the host demands before it will serve this hostname —
+   * its `_vercel` challenge when another account holds the domain, or the
+   * `A`/`CNAME` it recommends when the hostname resolves elsewhere.
+   *
+   * The same `DnsRecord` shape as `dnsRecords` below, so one screen renders
+   * both with one component, and empty rather than null when there is nothing
+   * to publish: a list is what the caller iterates either way.
+   */
+  activationRequiredRecords: readonly DnsRecord[];
+  /**
    * The records the municipality's IT team has to create (story 2), built from
    * this domain's own token.
    *
@@ -103,6 +140,10 @@ export function domainPayload(
     createdAt: record.createdAt.toISOString(),
     verificationCheckedAt: record.verificationCheckedAt?.toISOString() ?? null,
     verificationFailureReason: record.verificationFailureReason,
+    activationAttemptedAt: record.activationAttemptedAt?.toISOString() ?? null,
+    activationFailureReason: record.activationFailureReason,
+    activationFailureDetail: record.activationFailureDetail,
+    activationRequiredRecords: record.activationRequiredRecords ?? [],
     // Keyed off the token rather than off `domainType`, so the one row that
     // could carry instructions is the one row that has something to prove.
     dnsRecords:

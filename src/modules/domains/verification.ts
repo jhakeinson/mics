@@ -181,12 +181,12 @@ export function evaluateTxtAnswer(
  * decide whether the tenant's cached reads need flushing (ADR-0004), so an
  * activator that rebuilt an unchanged record would flush on every press.
  *
- * What #139 replaces is this default and nothing else: it registers the
- * hostname with the provider, writes `is_active` with
+ * **#139 has filled it**: `providerActivation` in `./activation.ts` registers
+ * the hostname with the provider, writes `is_active` with
  * `DOMAIN_STATUS_BOOLEANS.ACTIVE` and its own audit entry in one transaction,
- * and returns the updated row. Until then a verified domain is verified and
- * dark, which is what criterion 5 asks for — `findTenantByHostname` requires
- * both columns, so the hostname still resolves no tenant.
+ * and returns the updated row. It replaced this default and nothing else —
+ * every word above still describes the seam, which is why #140 plugs its
+ * scheduled retry into the same one.
  */
 export type DomainActivator = (
   context: ScopedRequestContext,
@@ -199,6 +199,14 @@ export type DomainActivator = (
  * Not a stub to be deleted — it is the honest behaviour of a deployment with no
  * provider registration, and it is what #138's own tests assert against
  * (criterion 5, and "writes no activation" in criterion 4).
+ * `tests/integration/domain-verification.test.ts` holds the route's activator
+ * to this one so that every case in it is about the DNS proof alone.
+ *
+ * **Not #139's no-op provider**, which is a different thing wearing a similar
+ * name. `noOpDomainRegistrar` is the choice a deployment with no credentials
+ * makes deliberately and it turns the hostname *on* without calling anybody;
+ * this one performs no activation at all. One is "there is no provider
+ * configured", the other is "there is no provider step".
  */
 export const noProviderActivation: DomainActivator = async (_context, domain) => domain;
 
