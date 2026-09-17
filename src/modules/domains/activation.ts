@@ -2,8 +2,9 @@ import type { SchemaDatabase } from "@/db/client";
 import { DOMAIN_STATUS_BOOLEANS } from "@/db/schema";
 import type { ScopedRequestContext } from "@/lib/auth/tenant-request-context";
 import { requestLogger } from "@/lib/logging/server";
-import { buildAuditDiff, writeAuditLog, type AuditRequestContext } from "@/modules/audit";
+import { buildAuditDiff, writeAuditLog } from "@/modules/audit";
 
+import { domainAuditContext } from "./audit-context";
 import { MUNICIPALITY_DOMAIN_ENTITY_TYPE } from "./assignment";
 import type { DomainRegistrar, ProviderRegistration } from "./provider";
 import {
@@ -87,16 +88,6 @@ export type DomainActivationDependencies = {
   readonly now?: () => Date;
 };
 
-function domainAuditContext(context: ScopedRequestContext): AuditRequestContext {
-  return {
-    municipalityId: context.municipalityId,
-    actorId: context.actorId,
-    actorRole: context.actorRole,
-    correlationId: context.correlationId,
-    ipAddress: context.ipAddress,
-    userAgent: context.userAgent,
-  };
-}
 
 /** The columns an entry in the trail is built from, before and after the attempt. */
 function auditableState(domain: TenantDomainRecord) {
@@ -132,13 +123,21 @@ function withinMinimumInterval(attemptedAt: Date | null, at: Date): boolean {
  * domain still carrying "the host could not be reached" is a screen telling an
  * administrator to act on something already fixed.
  *
- * An outage writes no `detail` and no records. Its detail names *our* failure
- * to reach a third party and belongs in the log, never in a column somebody is
- * shown (CODING_STANDARDS 7.1); a rejection's does the opposite, because it is
- * the provider's own words about the municipality's own hostname and is the
- * instruction they have to act on (criterion 7).
+ * An outage writes no `detail` and **leaves any record the provider previously
+ * demanded standing**. Its detail names *our* failure to reach a third party
+ * and belongs in the log, never in a column somebody is shown
+ * (CODING_STANDARDS 7.1); a rejection's does the opposite, because it is the
+ * provider's own words about the municipality's own hostname and is the
+ * instruction they have to act on (criterion 7). The records are carried rather
+ * than cleared for the same reason read the other way: not reaching the host
+ * says nothing about what it demands, and an instruction is only superseded by
+ * an answer.
  */
-function attemptFrom(outcome: ProviderRegistration, at: Date) {
+function attemptFrom(
+  previous: TenantDomainRecord,
+  outcome: ProviderRegistration,
+  at: Date,
+) {
   if (outcome.kind === "REGISTERED") {
     return {
       status: "ACTIVE" as const,
@@ -150,24 +149,50 @@ function attemptFrom(outcome: ProviderRegistration, at: Date) {
     };
   }
 
-  return {
-    // Proven and not serving, which is what `VERIFIED` means. No fourth status:
-    // the enum has one value per reachable pair of the booleans the resolver
-    // reads, and a rejected domain's pair is a verified domain's. Which of the
-    // three ways it failed is `activation_failure_reason`'s to say.
+  // Proven and not serving, which is what `VERIFIED` means. No fourth status:
+  // the enum has one value per reachable pair of the booleans the resolver
+  // reads, and a rejected domain's pair is a verified domain's. Which of the
+  // three ways it failed is `activation_failure_reason`'s to say.
+  const dark = {
     status: "VERIFIED" as const,
     ...DOMAIN_STATUS_BOOLEANS.VERIFIED,
     activationAttemptedAt: at,
-    activationFailureReason:
-      outcome.kind === "REJECTED" ? outcome.reason : ("PROVIDER_UNAVAILABLE" as const),
-    activationFailureDetail: outcome.kind === "REJECTED" ? outcome.detail : null,
+  };
+
+  if (outcome.kind === "UNAVAILABLE") {
+    return {
+      ...dark,
+      activationFailureReason: "PROVIDER_UNAVAILABLE" as const,
+      // No detail: an outage's names *our* failure to reach a third party and
+      // belongs in the log, never in a column somebody is shown
+      // (CODING_STANDARDS 7.1). It would also be attached to a reason it does
+      // not explain, since the reason below is no longer a refusal.
+      activationFailureDetail: null,
+      // **Carried over rather than cleared.** An outage is the absence of an
+      // answer, so it is not news about what the provider demands: a domain
+      // that was last told to publish a `_vercel` challenge still has to
+      // publish it, and blanking the list because we could not reach the host
+      // this time would retract an instruction the administrator is midway
+      // through following — leaving their screen with a failure and nothing to
+      // do about it. Only an answer replaces it.
+      activationRequiredRecords: previous.activationRequiredRecords,
+    };
+  }
+
+  return {
+    ...dark,
+    activationFailureReason: outcome.reason,
+    // The provider's own words, which are the caller's to see: this one is a
+    // fact about the municipality's own hostname, and a code with no
+    // instruction is what leaves an administrator on the phone to us.
+    activationFailureDetail: outcome.detail,
     // Copied rather than stored by reference: what goes into the column is
     // ours from here, and `ProviderRegistration.records` is readonly because
     // the boundary's answer is not a caller's to edit.
-    activationRequiredRecords:
-      outcome.kind === "REJECTED" && outcome.records.length > 0
-        ? [...outcome.records]
-        : null,
+    //
+    // An answer that demands nothing clears the column — the previous demand
+    // has been superseded by one that named no record.
+    activationRequiredRecords: outcome.records.length > 0 ? [...outcome.records] : null,
   };
 }
 
@@ -195,7 +220,9 @@ function attemptFrom(outcome: ProviderRegistration, at: Date) {
  * 1. A domain already serving has nothing to register. Return it **unchanged**.
  * 2. Inside the minimum interval, return the stored result — no provider call.
  * 3. Ask the provider, outside any transaction: a third party's latency must
- *    never be the length of a database transaction (CODING_STANDARDS 4.4).
+ *    never be the length of a database transaction, which on this path would
+ *    hold a row lock for up to `REQUEST_TIMEOUT_MS` against every other caller
+ *    (§84).
  * 4. Write the outcome and its audit entry in one transaction (§84,
  *    CODING_STANDARDS 4.2).
  *
@@ -254,7 +281,7 @@ export async function activateVerifiedDomain(
       context,
       tx,
       domain.id,
-      attemptFrom(outcome, at),
+      attemptFrom(domain, outcome, at),
     );
 
     if (row === null) {

@@ -3,7 +3,12 @@ import { apiSuccess } from "@/lib/api/response";
 import { apiRoute } from "@/lib/api/route";
 import { uuidRouteParam } from "@/lib/api/route-params";
 import { revalidateTenantCache } from "@/lib/api/tenant-cache";
-import { resolveTxtRecords, providerActivation, verifyDomain } from "@/modules/domains";
+import {
+  DomainActivationThrew,
+  resolveTxtRecords,
+  providerActivation,
+  verifyDomain,
+} from "@/modules/domains";
 
 import { requireDomainVerifier } from "../../authorize";
 import { dnsTargets, domainPayload, type DomainPayload } from "../../payload";
@@ -59,10 +64,39 @@ export const POST = apiRoute(
     // every write on this path commits with its audit entry (§84), which the
     // default `neon-http` driver cannot do at all.
     const db = transactionalDb();
-    const result = await verifyDomain(tenant, db, id, {
-      lookup: resolveTxtRecords,
-      activate: providerActivation(db, { register: await domainRegistrar() }),
-    });
+
+    let result;
+
+    try {
+      result = await verifyDomain(tenant, db, id, {
+        lookup: resolveTxtRecords,
+        activate: providerActivation(db, { register: await domainRegistrar() }),
+      });
+    } catch (cause) {
+      // The provider boundary refuses loudly in a production deployment with no
+      // credentials (`selectDomainRegistrar`), and that throw must stay loud —
+      // it is criterion 2. But by the time it travels, the DNS proof beneath it
+      // has already **committed**: `verifyDomain` writes the check and its
+      // audit entry in a transaction of their own and only then reaches #139's
+      // seam. Leaving without flushing would answer §85's 500 and leave the
+      // tenant's cached reads describing a row that moved, so the next screen
+      // shows a domain still pending against a database that has it verified.
+      //
+      // `DomainActivationThrew` is what makes that distinguishable, and the
+      // narrowness is the point: a throw from the *check* means the transaction
+      // rolled back and nothing moved, and flushing for that one would
+      // invalidate a tenant for a write that never happened (ADR-0004,
+      // `tests/integration/domain-verification.test.ts`). Only the wrapped case
+      // committed. The cause is re-thrown bare, so what reaches `reportFailure`
+      // is the boundary's own failure rather than this wrapper.
+      if (cause instanceof DomainActivationThrew) {
+        revalidateTenantCache(tenant);
+
+        throw cause.cause;
+      }
+
+      throw cause;
+    }
 
     if (result === null) {
       throw missingDomain(id);

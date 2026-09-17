@@ -3,8 +3,9 @@ import { DOMAIN_STATUS_BOOLEANS } from "@/db/schema";
 import type { ScopedRequestContext } from "@/lib/auth/tenant-request-context";
 import { AppError } from "@/lib/errors/app-error";
 import type { HostnameConfig } from "@/lib/tenant/hostname";
-import { buildAuditDiff, writeAuditLog, type AuditRequestContext } from "@/modules/audit";
+import { buildAuditDiff, writeAuditLog } from "@/modules/audit";
 
+import { domainAuditContext } from "./audit-context";
 import { resolveHostnameClaim } from "./claimability";
 import type { RegisterDomainInput } from "./contract";
 import { MUNICIPALITY_DOMAIN_ENTITY_TYPE } from "./assignment";
@@ -62,16 +63,6 @@ export const MUNICIPALITY_DOMAIN_REGISTERED = "municipality_domain.registered";
  * `assignPlatformSubdomain`'s, none of it is a constant — a platform write has
  * exactly one role to name and a tenant write has four.
  */
-function domainAuditContext(context: ScopedRequestContext): AuditRequestContext {
-  return {
-    municipalityId: context.municipalityId,
-    actorId: context.actorId,
-    actorRole: context.actorRole,
-    correlationId: context.correlationId,
-    ipAddress: context.ipAddress,
-    userAgent: context.userAgent,
-  };
-}
 
 /**
  * What the row says, for each of the two kinds of hostname a municipality may

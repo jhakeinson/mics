@@ -136,6 +136,14 @@ const provider = vi.hoisted(() => ({
   configuration: null as Record<string, unknown> | null,
   /** When set, the selection itself refuses — production with no credentials. */
   refusal: null as Error | null,
+  /**
+   * When set, the **real** `selectDomainRegistrar` answers instead of the stub
+   * below, so a request runs against whatever provider this environment
+   * genuinely selects. Criterion 10 asks for the no-op provider at the route
+   * handler seam, and a stub standing where the selection is cannot prove which
+   * provider a credentialless deployment gets — only that a test injected one.
+   */
+  passthrough: false,
 }));
 
 vi.mock("@/modules/domains/provider", async (importOriginal) => {
@@ -143,8 +151,15 @@ vi.mock("@/modules/domains/provider", async (importOriginal) => {
 
   return {
     ...actual,
-    selectDomainRegistrar: (configuration: Record<string, unknown>) => {
-      provider.configuration = configuration;
+    selectDomainRegistrar: (
+      configuration: Parameters<typeof actual.selectDomainRegistrar>[0],
+      logger: Parameters<typeof actual.selectDomainRegistrar>[1],
+    ) => {
+      provider.configuration = configuration as unknown as Record<string, unknown>;
+
+      if (provider.passthrough) {
+        return actual.selectDomainRegistrar(configuration, logger);
+      }
 
       return async (hostname: string) => {
         provider.hostnames.push(hostname);
@@ -339,6 +354,7 @@ beforeEach(async () => {
   provider.hostnames = [];
   provider.configuration = null;
   provider.refusal = null;
+  provider.passthrough = false;
 
   const [sanRoque, exampleCity] = await Promise.all(
     DEMO_MUNICIPALITIES.map(async (demo) => {
@@ -632,6 +648,56 @@ describe("the provider could not be reached (criterion 6)", () => {
     expect(data).toMatchObject({ status: "VERIFIED", isActive: false });
   });
 
+  /**
+   * An outage does not retract an instruction.
+   *
+   * The provider rejected first and named a record to publish; the host is then
+   * unreachable. The reason becomes the outage — that is the current state — but
+   * the record the administrator is midway through publishing must survive it:
+   * not reaching the host says nothing about what the host demands, and blanking
+   * the list would leave their screen showing a failure with nothing to do about
+   * it. Only an answer supersedes an answer.
+   */
+  it("keeps a record the provider demanded when a later attempt cannot reach it", async () => {
+    provider.outcome = {
+      kind: "REJECTED",
+      reason: "OWNED_ELSEWHERE",
+      detail: "Another account already holds this domain",
+      records: [
+        {
+          type: "TXT",
+          name: "_vercel",
+          value: "vc-domain-verify=portal.example.gov.ph,abc123",
+          purpose: "Proves the domain may be served here.",
+        },
+      ],
+    };
+
+    await signInAtSanRoque();
+    const id = await provenDomain();
+
+    const rejected = await oneOf(await verify(id));
+
+    expect(rejected.activationRequiredRecords).toHaveLength(1);
+
+    // The host goes away, and the next caller past the floor finds nothing.
+    provider.outcome = { kind: "UNAVAILABLE", detail: "TimeoutError: signal timed out" };
+    vi.setSystemTime(new Date(Date.now() + MINIMUM_ACTIVATION_INTERVAL_MS + 1_000));
+
+    try {
+      const outage = await oneOf(await verify(id));
+
+      expect(outage.activationFailureReason).toBe("PROVIDER_UNAVAILABLE");
+      // Ours, and not shown: an outage's detail names our own failure to reach a
+      // third party (CODING_STANDARDS 7.1).
+      expect(outage.activationFailureDetail).toBeNull();
+      // Theirs, and still outstanding.
+      expect(outage.activationRequiredRecords).toEqual(rejected.activationRequiredRecords);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("writes the failure to the trail as its own action, not a verification failure", async () => {
     await signInAtSanRoque();
     const id = await provenDomain();
@@ -815,8 +881,72 @@ describe("the no-op provider (criteria 2 and 3)", () => {
     await expect(registrar(CUSTOM_HOSTNAME)).rejects.toThrow();
   });
 
+  /**
+   * **Criterion 3 at the route handler seam**, which criterion 10 asks for by
+   * name.
+   *
+   * The two cases above prove what `selectDomainRegistrar` *chooses* by calling
+   * it directly; this one lets the real selection answer a real request, with
+   * the environment the suite actually runs in — no credentials, not production,
+   * which is `.github/workflows/e2e.yml`'s shape too (#142). Nothing is
+   * injected, so what activates the row is the no-op provider itself.
+   *
+   * This is the case that would catch a route that stopped consulting the
+   * selection, or a selection that started refusing without credentials outside
+   * production — neither of which a stub standing in the seam can see.
+   */
+  it("activates the row through a request, and says nobody was called", async () => {
+    provider.passthrough = true;
+
+    await signInAtSanRoque();
+    const id = await provenDomain();
+
+    const data = await oneOf(await verify(id));
+
+    // The hostname is the tenant, reached through the provider this deployment
+    // genuinely has rather than one the test handed it.
+    expect(data).toMatchObject({ isVerified: true, isActive: true, status: "ACTIVE" });
+    expect(await resolveTenant(db, CUSTOM_HOSTNAME, HOSTNAME_CONFIG)).toMatchObject({
+      kind: "TENANT",
+      tenant: { municipalityId: sanRoqueId, hostname: CUSTOM_HOSTNAME },
+    });
+
+    // And it said so. A hostname that went live without the host being told is
+    // correct here and serious anywhere else, so the line is at `warn`.
+    expect(logRecords()).toContainEqual(
+      expect.objectContaining({
+        level: "warn",
+        message: "Activating a domain without registering it with a provider",
+        hostname: CUSTOM_HOSTNAME,
+        reason: "No provider credentials are configured outside production",
+      }),
+    );
+  });
+
+  /**
+   * Criterion 2's other half, at the route rather than at the function: what a
+   * request *does* when the boundary refuses.
+   *
+   * The refusal injected is the real one — taken from
+   * `selectDomainRegistrar({ isProduction: true })` rather than written here —
+   * so this case cannot keep passing against an error the production path
+   * stopped throwing. `VERCEL_ENV` cannot be driven through the route directly:
+   * `serverEnv()` memoizes its parse on first read, and this suite has already
+   * read it.
+   */
   it("leaves the domain verified and dark when the boundary refuses", async () => {
-    provider.refusal = new Error("No hosting provider credentials");
+    const { selectDomainRegistrar } = await vi.importActual<
+      typeof import("@/modules/domains/provider")
+    >("@/modules/domains/provider");
+    const production = selectDomainRegistrar(
+      { isProduction: true, apiToken: undefined, projectId: undefined, teamId: undefined },
+      { warn: () => {} },
+    );
+
+    provider.refusal = await production(CUSTOM_HOSTNAME).then(
+      () => new Error("the production boundary did not refuse"),
+      (cause: Error) => cause,
+    );
 
     await signInAtSanRoque();
     const id = await provenDomain();
@@ -834,6 +964,12 @@ describe("the no-op provider (criteria 2 and 3)", () => {
     expect(await resolveTenant(db, CUSTOM_HOSTNAME, HOSTNAME_CONFIG)).toMatchObject({
       kind: "NO_TENANT",
     });
+
+    // The proof committed before the refusal travelled, so the row *moved* —
+    // and the tenant's cached reads have to be flushed on the way out even
+    // though the request is answering §85's 500. Without this the next screen
+    // shows a domain still pending against a database that has it verified.
+    expect(cache.revalidated).toContain(tenantCacheTag(sanRoqueId));
   });
 });
 

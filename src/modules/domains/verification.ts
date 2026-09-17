@@ -7,9 +7,9 @@ import {
   buildAuditDiff,
   writeAuditLog,
   DOMAIN_VERIFICATION_FAILURE_VALUES,
-  type AuditRequestContext,
 } from "@/modules/audit";
 
+import { domainAuditContext } from "./audit-context";
 import { MUNICIPALITY_DOMAIN_ENTITY_TYPE } from "./assignment";
 import type { TxtAnswer, TxtLookup } from "./dns";
 import { verificationRecordName } from "./dns-instructions";
@@ -154,6 +154,27 @@ export function evaluateTxtAnswer(
 }
 
 /**
+ * The activator threw *after* the verification committed.
+ *
+ * A wrapper rather than a new failure: the `cause` is the original and is what
+ * the caller re-throws, so §85's answer and the operator's log are the ones
+ * `selectDomainRegistrar` intended. What it adds is the one fact the route
+ * cannot recover from an exception — that the row moved before this happened —
+ * which is what decides whether the tenant's cached reads have to be flushed
+ * (ADR-0004).
+ *
+ * Only the activation is wrapped. A throw from the check above it means the
+ * transaction rolled back and nothing moved, and that one travels untouched so
+ * a caller keeps invalidating nothing for it.
+ */
+export class DomainActivationThrew extends Error {
+  constructor(cause: unknown) {
+    super("The domain activation failed after the verification was committed", { cause });
+    this.name = "DomainActivationThrew";
+  }
+}
+
+/**
  * **This is where #139 plugs in.**
  *
  * A verify that passes hands straight to provider registration in the same
@@ -224,16 +245,6 @@ export type DomainVerificationDependencies = {
   readonly now?: () => Date;
 };
 
-function domainAuditContext(context: ScopedRequestContext): AuditRequestContext {
-  return {
-    municipalityId: context.municipalityId,
-    actorId: context.actorId,
-    actorRole: context.actorRole,
-    correlationId: context.correlationId,
-    ipAddress: context.ipAddress,
-    userAgent: context.userAgent,
-  };
-}
 
 /**
  * Whether the stored result is still the answer.
@@ -424,10 +435,22 @@ export async function verifyDomain(
   // `verification_checked_at`, `verification_attempts` and the reason, which are
   // what the administrator's screen is showing. Whether #139's seam wrote *on
   // top* of that does not change the answer.
-  return {
-    domain: outcome.kind === "VERIFIED" ? await activate(context, checked) : checked,
-    wrote: true,
-  };
+  if (outcome.kind !== "VERIFIED") {
+    return { domain: checked, wrote: true };
+  }
+
+  try {
+    return { domain: await activate(context, checked), wrote: true };
+  } catch (cause) {
+    // The activator is allowed to throw in exactly one case — #139's production
+    // deployment with no provider credentials — and that throw must stay loud.
+    // But the check above has already *committed* by the time it travels, so a
+    // caller that simply let it past would answer §85's 500 having silently
+    // moved the row, and the tenant's cached reads would still describe the one
+    // before it. Wrapped rather than swallowed: the caller learns the write
+    // landed, and the reason it stopped is unchanged underneath.
+    throw new DomainActivationThrew(cause);
+  }
 }
 
 /**

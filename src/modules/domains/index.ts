@@ -30,6 +30,7 @@ export {
   verifyDomain,
   evaluateTxtAnswer,
   noProviderActivation,
+  DomainActivationThrew,
   MINIMUM_VERIFICATION_INTERVAL_MS,
   MUNICIPALITY_DOMAIN_VERIFIED,
   MUNICIPALITY_DOMAIN_VERIFICATION_FAILED,

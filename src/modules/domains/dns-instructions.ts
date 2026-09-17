@@ -187,7 +187,7 @@ export function relativeToZoneOf(name: string, hostname: string): string {
 
 /**
  * The hostname itself in that spelling — `relativeToZoneOf(hostname, hostname)`,
- * named because it is the common case and reads better at its two call sites.
+ * named because it is the common case and reads better at its call site.
  */
 export function zoneRelativeName(hostname: string): string {
   return relativeToZoneOf(hostname, hostname);

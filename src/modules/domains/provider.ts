@@ -78,6 +78,21 @@ export const PROVIDER_REJECTION_REASONS = [
   "PROVIDER_REFUSED",
 ] as const satisfies readonly ActivationFailureReason[];
 
+/**
+ * Whether a stored `activation_failure_reason` is one the provider *answered*.
+ *
+ * Takes `string | null` rather than the union it was derived from, which looks
+ * like throwing away the exhaustiveness the type bought and is deliberate: its
+ * caller is a screen reading `DomainPayload.activationFailureReason`, and that
+ * is a `text` column on the wire — nothing narrows it back to the union at the
+ * boundary, so a signature demanding the union would only move the cast to the
+ * call site. Widening here keeps the one unsafe step in the one place that
+ * knows which strings are meant.
+ *
+ * It has no caller in `src` yet. #142 renders the three outcomes and is the
+ * caller; this lives here rather than there so the partition is spelled beside
+ * the union it partitions, which is the thing the docblock above argues for.
+ */
 export function isProviderRejection(reason: string | null): boolean {
   return (PROVIDER_REJECTION_REASONS as readonly string[]).includes(reason ?? "");
 }
