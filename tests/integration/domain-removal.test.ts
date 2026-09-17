@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 
 import {
   auditLogs,
+  DOMAIN_STATUS_BOOLEANS,
   municipalities,
   municipalityDomains,
   systemSettings,
@@ -116,6 +117,13 @@ const provider = vi.hoisted(() => ({
   configuration: null as Record<string, unknown> | null,
   /** Filled by the stub, from a read taken inside the provider call. */
   resolvedDuringCall: [] as unknown[],
+  /**
+   * Hostnames the *registering* half was asked about. Separate from
+   * `hostnames`, because the one case that needs it is asking whether a removed
+   * domain can be handed back to the host — and "the releaser was not called
+   * again" is not an answer to that.
+   */
+  registered: [] as string[],
   observe: null as null | (() => Promise<unknown>),
   /**
    * When set, the **real** `selectDomainReleaser` answers instead of the stub,
@@ -131,6 +139,20 @@ vi.mock("@/modules/domains/provider", async (importOriginal) => {
 
   return {
     ...actual,
+    selectDomainRegistrar: (
+      configuration: Parameters<typeof actual.selectDomainRegistrar>[0],
+      logger: Parameters<typeof actual.selectDomainRegistrar>[1],
+    ) => {
+      if (provider.passthrough) {
+        return actual.selectDomainRegistrar(configuration, logger);
+      }
+
+      return async (hostname: string) => {
+        provider.registered.push(hostname);
+
+        return { kind: "REGISTERED" as const };
+      };
+    },
     selectDomainReleaser: (
       configuration: Parameters<typeof actual.selectDomainReleaser>[0],
       logger: Parameters<typeof actual.selectDomainReleaser>[1],
@@ -158,6 +180,8 @@ const { db, closeClient, transactionalDb } = await import("@/db/client");
 const { seed, DEMO_MUNICIPALITIES } = await import("@/db/seed");
 const { trustedRequestHeaders } = await import("@/proxy");
 const { DELETE: REMOVE } = await import("@/app/api/domains/[id]/route");
+const { POST: REGISTER } = await import("@/app/api/domains/route");
+const { POST: VERIFY } = await import("@/app/api/domains/[id]/verify/route");
 const { POST: PROMOTE } = await import("@/app/api/domains/[id]/primary/route");
 const { GET: LIST } = await import("@/app/api/domains/route");
 const { currentScopeKey } = await import("@/lib/api/server-fetch");
@@ -241,6 +265,23 @@ const remove = (id: string) =>
       method: "DELETE",
     }),
     { params: Promise.resolve({ id }) } as RouteContext<"/api/domains/[id]">,
+  );
+
+const register = (hostname: string) =>
+  REGISTER(
+    new Request(`http://${request.headers.get("host")}/api/domains`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ hostname }),
+    }),
+  );
+
+const verify = (id: string) =>
+  VERIFY(
+    new Request(`http://${request.headers.get("host")}/api/domains/${id}/verify`, {
+      method: "POST",
+    }),
+    { params: Promise.resolve({ id }) } as RouteContext<"/api/domains/[id]/verify">,
   );
 
 const promote = (id: string) =>
@@ -378,6 +419,7 @@ beforeEach(async () => {
   provider.hostnames = [];
   provider.configuration = null;
   provider.resolvedDuringCall = [];
+  provider.registered = [];
   provider.observe = null;
   provider.passthrough = false;
 
@@ -737,6 +779,119 @@ describe("what a removal refuses", () => {
     // The timestamp is not re-stamped: the address went when it went.
     expect((await rowById(id)).removedAt).toEqual(first.removedAt);
     expect(await auditRowsFor(id)).toHaveLength(1);
+  });
+});
+
+/**
+ * A retired address leaves §87's lifecycle and does not come back.
+ *
+ * The hazard is not obvious and was found in review. A removed *verified*
+ * domain is `(verified, not serving)` — indistinguishable, by the two booleans
+ * alone, from a domain the host refused — so a verify arriving from a stale
+ * screen would fall straight through to #139's activator and offer the hostname
+ * back to the host that this removal had just detached it from. The write would
+ * then match nothing, which is not the protection it looks like: the call would
+ * already have been made, and `activation_attempted_at` would never advance, so
+ * nothing would throttle the next press either.
+ *
+ * `removed_at IS NULL` is therefore in `findTenantCustomDomain` — the read the
+ * whole lifecycle starts from — and in `activateVerifiedDomain`'s own guard,
+ * which is #140's entry point and takes a row it did not read itself.
+ */
+describe("a removed domain is not put back by a later verify", () => {
+  it("refuses the verify and never asks the provider about it again", async () => {
+    await signInAtSanRoque([...DOMAIN_REMOVER, "org:domain:verify"]);
+    const id = await serving();
+
+    await remove(id);
+    provider.hostnames = [];
+
+    const response = await verify(id);
+
+    expect(response.status).toBe(404);
+    // Nothing reached the host: not the releaser, and — the point of the case —
+    // not the **registrar**, which is what would have put the hostname back.
+    expect(provider.registered).toEqual([]);
+    expect(provider.hostnames).toEqual([]);
+    expect(await rowById(id)).toMatchObject({
+      isActive: false,
+      activationAttemptedAt: null,
+      verificationCheckedAt: null,
+    });
+    expect(await resolveTenant(db, CUSTOM_HOSTNAME, HOSTNAME_CONFIG)).toMatchObject({
+      kind: "NO_TENANT",
+    });
+  });
+});
+
+/**
+ * The status a removal writes is derived from the row's own proof, and the read
+ * it is derived from is taken **inside** the transaction under `FOR UPDATE`.
+ *
+ * Also found in review. A verification committing between a pre-transaction
+ * read and the write would leave `is_verified` true — the removal does not
+ * touch that column — under a status computed from `false`, which is
+ * `PENDING_VERIFICATION` on a `(verified, not serving)` row: the one
+ * disagreement `DOMAIN_STATUS_BOOLEANS` exists to make impossible.
+ */
+describe("the status and the booleans beneath it describe one moment", () => {
+  it.each([
+    ["a proven domain", true, "VERIFIED"],
+    ["an unproven claim", false, "PENDING_VERIFICATION"],
+  ])("agrees for %s", async (_, isVerified, status) => {
+    await signInAtSanRoque();
+    const id = isVerified ? await serving() : await claimed();
+
+    await remove(id);
+
+    const row = await rowById(id);
+
+    expect(row).toMatchObject({ status, isVerified, isActive: false });
+    // The agreement itself, asserted of the row rather than of the constant:
+    // `tests/unit/domain-status-agreement.test.ts` lists both of these pairs
+    // under #141, and this is the write producing them.
+    expect(DOMAIN_STATUS_BOOLEANS[row.status]).toEqual({
+      isVerified: row.isVerified,
+      isActive: row.isActive,
+    });
+  });
+});
+
+/**
+ * **A known limitation, pinned so it is not rediscovered from a support ticket
+ * — not a desired behaviour (#143).**
+ *
+ * Removal retains the row (criterion 10) and `municipality_domains.hostname` is
+ * `UNIQUE` across the whole table (§12, §60), so a municipality that retires an
+ * address by mistake cannot claim it again: they meet the same deliberately
+ * holder-less `CONFLICT` they would meet if another tenant held it. #141
+ * decided none of this and no criterion asks for it — the ticket's "freed for
+ * re-registration" is about the provider — and #143 is where reviving a
+ * municipality's own removed row is designed.
+ *
+ * **Implementing that revival means deliberately changing this test**, and the
+ * two things that look like alternatives are not. Loosening `UNIQUE(hostname)`
+ * trades the phase's central guarantee for an ergonomics problem, and
+ * special-casing the refusal for a self-owned removed row makes the refusal
+ * branch on who holds a hostname, which is the disclosure it exists to prevent.
+ */
+describe("a removed hostname cannot be re-registered — known limitation (#143)", () => {
+  it("refuses the municipality's own retired address, saying no more than that", async () => {
+    await signInAtSanRoque([...DOMAIN_REMOVER, "org:domain:create"]);
+    const id = await serving();
+
+    await remove(id);
+
+    const response = await register(CUSTOM_HOSTNAME);
+
+    expect(response.status).toBe(409);
+    // Holder-less, as it is for a hostname another municipality holds: the
+    // message does not say that this tenant is the one in the way, because a
+    // refusal that told them would be a refusal that tells anybody.
+    expect((await bodyOf(response)).error?.code).toBe("CONFLICT");
+    // And the retired row is untouched by the attempt.
+    expect(await rowById(id)).toMatchObject({ isActive: false });
+    expect((await rowById(id)).removedAt).toBeInstanceOf(Date);
   });
 });
 

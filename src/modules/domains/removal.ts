@@ -1,5 +1,4 @@
 import type { SchemaDatabase } from "@/db/client";
-import { domainStatusFor } from "@/db/schema";
 import type { ScopedRequestContext } from "@/lib/auth/tenant-request-context";
 import { requestLogger } from "@/lib/logging/server";
 import { buildAuditDiff, writeAuditLog } from "@/modules/audit";
@@ -7,11 +6,7 @@ import { buildAuditDiff, writeAuditLog } from "@/modules/audit";
 import { MUNICIPALITY_DOMAIN_ENTITY_TYPE } from "./assignment";
 import { domainAuditContext } from "./audit-context";
 import type { DomainReleaser } from "./provider";
-import {
-  findTenantCustomDomain,
-  removeTenantDomain,
-  type TenantDomainRecord,
-} from "./tenant-repository";
+import { removeTenantDomain, type TenantDomainRecord } from "./tenant-repository";
 
 /**
  * Retiring an address a municipality no longer uses (PRD §12, §87; ticket
@@ -34,6 +29,27 @@ import {
  * third party gets a vote on. It also means the window in which MICS and the
  * provider disagree is one where MICS is serving *less* than the provider
  * thinks, which is the safe direction: the hostname 404s either way.
+ *
+ * **A removed hostname cannot be re-registered through MICS, and that is a
+ * known limitation rather than a decision (#143).** The row is retained
+ * deliberately — criterion 10 — and `municipality_domains.hostname` is `UNIQUE`
+ * across the whole table (§12, §60), so a municipality that retires an address
+ * by mistake meets `insertTenantDomain`'s conflict when they try to claim it
+ * again: the same deliberately holder-less `CONFLICT` they would meet if
+ * another tenant held it, because the refusal names nobody and nothing looks
+ * (`domainConflict`). There is no tenant-side or platform-side path back, and
+ * the repair today is an operator's, in SQL.
+ *
+ * #141 did not decide this and no criterion asks for it — the ticket's "the
+ * hostname is freed for re-registration once the call succeeds" is about the
+ * *provider*, in the paragraph about the detach. #143 is where reviving a
+ * municipality's own removed row is designed, and
+ * `tests/integration/domain-removal.test.ts` pins today's behaviour with a test
+ * that says so. Two things that look like fixes are not: loosening
+ * `UNIQUE(hostname)` trades the phase's central guarantee for an ergonomics
+ * problem, and special-casing the refusal for a self-owned removed row starts
+ * the refusal branching on who holds a hostname, which is the disclosure
+ * `domainConflict` exists to prevent.
  *
  * What the hostname does after removal is the resolver's existing behaviour and
  * nothing new: `findTenantByHostname` requires `is_active AND is_verified`, so
@@ -90,22 +106,22 @@ export type DomainRemovalDependencies = {
 /**
  * Removes one of this municipality's custom domains.
  *
- * 1. Read the row, for the audit entry's before side and for the status the
- *    removal writes.
- * 2. One transaction: deactivate, clear the primary flag, stamp `removed_at`,
- *    and write the audit entry beside it (§84, CODING_STANDARDS 4.2). **This
- *    commits before step 3 runs** — that is criterion 8.
- * 3. Ask the provider to release the hostname, outside any transaction. A third
+ * 1. One transaction: read the row under a lock, deactivate it, clear the
+ *    primary flag, stamp `removed_at`, and write the audit entry beside it
+ *    (§84, CODING_STANDARDS 4.2). The read is inside rather than before, so the
+ *    status this writes and the booleans beneath it describe one moment — see
+ *    `removeTenantDomain`. **It commits before step 2 runs** — that is
+ *    criterion 8.
+ * 2. Ask the provider to release the hostname, outside any transaction. A third
  *    party's latency is never the length of a database transaction (§84), and
  *    here it must not even be the length of one that has not committed.
- * 4. Log the outcome. A refusal or an outage is the operator's to reconcile
+ * 3. Log the outcome. A refusal or an outage is the operator's to reconcile
  *    (story 16) and changes nothing the caller is told: the address is gone
  *    from MICS either way, which is what they asked for.
  *
  * `null` for an id that exists nowhere, one belonging to another municipality,
  * one naming a platform subdomain, and one already removed — the same neutral
- * refusal, because `findTenantCustomDomain` and `removeTenantDomain` apply the
- * same predicate and there is no path by which they could differ
+ * refusal, all four settled by one predicate in one statement
  * (`missingDomain`, §15, CODING_STANDARDS 7.2). **A platform subdomain cannot
  * be removed through this at all**, which is deliberate rather than an omission
  * of scope: it is the address §21.4 gave the municipality and the one criterion
@@ -125,32 +141,19 @@ export async function removeDomain(
   dependencies: DomainRemovalDependencies,
 ): Promise<TenantDomainRecord | null> {
   const { release, now = () => new Date() } = dependencies;
-  const previous = await findTenantCustomDomain(context, db, id);
-
-  if (previous === null || previous.removedAt !== null) {
-    return null;
-  }
 
   const removed = await db.transaction(async (tx) => {
-    const row = await removeTenantDomain(context, tx, id, {
-      // The status its own booleans describe once it stops serving: `VERIFIED`
-      // for a domain whose DNS proof stood, `PENDING_VERIFICATION` for one that
-      // never proved anything. Derived rather than stated, so the column a
-      // screen reads and the columns the resolver reads cannot be written out
-      // of agreement (#137's third decision,
-      // `tests/unit/domain-status-agreement.test.ts`). No fourth status: the
-      // enum has one value per reachable pair of the resolver's two booleans,
-      // and `removed_at` is what says this pair was reached on purpose.
-      status: domainStatusFor({ isVerified: previous.isVerified, isActive: false }),
-      removedAt: now(),
-    });
+    const written = await removeTenantDomain(context, tx, id, { removedAt: now() });
 
-    if (row === null) {
-      // A concurrent removal committed first. Nothing is written, nothing is
-      // audited twice, and the caller answers the same refusal — the address is
-      // gone, which is the state that was asked for.
+    if (written === null) {
+      // Not this municipality's, a platform subdomain, or already removed — and
+      // a concurrent removal that committed first lands here too. Nothing is
+      // written, nothing is audited twice, and the caller answers the same
+      // refusal: the address is gone, which is the state that was asked for.
       return null;
     }
+
+    const { previous, removed: row } = written;
 
     await writeAuditLog(domainAuditContext(context), tx, {
       entityType: MUNICIPALITY_DOMAIN_ENTITY_TYPE,

@@ -4,6 +4,7 @@ import type { SchemaDatabase } from "@/db/client";
 import {
   type DomainStatus,
   type DomainType,
+  domainStatusFor,
   municipalityDomains,
 } from "@/db/schema";
 import { isUniqueViolation, uniqueViolationConstraint } from "@/db/unique-violation";
@@ -152,6 +153,16 @@ export async function hasTenantPrimaryDomain(
  * why "already registered" is absent from the pure claim verdict: answering it
  * needs the table, and the table answers it by refusing rather than by
  * reporting.
+ *
+ * **It is also where #141's removal becomes a dead end, which is a known
+ * limitation (#143).** A removal retains the row (criterion 10) and
+ * `UNIQUE(hostname)` is table-wide, so a municipality re-claiming an address
+ * they retired by mistake meets this refusal — holder-less, like every other,
+ * so it reads identically to another tenant holding the name. That is
+ * deliberate as far as *this* function goes: branching the message on who holds
+ * the hostname is precisely the disclosure it exists to prevent, so the repair
+ * belongs in a revival path rather than here. #143 designs one;
+ * `removeDomain`'s docblock argues why #141 did not.
  */
 export async function insertTenantDomain(
   context: TenantRequestContext,
@@ -205,6 +216,22 @@ export async function insertTenantDomain(
  * a caller cannot forget it, and the id of a platform subdomain is as absent
  * from this municipality as an id belonging to nobody (§15,
  * CODING_STANDARDS 7.2).
+ *
+ * **`removed_at IS NULL` is in it for the same reason, and it has to be here
+ * rather than on the writes** (#141). Guarding only the `UPDATE`s looked
+ * sufficient and is not: `verifyDomain` starts from this read, and a removed
+ * *verified* domain is `(verified, not serving)` — so it would fall straight
+ * through to #139's activator and the hostname would be offered back to the
+ * host that `removeDomain` had just detached it from. The write would then
+ * match nothing, which makes it worse rather than better:
+ * `activation_attempted_at` never advances, so the minimum interval never
+ * throttles and *every* press of a stale screen's control issues a fresh round
+ * of calls to a third party. A retired address leaves this lifecycle and does
+ * not come back.
+ *
+ * Criterion 10's "the row stays readable" is unaffected: it is
+ * `listTenantDomains` and the audit trail's own subject resolution that read a
+ * removed row, and neither goes through here.
  */
 export async function findTenantCustomDomain(
   context: TenantRequestContext,
@@ -219,6 +246,7 @@ export async function findTenantCustomDomain(
         eq(municipalityDomains.id, id),
         eq(municipalityDomains.municipalityId, context.municipalityId),
         eq(municipalityDomains.domainType, "CUSTOM_DOMAIN"),
+        isNull(municipalityDomains.removedAt),
       ),
     )
     .limit(1);
@@ -414,43 +442,6 @@ function primaryConflict(cause: unknown, fields: Record<string, unknown>): AppEr
 }
 
 /**
- * One of this municipality's domains, by id, whatever kind it is.
- *
- * The counterpart of `findTenantCustomDomain` for the one operation that is
- * **not** a lifecycle write. That one filters `domain_type = 'CUSTOM_DOMAIN'`
- * because a read a lifecycle write is built on must not be able to return a
- * platform subdomain — the failure mode of touching one is a neutral 404 for a
- * whole tenant. A promotion is a different act: it moves `is_primary`, which
- * tenant resolution has never read, and it must be able to reach the platform
- * subdomain.
- *
- * It must because of what #141's own removal leaves behind. Removing the
- * primary clears the flag and promotes nothing in its place, so a municipality
- * that retires its custom address is left with none — and if the one hostname
- * they are certain to still have could not be nominated, that state would be
- * permanent. Criterion 4 says only that an *unverified or inactive* domain is
- * refused, and a platform subdomain is neither.
- */
-export async function findTenantDomain(
-  context: TenantRequestContext,
-  db: SchemaDatabase,
-  id: string,
-): Promise<TenantDomainRecord | null> {
-  const [row] = await db
-    .select(TENANT_RECORD_COLUMNS)
-    .from(municipalityDomains)
-    .where(
-      and(
-        eq(municipalityDomains.id, id),
-        eq(municipalityDomains.municipalityId, context.municipalityId),
-      ),
-    )
-    .limit(1);
-
-  return row ?? null;
-}
-
-/**
  * Moves the primary flag onto one of this municipality's domains, demoting
  * whichever held it (#141, criteria 2, 3 and 4).
  *
@@ -483,14 +474,23 @@ export async function findTenantDomain(
  *
  * `null` means the nominee is not one this municipality may nominate, and the
  * caller turns it into the same neutral refusal every other unusable id gets.
+ *
+ * **Both sides come back, and the `previous` one is the locked read rather than
+ * anything the caller took earlier.** The audit entry's before side is what
+ * criterion 12 is about, and a row read on the pooled handle before the
+ * transaction opened can be stale: another administrator promoting a different
+ * hostname in that window would leave the trail recording `isPrimary: false →
+ * true` for a nominee that already held the flag, or dropping the change for
+ * one that did not. The row would be right and the trail wrong, which is the
+ * half nobody notices.
  */
 export async function promoteTenantPrimaryDomain(
   context: TenantRequestContext,
   db: SchemaDatabase,
   id: string,
-): Promise<TenantDomainRecord | null> {
+): Promise<{ previous: TenantDomainRecord; promoted: TenantDomainRecord } | null> {
   const [eligible] = await db
-    .select({ id: municipalityDomains.id })
+    .select(TENANT_RECORD_COLUMNS)
     .from(municipalityDomains)
     .where(
       and(
@@ -534,7 +534,7 @@ export async function promoteTenantPrimaryDomain(
       )
       .returning(TENANT_RECORD_COLUMNS);
 
-    return row ?? null;
+    return row === undefined ? null : { previous: eligible, promoted: row };
   } catch (cause) {
     if (isUniqueViolation(cause)) {
       throw primaryConflict(cause, { municipalityId: context.municipalityId, domainId: id });
@@ -569,29 +569,61 @@ export async function promoteTenantPrimaryDomain(
  * - `removed_at`, which is what distinguishes this row from a domain the host
  *   merely would not serve, and what the two lifecycle writes above exclude.
  *
- * `status` is the caller's to supply because it depends on the proof the row
- * already carries: a domain that was verified is returned to `VERIFIED` — proven,
- * no longer serving — and one that never proved anything stays
- * `PENDING_VERIFICATION`. `domainStatusFor` is what computes it, so the column a
- * screen reads and the columns the resolver reads cannot disagree (#137's third
- * decision).
+ * **The locked read, then the write, and `status` derived in between.** The
+ * status a removal writes depends on the proof the row already carries — a
+ * domain that was verified is returned to `VERIFIED`, proven and deliberately
+ * no longer serving, and one that never proved anything stays
+ * `PENDING_VERIFICATION` — and `domainStatusFor` is what computes it, so the
+ * column a screen reads and the columns the resolver reads cannot disagree
+ * (#137's third decision).
  *
- * `removed_at IS NULL` is in the predicate, so a second removal of the same
+ * Deriving it from a row read *before* the transaction would break exactly that
+ * agreement. A verification committing in the gap would leave `is_verified`
+ * true — this statement does not touch that column — under a status computed
+ * from `false`, which is `PENDING_VERIFICATION` on a `(verified, not serving)`
+ * row: the one disagreement `DOMAIN_STATUS_BOOLEANS` exists to make impossible.
+ * `FOR UPDATE` closes it, and it is why the read is here rather than in the
+ * caller. It also gives the audit entry a before side that is certainly the row
+ * this write landed on.
+ *
+ * `removed_at IS NULL` is in both predicates, so a second removal of the same
  * domain matches nothing and answers `null` rather than re-stamping the
  * timestamp and writing a second audit entry for an address that was already
  * gone. Criterion 11 needs nothing here: the municipality's platform subdomain
- * is a different row, which this statement's `id` predicate cannot reach.
+ * is a different row, which the `id` predicate cannot reach — and `domain_type
+ * = 'CUSTOM_DOMAIN'` means its *own* id cannot reach one either, which is what
+ * stops a municipality making itself unreachable.
  */
 export async function removeTenantDomain(
   context: TenantRequestContext,
   db: SchemaDatabase,
   id: string,
-  removal: { status: DomainStatus; removedAt: Date },
-): Promise<TenantDomainRecord | null> {
+  removal: { removedAt: Date },
+): Promise<{ previous: TenantDomainRecord; removed: TenantDomainRecord } | null> {
+  const [previous] = await db
+    .select(TENANT_RECORD_COLUMNS)
+    .from(municipalityDomains)
+    .where(
+      and(
+        eq(municipalityDomains.id, id),
+        eq(municipalityDomains.municipalityId, context.municipalityId),
+        eq(municipalityDomains.domainType, "CUSTOM_DOMAIN"),
+        isNull(municipalityDomains.removedAt),
+      ),
+    )
+    .for("update")
+    .limit(1);
+
+  if (previous === undefined) {
+    return null;
+  }
+
   const [row] = await db
     .update(municipalityDomains)
     .set({
-      status: removal.status,
+      // Derived from the locked row, so the status and the booleans beneath it
+      // describe one moment rather than two.
+      status: domainStatusFor({ isVerified: previous.isVerified, isActive: false }),
       isActive: false,
       isPrimary: false,
       removedAt: removal.removedAt,
@@ -606,7 +638,7 @@ export async function removeTenantDomain(
     )
     .returning(TENANT_RECORD_COLUMNS);
 
-  return row ?? null;
+  return row === undefined ? null : { previous, removed: row };
 }
 
 /**

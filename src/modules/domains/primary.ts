@@ -4,11 +4,7 @@ import { buildAuditDiff, writeAuditLog } from "@/modules/audit";
 
 import { MUNICIPALITY_DOMAIN_ENTITY_TYPE } from "./assignment";
 import { domainAuditContext } from "./audit-context";
-import {
-  findTenantDomain,
-  promoteTenantPrimaryDomain,
-  type TenantDomainRecord,
-} from "./tenant-repository";
+import { promoteTenantPrimaryDomain, type TenantDomainRecord } from "./tenant-repository";
 
 /**
  * Nominating the one address a municipality calls theirs (PRD §12; ticket
@@ -81,29 +77,30 @@ function auditableState(domain: TenantDomainRecord) {
  * Makes one of this municipality's custom domains its primary, demoting
  * whichever held it (criteria 2, 3 and 4).
  *
- * The shape `assignPlatformSubdomain` established, a ticket at a time: read the
- * row, then one transaction holding the write and its audit entry (§84,
- * CODING_STANDARDS 4.2). There is no third party to call and nothing to look
- * up, so unlike an activation the whole operation fits inside the transaction —
- * which is what criterion 2 asks for. A failure at any point rolls the demotion
- * back with the promotion, and the previous primary is left in place.
+ * The shape `assignPlatformSubdomain` established, a ticket at a time: one
+ * transaction holding the write and its audit entry (§84, CODING_STANDARDS
+ * 4.2). There is no third party to call and nothing to look up, so unlike an
+ * activation the whole operation fits inside it — which is what criterion 2
+ * asks for. A failure at any point rolls the demotion back with the promotion,
+ * and the previous primary is left in place.
  *
- * **The read outside the transaction is for the audit entry's before side and
- * decides nothing.** Criterion 4's condition is settled inside, by
- * `promoteTenantPrimaryDomain`'s locked read, because between this read and
- * that one a concurrent removal or a failed activation can have taken the
- * domain dark. `null` comes back for all of it — an id that exists nowhere, one
- * belonging to another municipality, and one that is no longer verified and
- * active — and the route answers the same neutral refusal to every one of them
- * (`missingDomain`, §15, CODING_STANDARDS 7.2).
+ * **Everything is read inside the transaction, under the lock that settles
+ * criterion 4.** `promoteTenantPrimaryDomain` takes the locked read and hands
+ * back both sides, so the entry's before side is certainly the row this write
+ * landed on: a read taken on the pooled handle beforehand can be overtaken by
+ * another administrator's promotion, and the trail would then record a change
+ * that did not happen. `null` comes back for all of it — an id that exists
+ * nowhere, one belonging to another municipality, and one that is no longer
+ * verified and active — and the route answers the same neutral refusal to every
+ * one of them (`missingDomain`, §15, CODING_STANDARDS 7.2).
  *
  * **A platform subdomain may be nominated, unlike every other operation in this
- * module.** `findTenantDomain` rather than `findTenantCustomDomain`, and its
- * docblock argues it: removal leaves a municipality with no primary, and if the
- * one hostname they are certain to still have could not be nominated that state
- * would be permanent. Nothing here is a lifecycle write — only `is_primary`
- * moves, and tenant resolution has never read it — so the hazard that filter
- * exists to prevent is not in this path.
+ * module**, and the eligibility predicate says so by omitting
+ * `domain_type = 'CUSTOM_DOMAIN'`: removal leaves a municipality with no
+ * primary, and if the one hostname they are certain to still have could not be
+ * nominated that state would be permanent. Nothing here is a lifecycle write —
+ * only `is_primary` moves, and tenant resolution has never read it — so the
+ * hazard that filter exists to prevent is not in this path.
  *
  * Re-promoting the domain that is already primary is not refused. It is a
  * no-op that writes the row and an entry whose diff is empty, which is the
@@ -116,16 +113,10 @@ export async function promoteDomainToPrimary(
   db: SchemaDatabase,
   id: string,
 ): Promise<TenantDomainRecord | null> {
-  const previous = await findTenantDomain(context, db, id);
-
-  if (previous === null) {
-    return null;
-  }
-
   return db.transaction(async (tx) => {
-    const promoted = await promoteTenantPrimaryDomain(context, tx, id);
+    const moved = await promoteTenantPrimaryDomain(context, tx, id);
 
-    if (promoted === null) {
+    if (moved === null) {
       // Unverified, not serving, or removed — settled by the locked read before
       // anything was demoted, so returning here commits nothing. That ordering
       // is load-bearing: a refusal that had already issued the demotion would
@@ -133,6 +124,8 @@ export async function promoteDomainToPrimary(
       // failing in the one direction nobody would think to look.
       return null;
     }
+
+    const { previous, promoted } = moved;
 
     await writeAuditLog(domainAuditContext(context), tx, {
       entityType: MUNICIPALITY_DOMAIN_ENTITY_TYPE,

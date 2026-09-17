@@ -25,6 +25,14 @@ import { describe, expect, it } from "vitest";
  *    is where criterion 2's production refusal lives — so it cannot be
  *    sidestepped by naming the implementation.
  *
+ * **#141 added a second operation and the same three things are pinned for it.**
+ * `DomainReleaser` asks the host to *let a hostname go*, and it is reached from
+ * `modules/domains/removal.ts` through `selectDomainReleaser`. A releaser is
+ * the gentler of the two — it takes a hostname out of service rather than
+ * putting one in front of a tenant's data — but the boundary matters for the
+ * reason `modules/domains/index.ts` gives: a second caller able to build the
+ * real one could detach a domain from a live Vercel project from a test.
+ *
  * Tests are deliberately not scanned: driving the boundary with an answer no
  * host would give is how the integration suite proves the seam holds.
  */
@@ -61,10 +69,12 @@ function sourceOf(name: string): string {
   return found[1];
 }
 
-/** The implementation, the boundary it satisfies, and the decision it feeds. */
+/** The implementation, the boundary it satisfies, and the decisions it feeds. */
 const IMPLEMENTATION = "modules/domains/vercel.ts";
 const BOUNDARY = "modules/domains/provider.ts";
 const DECISION = "modules/domains/activation.ts";
+/** #141's decision, which asks the host to release rather than to serve. */
+const REMOVAL = "modules/domains/removal.ts";
 /** The one place that chooses a provider, and the route that asks it to. */
 const SELECTION = "app/api/domains/provider.ts";
 
@@ -122,6 +132,43 @@ describe("every hosting-provider call goes through the one boundary", () => {
     expect(named((source) => /\bvercelDomainRegistrar\s*\(/.test(source))).toEqual([
       BOUNDARY,
       IMPLEMENTATION,
+    ]);
+  });
+
+  /**
+   * #141's half of the second pin: the module that decides what a *release*
+   * means cannot perform one either. Its import of the boundary is type-only
+   * and erases, exactly as the activation decision's is.
+   */
+  it("leaves the removal decision unable to reach a provider", () => {
+    const decision = sourceOf(REMOVAL);
+
+    expect(decision).toMatch(
+      /import type \{[\s\S]*?DomainReleaser[\s\S]*?\} from "\.\/provider"/,
+    );
+    expect(decision).not.toMatch(/^import \{[^}]*\} from "\.\/provider"/m);
+    expect(decision).not.toMatch(/\bvercelDomainReleaser\s*\(/);
+  });
+
+  /**
+   * And #141's half of the third: the real releaser is reached only through
+   * `selectDomainReleaser`, and is deliberately absent from the module's barrel
+   * for the same reason the registrar is.
+   */
+  it("calls the real releaser only from inside the boundary module", () => {
+    expect(named((source) => /\bvercelDomainReleaser\s*\(/.test(source))).toEqual([
+      BOUNDARY,
+      IMPLEMENTATION,
+    ]);
+  });
+
+  it("chooses the releaser at one route seam", () => {
+    // Beside `domainRegistrar`, in the file that already reads the credentials:
+    // two files resolving them would be a deployment that registers domains
+    // with one project and detaches them from another.
+    expect(named((source) => /\bselectDomainReleaser\s*\(/.test(source))).toEqual([
+      SELECTION,
+      BOUNDARY,
     ]);
   });
 

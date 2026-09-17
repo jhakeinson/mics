@@ -260,7 +260,15 @@ export async function activateVerifiedDomain(
   // a row that arrived unverified is one a concurrent check moved or a caller
   // selected wrongly. Both return the row untouched, which is `DomainActivator`'s
   // "wrote nothing" signal.
-  if (domain.domainType !== "CUSTOM_DOMAIN" || !domain.isVerified) {
+  //
+  // **And a removed one** (#141). A retired address keeps its proof, so
+  // `is_verified` alone still matches it — and this path's whole purpose is to
+  // hand a hostname to the host, which is precisely what a removal has just
+  // asked the host to stop doing. `recordActivationAttempt` would match nothing
+  // and the row would stay removed, which is not the protection it looks like:
+  // the call would already have been made, and `activation_attempted_at` would
+  // never advance, so nothing would throttle the next one either.
+  if (domain.domainType !== "CUSTOM_DOMAIN" || !domain.isVerified || domain.removedAt !== null) {
     return domain;
   }
 

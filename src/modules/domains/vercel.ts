@@ -481,12 +481,12 @@ async function configured(
  * before this is called, so there is nothing to confirm afterwards: whatever
  * the provider does, the row is deactivated and the address is dark.
  *
- * **A `404` is success.** The endpoint answers it when the project does not
- * hold the domain, which is exactly the state being asked for — a domain that
- * never reached the provider because its activation failed, or one a previous
- * release already detached. Reporting it as a failure would make every honest
- * outcome look like an outage in the operator's log and would bury the ones
- * that matter.
+ * **A `404` or a `410` is success.** Both are the endpoint saying the project
+ * does not hold this domain, which is exactly the state being asked for — a
+ * domain that never reached the provider because its activation failed, or one
+ * a previous release already detached. Reporting either as a failure would log
+ * `error` with a remediation instruction at an operator who has nothing to
+ * reconcile, burying the lines that do need them.
  *
  * Every other status, and every way of not getting an answer, is
  * `NOT_RELEASED` with the provider's own words for the log. The caller does not
@@ -514,10 +514,10 @@ export function vercelDomainReleaser(credentials: VercelCredentials): DomainRele
       return { kind: "NOT_RELEASED", detail: removed.detail };
     }
 
-    // `404` is the domain not being on the project, which is the state asked
-    // for. See the docblock: an activation that never succeeded, and a release
-    // that already did, both land here.
-    if (removed.status < 300 || removed.status === 404) {
+    // `404` and `410` are the domain not being on the project, which is the
+    // state asked for. See the docblock: an activation that never succeeded,
+    // and a release that already did, both land here.
+    if (removed.status < 300 || removed.status === 404 || removed.status === 410) {
       return { kind: "RELEASED" };
     }
 

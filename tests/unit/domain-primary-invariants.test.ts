@@ -108,14 +108,49 @@ describe("a removal has exactly two states to write", () => {
    * screen's "check again" re-verifying a retired address and stops #140's
    * sweep — which reads verified, dark domains without knowing why each is dark
    * — putting one back in front of a tenant's data.
+   *
+   * Every statement that could bring a hostname back carries it, asserted one
+   * function at a time rather than by counting occurrences: a count passes as
+   * happily when a guard moves from one function to another as when it is
+   * where it should be.
+   *
+   * **`findTenantCustomDomain` is on this list and is not a write.** It is the
+   * read the whole lifecycle starts from, and review found that guarding only
+   * the writes is not enough: a removed *verified* domain is
+   * `(verified, not serving)`, so a verify arriving from a stale screen would
+   * fall through to #139's activator and offer the hostname back to the host
+   * that the removal had just detached it from. The write would then match
+   * nothing, leaving `activation_attempted_at` unmoved — so the minimum
+   * interval would never throttle the next press either.
    */
-  it("guards both lifecycle writes with `removed_at IS NULL`", () => {
+  it.each([
+    ["findTenantCustomDomain", "the read every lifecycle transition starts from"],
+    ["recordVerificationCheck", "a stale screen's re-verification"],
+    ["recordActivationAttempt", "#140's sweep re-activating a retired address"],
+    ["promoteTenantPrimaryDomain", "a removed hostname becoming the canonical one"],
+    ["removeTenantDomain", "a second removal re-stamping the timestamp"],
+  ])("guards %s, which would otherwise allow %s", (name) => {
     const repository = SRC("src/modules/domains/tenant-repository.ts");
-    const guards = repository.match(/isNull\(municipalityDomains\.removedAt\)/g) ?? [];
+    const start = repository.indexOf(`export async function ${name}(`);
 
-    // Four: the verification check, the activation attempt, the promotion, and
-    // the removal's own idempotence.
-    expect(guards.length).toBe(4);
+    expect(start).toBeGreaterThan(-1);
+
+    const next = repository.indexOf("\nexport ", start + 1);
+    const body = repository.slice(start, next === -1 ? undefined : next);
+
+    expect(body).toContain("isNull(municipalityDomains.removedAt)");
+  });
+
+  /**
+   * And the guard the repository cannot supply: `activateVerifiedDomain` takes
+   * a *row* rather than an id — #140's sweep reads its own batch — so "no
+   * retired address is offered to the host" has to be a property of that
+   * function as well as of every statement beneath it.
+   */
+  it("keeps the provider from being asked about a removed domain at all", () => {
+    expect(SRC("src/modules/domains/activation.ts")).toContain(
+      "domain.removedAt !== null",
+    );
   });
 
   /** Criterion 10: nothing in this module deletes a domain row. */
