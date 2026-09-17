@@ -836,10 +836,15 @@ describe("reading the tenant's domains back (story 3)", () => {
       // registration has been checked by nobody, so both are null and say so.
       verificationCheckedAt: null,
       verificationFailureReason: null,
+      // #140 put this one on the wire, on the same principle and at the moment
+      // the principle was satisfied: the give-up state stayed off it while
+      // nothing could write one, and the scheduled re-check now can. Null here
+      // is a real answer rather than a placeholder — nobody has given up on a
+      // domain registered a moment ago (see `DomainPayload`).
+      verificationGivenUpAt: null,
     });
-    // The give-up state stays on the row and off the wire until #140 can write
-    // one: a field that is null on every row the phase can produce would be a
-    // promise no code keeps (see `DomainPayload`).
-    expect(listed).not.toHaveProperty("verificationGivenUpAt");
+    // Present, not merely null: `toMatchObject` would pass for an absent key,
+    // and what changed in #140 is that the field exists at all.
+    expect(listed).toHaveProperty("verificationGivenUpAt");
   });
 });

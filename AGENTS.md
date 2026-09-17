@@ -159,10 +159,12 @@ that answers without a session — `CRON_SECRET`, which Vercel sends itself on t
 the give-up bound and what a run's log and report say;
 `src/modules/domains/recheck.ts` exports every parameter with the argument for
 it, and `tests/unit/domain-recheck-schedule.test.ts` fails the gate if the JSON
-and the constants drift apart. Two things in it bite: the hourly expression
+and the constants drift apart. Three things in it bite: the hourly expression
 needs a **Pro plan** — Hobby runs a cron job once a day and a more frequent
-expression fails the *deployment* — and there is no local cron at all, so a run
-is triggered with `curl` against your own port.
+expression fails the *deployment* — there is no local cron at all, so a run is
+triggered with `curl` against your own port, and how many domains a run acts on
+is *derived* from the route's `maxDuration` rather than chosen, so changing
+either without the other fails the gate.
 
 ## Continuous integration
 

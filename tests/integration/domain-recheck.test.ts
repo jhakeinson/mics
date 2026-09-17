@@ -153,7 +153,8 @@ const { GET: RECHECK } = await import("@/app/api/cron/domains/recheck/route");
 const { resolveTenant } = await import("@/modules/tenants/resolution");
 const { tenantCacheTag } = await import("@/lib/api/tenant-cache");
 const { serverEnv } = await import("@/lib/env");
-const { DOMAIN_RECHECK_MAX_ATTEMPTS, DOMAIN_RECHECK_PATH } = await import("@/modules/domains");
+const { DOMAIN_RECHECK_MAX_ATTEMPTS, DOMAIN_RECHECK_PATH, DOMAIN_RECHECK_ACTION_LIMIT } =
+  await import("@/modules/domains");
 const { mirrorMembership } = await import("../helpers/mirror");
 
 const CORRELATION_ID = "4f1d9b28-7a66-4c31-9e02-0b5d7c9a1f34";
@@ -190,6 +191,7 @@ type RecheckBody = {
     startedAt: string;
     candidates: number;
     waiting: number;
+    deferred: number;
     transitions: Transition[];
   };
   error?: { code: string; message: string; correlationId: string };
@@ -1219,5 +1221,168 @@ describe("a run that changes nothing invalidates nothing (ADR-0004)", () => {
 
     expect(cache.revalidated).toContain(tenantCacheTag(sanRoqueId));
     expect(cache.revalidated).not.toContain(tenantCacheTag(other!.id));
+  });
+});
+
+/**
+ * The races the review found, each of which ends with a municipality's domain
+ * in a state nobody can see or act on. Driven by writing the row into the state
+ * the loser of the race would have read, then letting the real handler commit
+ * over it — which is what the two predicates have to refuse.
+ */
+describe("a write never lands on a row that moved underneath it", () => {
+  const verify = (id: string) =>
+    VERIFY(
+      new Request(`http://${SAN_ROQUE_HOST}/api/domains/${id}/verify`, { method: "POST" }),
+      { params: Promise.resolve({ id }) } as RouteContext<"/api/domains/[id]/verify">,
+    );
+
+  /**
+   * The one that takes a live portal dark.
+   *
+   * A passing check writes `DOMAIN_STATUS_BOOLEANS.VERIFIED`, whose `is_active`
+   * is false. Two checks racing past `verifyDomain`'s early return — an
+   * administrator's press beside a sweep, or the duplicated cron delivery
+   * Vercel's own docs say to expect — let the winner activate the domain while
+   * the loser is still in its lookup, and the loser must not then demote it.
+   */
+  it("a passing check does not demote a domain that is already serving", async () => {
+    const domain = await pendingDomain();
+
+    dns.answer = published(domain.token);
+
+    // The winner: the sweep verifies and activates it.
+    await asScheduler();
+
+    const serving = await rowById(domain.id);
+
+    expect(serving).toMatchObject({ status: "ACTIVE", isActive: true });
+    expect(await resolveTenant(db, CUSTOM_HOSTNAME, HOSTNAME_CONFIG)).toMatchObject({
+      kind: "TENANT",
+    });
+
+    // The loser, arriving late: put the row's clock back so the minimum
+    // interval does not answer for it, and let the real handler run. It reads
+    // the domain as verified-and-serving and has nothing to do — and even if it
+    // did, the predicate refuses a write that would clear `is_active`.
+    await attempted(domain.id, { verificationCheckedAt: ago(2 * HOUR) });
+    await signInAtSanRoque();
+    await verify(domain.id);
+
+    expect(await rowById(domain.id)).toMatchObject({
+      status: "ACTIVE",
+      isVerified: true,
+      isActive: true,
+    });
+    // Asked of the resolver, because that is what going dark means.
+    expect(await resolveTenant(db, CUSTOM_HOSTNAME, HOSTNAME_CONFIG)).toMatchObject({
+      kind: "TENANT",
+      tenant: { municipalityId: sanRoqueId, hostname: CUSTOM_HOSTNAME },
+    });
+  });
+
+  /**
+   * The one that makes a domain invisible.
+   *
+   * A check decides whether it is the forced one from a row read *before* the
+   * DNS lookup. If the sweep gives up in between, a write that left the marker
+   * standing under `PENDING_VERIFICATION` would produce a row no later run ever
+   * selects and whose screen says nothing is wrong.
+   */
+  it("a check that raced a give-up does not leave the marker under a pending status", async () => {
+    const domain = await pendingDomain();
+
+    await attempted(domain.id, {
+      verificationAttempts: DOMAIN_RECHECK_MAX_ATTEMPTS,
+      verificationCheckedAt: ago(48 * HOUR),
+    });
+    await asScheduler();
+
+    const abandoned = await rowById(domain.id);
+
+    expect(abandoned.status).toBe("VERIFICATION_ABANDONED");
+    expect(abandoned.verificationGivenUpAt).not.toBeNull();
+
+    // The loser's press now runs against the given-up row. It takes the forced
+    // path — which is the *correct* resolution of this race — so the marker is
+    // cleared and the status and the marker agree either way.
+    await signInAtSanRoque();
+    await verify(domain.id);
+
+    const after = await rowById(domain.id);
+
+    expect(after.status).toBe("PENDING_VERIFICATION");
+    expect(after.verificationGivenUpAt).toBeNull();
+    expect(after.verificationAttempts).toBe(1);
+
+    // The property both halves of the race must end in: a row is either
+    // given up on and says so, or is not and carries no marker. It is never
+    // both, which is the state that hides a domain from every later run.
+    expect(after.verificationGivenUpAt === null).toBe(
+      after.status !== "VERIFICATION_ABANDONED" && after.status !== "ACTIVATION_ABANDONED",
+    );
+
+    // And it is back in the queue, which is what "invisible" would have cost.
+    await attempted(domain.id, { verificationCheckedAt: ago(2 * HOUR) });
+
+    expect(await reportOf(await asScheduler())).toMatchObject({ candidates: 1, waiting: 0 });
+  });
+});
+
+describe("a run is bounded by its own invocation budget", () => {
+  it("acts on no more than the action limit and reports what it deferred", async () => {
+    const hostnames = Array.from(
+      { length: DOMAIN_RECHECK_ACTION_LIMIT + 3 },
+      (_unused, index) => `mis${index}.sanroque.gov.ph`,
+    );
+
+    for (const hostname of hostnames) {
+      await pendingDomain(hostname);
+    }
+
+    const report = await reportOf(await asScheduler());
+
+    expect(report.candidates).toBe(hostnames.length);
+    expect(report.transitions).toHaveLength(DOMAIN_RECHECK_ACTION_LIMIT);
+    expect(report.deferred).toBe(3);
+    // Every DNS lookup the run made, and no more: the limit bounds the work
+    // rather than only the report.
+    expect(dns.names).toHaveLength(DOMAIN_RECHECK_ACTION_LIMIT);
+  });
+
+  /**
+   * The starvation the review found, from the other direction: a backed-off
+   * domain costs no I/O, so it must not consume an action slot. Otherwise a
+   * handful of waiting domains fills every run and the due ones are never
+   * reached.
+   */
+  it("does not let backed-off domains consume the budget", async () => {
+    const waiting = Array.from(
+      { length: DOMAIN_RECHECK_ACTION_LIMIT + 2 },
+      (_unused, index) => `wait${index}.sanroque.gov.ph`,
+    );
+
+    for (const hostname of waiting) {
+      const one = await pendingDomain(hostname);
+
+      await attempted(one.id, {
+        verificationAttempts: 1,
+        verificationCheckedAt: ago(MINUTE),
+      });
+    }
+
+    // One domain that is genuinely due, registered last so it sorts last by id
+    // and would be cut off if the waiting rows had taken the slots.
+    const due = await pendingDomain(CUSTOM_HOSTNAME);
+
+    dns.answer = published(due.token);
+    dns.names = [];
+
+    const report = await reportOf(await asScheduler());
+
+    expect(report.waiting).toBe(waiting.length);
+    expect(report.deferred).toBe(0);
+    expect(report.transitions).toHaveLength(1);
+    expect(await rowById(due.id)).toMatchObject({ status: "ACTIVE" });
   });
 });

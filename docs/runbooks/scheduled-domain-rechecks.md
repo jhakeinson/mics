@@ -33,11 +33,27 @@ press goes through (`verifyDomain`, `activateVerifiedDomain`):
 | Path | `/api/cron/domains/recheck` |
 | Expression | `0 * * * *` — hourly, on the hour |
 | Timezone | UTC, always. Vercel's cron timezone is not configurable. |
-| Batch limit | 50 domains per run, oldest-check-first |
+| Max duration | 300s — Vercel's default on every plan, and Hobby's ceiling |
+| Acts on | 10 domains per run, oldest-attempt-first |
+| Reads | up to 500 candidates per run |
 
 Hourly because the first backoff step is an hour: a sweep more frequent would
 wake, find nothing due and cost an invocation, and a less frequent one would
 make the first row of the table below a lie.
+
+**The "acts on" number is derived, not chosen.** One domain costs at worst a
+6-second DNS lookup (`RESOLVER_TIMEOUT_MS` 3s × `RESOLVER_TRIES` 2) plus up to
+three sequential 8-second calls to the host (`REQUEST_TIMEOUT_MS`) — thirty
+seconds — and Vercel **does not retry a failed invocation**, so a run killed at
+its deadline loses its report and never logs its closing line. Ten × thirty
+seconds fits inside three hundred. Change either number and
+`tests/unit/domain-recheck-schedule.test.ts` re-derives the relationship.
+
+Reading a candidate is one row from a partial index and deciding it is a
+subtraction, so backed-off domains are *free* and deliberately do not consume an
+action slot — otherwise a handful of waiting domains would fill every run and
+the domains that are actually due would never be reached. A run reads its whole
+queue, skips what is not due, acts on ten, and reports the rest as `deferred`.
 
 > **It needs a Pro plan or above.** On Vercel's Hobby plan a cron job runs
 > *once per day*, and an expression more frequent than that **fails the
@@ -55,6 +71,12 @@ that half owns:
 | --- | --- | --- |
 | DNS proof | `verification_attempts` | `verification_checked_at` |
 | provider registration | `activation_attempts` | `activation_attempted_at` |
+
+The queue is ordered by *that* column — the one the domain's own half is spaced
+by — oldest first. Sorting on the verification column alone would look
+equivalent and would starve the pending domains: a provider retry never advances
+`verification_checked_at`, so every verified-but-dark domain keeps a timestamp
+frozen at the moment it was proved and sorts permanently ahead.
 
 Waits double from one hour and cap at a day:
 
@@ -168,8 +190,12 @@ tell the two apart.
 ## Reading a run
 
 The response body is the report: how many candidates were selected, how many
-were backed off, and one entry per domain acted on with its outcome and the
-reason a failure failed. The same facts go to the structured log under one
+were backed off, how many were due but **deferred** to the next run, and one
+entry per domain acted on with its outcome and the reason a failure failed.
+
+`deferred` is the number to watch. A backlog draining ten an hour is fine; one
+where `deferred` never falls is a queue that is not emptying, and the fix is to
+raise `maxDuration` (Pro allows 800s) and the action limit derived from it. The same facts go to the structured log under one
 correlation id for the whole run (§86), which is what makes the audit rows the
 run wrote across several tenants and the lines beside them readable together.
 

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 
 import type { SchemaDatabase } from "@/db/client";
 import {
@@ -308,6 +308,42 @@ export async function recordVerificationCheck(
         // Only on the failure path: a passing check is idempotent over an
         // already-verified row, and re-proving one is not a state this guards.
         ...(check.isVerified ? [] : [eq(municipalityDomains.isVerified, false)]),
+        // **Never over a serving domain**, on either path (#140).
+        //
+        // The failure path is already covered by `is_verified = false` above —
+        // `ACTIVE` is verified by definition — but the *passing* path
+        // deliberately carries no boolean guard, and it writes
+        // `DOMAIN_STATUS_BOOLEANS.VERIFIED`, whose `is_active` is **false**.
+        // Two checks racing past `verifyDomain`'s early return can therefore
+        // have the winner verify *and* activate the domain while the loser is
+        // still in its DNS lookup, and the loser then commits `VERIFIED` over
+        // the now-`ACTIVE` row and the municipality's live portal goes dark
+        // until something activates it again — which, if the provider is having
+        // an outage, is the next scheduled sweep an hour later.
+        //
+        // #138 could not reach that state: nothing else wrote `is_active`, and
+        // it had one writer. #140 adds the second — a sweep running beside an
+        // administrator's press, and Vercel's own docs say to expect a
+        // duplicated cron delivery too — so the guard belongs in the statement.
+        // A check that would demote a serving domain matches no row, and
+        // `verifyDomain` re-reads and reports what is actually true of it.
+        eq(municipalityDomains.isActive, false),
+        // The row's give-up marker must still be what the caller read it as.
+        //
+        // `resumesFromGiveUp` is computed from a row read *before* the DNS
+        // lookup, so without this the two writes disagree with the row they
+        // land on. The case that matters: an administrator forces a check on a
+        // domain with its attempts spent, the sweep gives up on it while the
+        // lookup is in flight, and the check then commits
+        // `PENDING_VERIFICATION` with the marker left standing — a row whose
+        // status says "awaiting verification" and which `listRecheckCandidates`
+        // will never select again, so nobody is checking it and nobody can tell.
+        // Asserting the marker instead means that write matches nothing, the
+        // caller re-reads, and the administrator is shown the give-up they can
+        // press through.
+        resumesFromGiveUp
+          ? isNotNull(municipalityDomains.verificationGivenUpAt)
+          : isNull(municipalityDomains.verificationGivenUpAt),
       ),
     )
     .returning(TENANT_RECORD_COLUMNS);
@@ -395,6 +431,16 @@ export async function recordActivationAttempt(
         eq(municipalityDomains.municipalityId, context.municipalityId),
         eq(municipalityDomains.domainType, "CUSTOM_DOMAIN"),
         eq(municipalityDomains.isVerified, true),
+        // The give-up marker must still be what the caller read it as, for the
+        // reason spelled out on `recordVerificationCheck`'s own copy of this:
+        // `resumesFromGiveUp` was decided before the provider was called, and a
+        // sweep that gave up in the meantime would otherwise be overwritten by
+        // an attempt that left the marker standing under a `VERIFIED` status —
+        // a row no later run will ever select and whose screen says nothing is
+        // wrong. Matching nothing instead makes the caller re-read.
+        resumesFromGiveUp
+          ? isNotNull(municipalityDomains.verificationGivenUpAt)
+          : isNull(municipalityDomains.verificationGivenUpAt),
       ),
     )
     .returning(TENANT_RECORD_COLUMNS);

@@ -21,6 +21,10 @@ import {
   DOMAIN_RECHECK_MAX_ATTEMPTS,
   DOMAIN_RECHECK_PATH,
   DOMAIN_RECHECK_SCHEDULE,
+  DOMAIN_RECHECK_ACTION_LIMIT,
+  DOMAIN_RECHECK_CANDIDATE_LIMIT,
+  DOMAIN_RECHECK_MAX_DURATION_SECONDS,
+  DOMAIN_RECHECK_WORST_CASE_MS,
 } from "@/modules/domains/recheck";
 import { MINIMUM_VERIFICATION_INTERVAL_MS } from "@/modules/domains/verification";
 
@@ -98,6 +102,52 @@ describe("the checked-in schedule (criterion 2)", () => {
 function pathSegments(): string[] {
   return DOMAIN_RECHECK_PATH.replace(/^\/api\//, "").split("/");
 }
+
+describe("the invocation's budget", () => {
+  /**
+   * The route restates `maxDuration` as a literal because Next's segment config
+   * has to be statically analysable, so this is what stops the two drifting —
+   * the same job this file does for `vercel.json` and the schedule. A run
+   * killed at its deadline loses its report and logs no closing line, and
+   * Vercel does not retry it.
+   */
+  it("declares the same maxDuration the constants are derived from", () => {
+    const route = readFileSync(
+      join(process.cwd(), "src/app/api", ...pathSegments(), "route.ts"),
+      "utf8",
+    );
+
+    expect(route).toContain(`export const maxDuration = ${DOMAIN_RECHECK_MAX_DURATION_SECONDS};`);
+  });
+
+  it("stays inside what every Vercel plan allows", () => {
+    // 300s is the default on every plan and the ceiling on Hobby; Pro and
+    // Enterprise may raise it to 800.
+    expect(DOMAIN_RECHECK_MAX_DURATION_SECONDS).toBeLessThanOrEqual(300);
+  });
+
+  it("cannot act on more domains than the budget pays for", () => {
+    // The derivation, asserted rather than trusted: however the numbers move,
+    // a run's worst case must fit in its own deadline.
+    expect(DOMAIN_RECHECK_ACTION_LIMIT * DOMAIN_RECHECK_WORST_CASE_MS).toBeLessThanOrEqual(
+      DOMAIN_RECHECK_MAX_DURATION_SECONDS * 1_000,
+    );
+    expect(DOMAIN_RECHECK_ACTION_LIMIT).toBeGreaterThan(0);
+  });
+
+  it("accounts for both boundaries' own timeouts in the worst case", () => {
+    // A DNS lookup is 3s x 2 tries and a provider registration is up to three
+    // sequential 8s calls; a verify that passes pays both.
+    expect(DOMAIN_RECHECK_WORST_CASE_MS).toBeGreaterThanOrEqual(3_000 * 2 + 8_000 * 3);
+  });
+
+  it("reads far more candidates than it will act on", () => {
+    // Reading a candidate costs one row from a partial index and deciding it
+    // costs a subtraction, so a backed-off domain must not consume an action
+    // slot — otherwise a handful of waiting domains starve the due ones.
+    expect(DOMAIN_RECHECK_CANDIDATE_LIMIT).toBeGreaterThan(DOMAIN_RECHECK_ACTION_LIMIT);
+  });
+});
 
 describe("the backoff (criterion 5)", () => {
   it("waits nothing for a domain nothing has been attempted on", () => {

@@ -51,12 +51,33 @@ import { domainRegistrar } from "../../../domains/provider";
  * default `neon-http` driver cannot do at all.
  */
 
+/**
+ * How long Vercel lets this invocation run, in seconds.
+ *
+ * A literal because Next's segment config has to be statically analysable — it
+ * cannot be an imported constant — so `DOMAIN_RECHECK_MAX_DURATION_SECONDS` is
+ * the authority and `tests/unit/domain-recheck-schedule.test.ts` holds this
+ * equal to it, the way it holds `vercel.json` equal to the schedule.
+ *
+ * 300 is Vercel's default on every plan and the most a Hobby project may have;
+ * Pro and Enterprise can raise it to 800
+ * (https://vercel.com/docs/functions/configuring-functions/duration, read
+ * 2026-09-17). Declared rather than left to the default because the run's
+ * action limit is *derived from it*: an invocation killed at the deadline loses
+ * its report and never logs its closing line, and Vercel does not retry one —
+ * so the number that bounds the work and the number that bounds the clock have
+ * to be the same number, stated somewhere.
+ */
+export const maxDuration = 300;
+
 /** What a run tells its caller, which is Vercel's log and occasionally a human. */
 type RecheckPayload = {
   /** ISO 8601, because a payload carries strings and not `Date`s. */
   startedAt: string;
   candidates: number;
   waiting: number;
+  /** Due, and left for the next run — see `DOMAIN_RECHECK_ACTION_LIMIT`. */
+  deferred: number;
   transitions: RecheckTransition[];
 };
 
@@ -93,6 +114,7 @@ export const GET = cronRoute(async () => {
     startedAt: report.startedAt.toISOString(),
     candidates: report.candidates,
     waiting: report.waiting,
+    deferred: report.deferred,
     // Spread into a mutable array because the payload type says so: what a
     // response body is, is ours from here, and the report's own arrays are
     // readonly because a run's record is not a caller's to edit.

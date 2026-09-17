@@ -71,11 +71,28 @@ export type RecheckCandidate = {
  * scan over the domains mid-onboarding rather than a scan of a table that also
  * holds one row per municipality that will never be a candidate.
  *
- * Ordered by `verification_checked_at` with nulls first — a domain that has
- * never been checked is the one an administrator is actually waiting on — and
- * by `id` after it, so a run that hits the limit is deterministic rather than
- * dependent on physical order, and successive runs make progress through the
- * same queue instead of re-reading an arbitrary slice of it.
+ * Ordered oldest-attempt-first, with nulls first — a domain that has never been
+ * attempted is the one an administrator is actually waiting on — and by `id`
+ * after it, so a run that hits the limit is deterministic rather than dependent
+ * on physical order.
+ *
+ * **"Oldest attempt" is per half**, which is the whole of the expression below:
+ * `verification_checked_at` for a domain still proving its DNS and
+ * `activation_attempted_at` for one waiting on the host, exactly the pair
+ * `recheckDecision` spaces each half by. Sorting on the verification column
+ * alone looks equivalent and is not: a retry on the activation half never
+ * advances it, so every verified-but-dark domain keeps a timestamp frozen at
+ * the moment it was proved and sorts permanently ahead of pending domains that
+ * are being checked. A deployment with more such domains than `limit` would
+ * fill every run with `WAIT` decisions for them and never reach a pending
+ * domain at all — the queue would stop draining while reporting that it was
+ * busy.
+ *
+ * The index's key is the verification column and this sort is an expression, so
+ * the plan is an index scan for the *predicate* and a sort of the candidates it
+ * returns. That is the right trade at this shape: the predicate is what makes
+ * the scan small — a handful of domains mid-onboarding out of one row per
+ * municipality — and sorting a handful costs nothing.
  *
  * `limit` is the caller's, and the caller is the route: a cron invocation is a
  * function invocation with a wall-clock budget (Vercel does not retry a failed
@@ -104,6 +121,12 @@ export async function listRecheckCandidates(
         isNull(municipalityDomains.verificationGivenUpAt),
       ),
     )
-    .orderBy(sql`${municipalityDomains.verificationCheckedAt} asc nulls first`, asc(municipalityDomains.id))
+    .orderBy(
+      sql`case when ${municipalityDomains.isVerified}
+            then ${municipalityDomains.activationAttemptedAt}
+            else ${municipalityDomains.verificationCheckedAt}
+          end asc nulls first`,
+      asc(municipalityDomains.id),
+    )
     .limit(limit);
 }

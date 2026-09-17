@@ -101,22 +101,75 @@ export const DOMAIN_RECHECK_SCHEDULE = "0 * * * *";
 export const DOMAIN_RECHECK_PATH = "/api/cron/domains/recheck";
 
 /**
- * How many domains one run will act on.
+ * The wall-clock budget one invocation has, in seconds — the route's
+ * `maxDuration`, and the number every bound below is derived from.
  *
- * A cron invocation is a function invocation with a wall-clock budget and
- * Vercel does not retry a failed one
- * (https://vercel.com/docs/cron-jobs/manage-cron-jobs#cron-job-error-handling),
- * so the run is bounded here rather than by hoping the queue is short. Each
- * domain costs at most one DNS lookup plus up to three authenticated calls to
- * the host, and the candidates are ordered oldest-check-first — so a backlog
- * larger than this drains over successive hours in a deterministic order rather
- * than a run timing out halfway through an arbitrary slice.
+ * 300, which is Vercel's default for a function on every plan and the most a
+ * Hobby project can have; Pro and Enterprise may raise it to 800
+ * (https://vercel.com/docs/functions/configuring-functions/duration, read
+ * 2026-09-17). Stated here rather than left implicit because Vercel **does not
+ * retry a failed invocation**
+ * (https://vercel.com/docs/cron-jobs/manage-cron-jobs#cron-job-error-handling):
+ * a run killed at the deadline loses its report and never logs its closing
+ * line, which for a job nobody is watching reads as a run that did nothing.
  *
- * Fifty, which is generous against the real shape of the work: a candidate is a
+ * The route restates it as a literal, because Next's segment config has to be
+ * statically analysable; `tests/unit/domain-recheck-schedule.test.ts` holds the
+ * two in agreement, the way it holds `vercel.json` and the schedule.
+ */
+export const DOMAIN_RECHECK_MAX_DURATION_SECONDS = 300;
+
+/**
+ * The longest one domain's turn can take, from the two boundaries' own
+ * timeouts.
+ *
+ * A DNS lookup is `RESOLVER_TIMEOUT_MS` (3s) × `RESOLVER_TRIES` (2), and a
+ * provider registration is up to three sequential authenticated calls at
+ * `REQUEST_TIMEOUT_MS` (8s) each — so six and twenty-four seconds, and a
+ * verify that passes pays both. Thirty seconds is that sum.
+ *
+ * Deliberately the *worst* case rather than a realistic one. The realistic case
+ * is a few hundred milliseconds, and sizing a batch by it would mean the run
+ * fits comfortably every day except the one where a resolver and a host are
+ * both timing out — which is precisely the day the schedule exists for.
+ */
+export const DOMAIN_RECHECK_WORST_CASE_MS = 30_000;
+
+/**
+ * How many domains one run will **act on**.
+ *
+ * Derived, not chosen: the invocation's budget divided by what one domain can
+ * cost at worst, so a run cannot be killed at its deadline halfway through the
+ * queue however badly DNS and the host are behaving. Ten, at today's numbers.
+ *
+ * It bounds *transitions*, not rows read, and the distinction is the point. A
+ * backed-off candidate costs a comparison and no I/O, so counting it against
+ * this would let a handful of waiting domains fill every run and starve the
+ * ones that are actually due — the same starvation the candidate ordering
+ * avoids, arriving by the other door. A run therefore reads its whole queue,
+ * skips what is not due for free, and stops after ten real attempts.
+ *
+ * A backlog larger than this drains over successive hours, in the oldest-first
+ * order `listRecheckCandidates` returns, and the report says how many were
+ * deferred so an operator can see it happening.
+ */
+export const DOMAIN_RECHECK_ACTION_LIMIT = Math.floor(
+  (DOMAIN_RECHECK_MAX_DURATION_SECONDS * 1_000) / DOMAIN_RECHECK_WORST_CASE_MS,
+);
+
+/**
+ * How many rows the selection returns.
+ *
+ * Far above the action limit, because reading a candidate is one row from a
+ * partial index and deciding it is a subtraction — the cost this bounds is a
+ * pathological result set, not the run. It exists so that a deployment whose
+ * queue has somehow grown to thousands does not load all of them to act on ten.
+ *
+ * Five hundred is generous against the real shape of the work: a candidate is a
  * custom domain mid-onboarding, and a municipality publishes one or two
  * addresses in its lifetime.
  */
-export const DOMAIN_RECHECK_BATCH_LIMIT = 50;
+export const DOMAIN_RECHECK_CANDIDATE_LIMIT = 500;
 
 /**
  * How many attempts a domain gets before the schedule stops (criteria 5, 6).
@@ -418,8 +471,10 @@ export type DomainRecheckDependencies = {
   readonly correlationId: string;
   /** The clock, so the backoff is drivable without waiting an hour. */
   readonly now?: () => Date;
-  /** How many domains this run may act on; defaults to the batch limit. */
-  readonly limit?: number;
+  /** How many rows the selection returns; defaults to the candidate limit. */
+  readonly candidateLimit?: number;
+  /** How many transitions this run performs; defaults to the action limit. */
+  readonly actionLimit?: number;
   /**
    * ADR-0004's flush, injected rather than called.
    *
@@ -473,6 +528,15 @@ export type DomainRecheckReport = {
   readonly candidates: number;
   /** How many were backed off, which on a healthy deployment is most of them. */
   readonly waiting: number;
+  /**
+   * How many were due and left for the next run because this one reached
+   * `DOMAIN_RECHECK_ACTION_LIMIT`.
+   *
+   * Reported rather than merely happening: a backlog draining ten an hour is
+   * fine and a backlog that never empties is not, and the difference is
+   * invisible unless a run says how much it did not get to.
+   */
+  readonly deferred: number;
   readonly transitions: readonly RecheckTransition[];
 };
 
@@ -513,15 +577,17 @@ export async function recheckDomains(
     register,
     correlationId,
     now = () => new Date(),
-    limit = DOMAIN_RECHECK_BATCH_LIMIT,
+    candidateLimit = DOMAIN_RECHECK_CANDIDATE_LIMIT,
+    actionLimit = DOMAIN_RECHECK_ACTION_LIMIT,
     onChange,
   } = dependencies;
 
   const startedAt = now();
-  const candidates = await listRecheckCandidates(db, limit);
+  const candidates = await listRecheckCandidates(db, candidateLimit);
   const logger = await requestLogger();
   const transitions: RecheckTransition[] = [];
   let waiting = 0;
+  let deferred = 0;
 
   // The correlation id is not a field here and must not be: `createLogger`
   // stamps it on every line and deliberately lets no field of that name
@@ -530,7 +596,8 @@ export async function recheckDomains(
   // the request and hands it to both this logger and the audit rows (§86).
   logger.info("Scheduled domain re-check started", {
     candidates: candidates.length,
-    limit,
+    candidateLimit,
+    actionLimit,
   });
 
   for (const candidate of candidates) {
@@ -550,6 +617,16 @@ export async function recheckDomains(
         half: decision.half,
         dueAt: decision.dueAt.toISOString(),
       });
+
+      continue;
+    }
+
+    if (transitions.length >= actionLimit) {
+      // Due, and this run has spent its budget. Counted rather than skipped
+      // silently: the queue is ordered oldest-attempt-first, so the next run
+      // starts here, and the number is in the report so that a backlog which is
+      // draining and one which never will are told apart.
+      deferred += 1;
 
       continue;
     }
@@ -611,12 +688,13 @@ export async function recheckDomains(
   logger.info("Scheduled domain re-check finished", {
     candidates: candidates.length,
     waiting,
+    deferred,
     acted: transitions.length,
     activated: transitions.filter((one) => one.outcome === "ACTIVATED").length,
     gaveUp: transitions.filter((one) => one.outcome === "GAVE_UP").length,
   });
 
-  return { startedAt, candidates: candidates.length, waiting, transitions };
+  return { startedAt, candidates: candidates.length, waiting, deferred, transitions };
 }
 
 /** One domain's turn, and whether it actually moved a row. */
