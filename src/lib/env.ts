@@ -99,6 +99,64 @@ const serverSchema = z.object({
     .optional()
     .transform((value) => value || undefined),
 
+  // Which deployment this process is, and the one thing #139's provider
+  // boundary turns on: in production an absent credential is a loud failure
+  // and no domain is activated, and outside it the same absence selects a
+  // provider that activates the row without calling anybody.
+  //
+  // **`VERCEL_ENV` rather than `NODE_ENV`, deliberately.** Vercel sets this
+  // itself to `production | preview | development`
+  // (https://vercel.com/docs/environment-variables/system-environment-variables),
+  // so a real production deployment says so without anybody remembering to.
+  // `NODE_ENV` cannot do this job: it is `production` for *every* `next start`,
+  // including `.github/workflows/e2e.yml`, which builds the production output
+  // and browses it with placeholder Clerk keys and no secrets at all. Reading
+  // that run as production would make its first activation a loud failure
+  // instead of the no-op path #139's third criterion and #142 both require.
+  //
+  // Blank-tolerant through `preprocess` rather than the `.transform` idiom the
+  // credentials below use, because this one has a *default* rather than being
+  // optional: an empty value in a copied template must reach `default()`, which
+  // only fires for an absent key. Defaulting to `development` is the safe
+  // direction — a deployment that forgot to declare itself gets the provider
+  // that touches nothing, not the one that needs a credential.
+  VERCEL_ENV: z.preprocess(
+    (value) => (value === "" ? undefined : value),
+    z.enum(["production", "preview", "development"]).default("development"),
+  ),
+
+  // The credentials #139 registers a verified hostname with (§8.3, §12, §87).
+  //
+  // Optional and blank-tolerant, the idiom `CLERK_WEBHOOK_SIGNING_SECRET` and
+  // `VERCEL_DNS_APEX_IP` use, and for a reason worth stating rather than
+  // inheriting: making them *required* would be the wrong loud failure.
+  // `serverEnv()` throws for the whole process, and it is read by paths that
+  // have nothing to do with domains — a production deployment missing a
+  // provider token would stop answering requests it can serve perfectly well.
+  // So the schema tolerates their absence and `selectDomainRegistrar` is where
+  // production refuses: the failure is scoped to the one operation that cannot
+  // be performed, and the operator reads the reason out of the log (§85,
+  // CODING_STANDARDS 7.1).
+  //
+  // `VERCEL_TEAM_ID` is optional in the stronger sense: Vercel's project
+  // endpoints take `teamId` as a *query* parameter and a personal-account
+  // project has none
+  // (https://vercel.com/docs/rest-api/projects/add-a-domain-to-a-project), so
+  // an absent value is a deployment shape rather than a misconfiguration and
+  // is never part of what production demands.
+  VERCEL_API_TOKEN: z
+    .string()
+    .optional()
+    .transform((value) => value || undefined),
+  VERCEL_PROJECT_ID: z
+    .string()
+    .optional()
+    .transform((value) => value || undefined),
+  VERCEL_TEAM_ID: z
+    .string()
+    .optional()
+    .transform((value) => value || undefined),
+
   LOG_LEVEL: z.enum(LOG_LEVELS).default("info"),
 });
 

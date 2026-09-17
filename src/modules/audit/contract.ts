@@ -114,6 +114,8 @@ export const AUDIT_ACTIONS = [
   "municipality_domain.registered",
   "municipality_domain.verified",
   "municipality_domain.verification_failed",
+  "municipality_domain.activated",
+  "municipality_domain.activation_failed",
   "feature_flag.created",
   "feature_flag.updated",
   "feature_flag.enabled",
@@ -456,6 +458,33 @@ export const DOMAIN_VERIFICATION_FAILURE_VALUES = {
   LOOKUP_FAILED: "The check could not be performed",
 } as const satisfies Record<string, string>;
 
+/**
+ * Why an activation did not leave a domain serving (#139).
+ *
+ * Declared here for the reason `DOMAIN_VERIFICATION_FAILURE_VALUES` is, and
+ * read the same way round: `ActivationFailureReason` in
+ * `@/modules/domains/provider` is `keyof typeof` this object, so a fifth reason
+ * does not typecheck until an auditor has a label for it.
+ *
+ * **Distinct from a verification failure, which is the point of the column.**
+ * A verification failure is a statement about the `_vercel` TXT record — our
+ * own proof that the zone is the municipality's. Every reason here is a
+ * statement about the *host*: whether it could be reached at all, and if it
+ * could, what it said about serving this hostname. A domain can carry one of
+ * each, and they ask the administrator for different things.
+ *
+ * `PROVIDER_UNAVAILABLE` is the one that is not the provider's opinion — we
+ * never got one — and is the only retryable member; the rest are the provider
+ * having answered no. `PROVIDER_REJECTION_REASONS` is that partition, exported
+ * beside the type rather than restated by each reader.
+ */
+export const DOMAIN_ACTIVATION_FAILURE_VALUES = {
+  PROVIDER_UNAVAILABLE: "The hosting provider could not be reached",
+  OWNED_ELSEWHERE: "Another account at the hosting provider holds this domain",
+  MISCONFIGURED_DNS: "The hostname does not resolve to the hosting provider",
+  PROVIDER_REFUSED: "The hosting provider refused this hostname",
+} as const satisfies Record<string, string>;
+
 /** Why an invitation's chosen barangay was not applied on acceptance (§56.1). */
 const SCOPE_DROP_REASON_VALUES = {
   BARANGAY_INACTIVE: "The chosen barangay was no longer active",
@@ -781,6 +810,17 @@ export const AUDIT_ENTITIES: {
        * by.
        */
       verificationAttempts: { label: "Checks run", kind: NUMBER },
+      /**
+       * Why the host is not serving the domain yet (#139) — the other half of
+       * the story `verificationFailureReason` tells, and never the same fact.
+       * On the trail because "the DNS was proved and the domain still went
+       * dark" is exactly the sequence an auditor and an operator need to be
+       * able to read off one entry.
+       */
+      activationFailureReason: {
+        label: "Host's answer",
+        kind: enumField(DOMAIN_ACTIVATION_FAILURE_VALUES),
+      },
     },
   },
   feature_flag: {
@@ -1178,6 +1218,38 @@ export const AUDIT_ACTION_PRESENTATIONS: {
     entityType: "municipality_domain",
     label: "Verification failed",
     summary: "A DNS check did not prove this domain, and it stays unverified.",
+    creation: false,
+  },
+  /**
+   * The hostname starting to serve (#139, criterion 8).
+   *
+   * The entry #12's central rule is proven by: before it the hostname 404s,
+   * after it the hostname *is* the tenant. `creation: false` for the reason
+   * `verified` is — the row existed, and what this records is `is_active`
+   * moving, which is half of what tenant resolution reads.
+   */
+  "municipality_domain.activated": {
+    action: "municipality_domain.activated",
+    entityType: "municipality_domain",
+    label: "Activated",
+    summary: "The domain was registered with the host and now serves the municipality.",
+    creation: false,
+  },
+  /**
+   * And not starting, which is its own event for the reason
+   * `verification_failed` is: an operator asks how many times the host has
+   * refused and why, and §46's action filter is what answers it.
+   *
+   * Deliberately not folded into `verification_failed`. A domain here is
+   * *proven* — its DNS is right and our check passed — and telling an
+   * administrator their verification failed when it did not is how they spend a
+   * day re-reading a TXT record that was never the problem.
+   */
+  "municipality_domain.activation_failed": {
+    action: "municipality_domain.activation_failed",
+    entityType: "municipality_domain",
+    label: "Activation failed",
+    summary: "The domain is verified, but the host is not serving it yet.",
     creation: false,
   },
   "feature_flag.created": {

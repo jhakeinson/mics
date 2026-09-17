@@ -30,6 +30,7 @@ export {
   verifyDomain,
   evaluateTxtAnswer,
   noProviderActivation,
+  DomainActivationThrew,
   MINIMUM_VERIFICATION_INTERVAL_MS,
   MUNICIPALITY_DOMAIN_VERIFIED,
   MUNICIPALITY_DOMAIN_VERIFICATION_FAILED,
@@ -39,6 +40,25 @@ export {
   type VerificationOutcome,
 } from "./verification";
 export { resolveTxtRecords, type TxtAnswer, type TxtLookup } from "./dns";
+export {
+  activateVerifiedDomain,
+  providerActivation,
+  MINIMUM_ACTIVATION_INTERVAL_MS,
+  MUNICIPALITY_DOMAIN_ACTIVATED,
+  MUNICIPALITY_DOMAIN_ACTIVATION_FAILED,
+  type DomainActivationDependencies,
+} from "./activation";
+export {
+  selectDomainRegistrar,
+  noOpDomainRegistrar,
+  isProviderRejection,
+  PROVIDER_REJECTION_REASONS,
+  type ActivationFailureReason,
+  type DomainRegistrar,
+  type ProviderConfiguration,
+  type ProviderLogger,
+  type ProviderRegistration,
+} from "./provider";
 export {
   resolvePlatformSubdomain,
   type PlatformSubdomainVerdict,
@@ -57,6 +77,8 @@ export {
 export {
   buildDnsInstructions,
   isApexHostname,
+  relativeToZoneOf,
+  zoneRelativeName,
   verificationRecordName,
   DEFAULT_DNS_TARGETS,
   VERIFICATION_RECORD_PREFIX,
@@ -69,3 +91,14 @@ export {
   hasTenantPrimaryDomain,
   type TenantDomainRecord,
 } from "./tenant-repository";
+
+/**
+ * `vercelDomainRegistrar` is deliberately **not** exported here.
+ *
+ * It is reached only through `selectDomainRegistrar`, which is the one place
+ * that decides whether this deployment has a provider at all — and the one
+ * place criterion 2's production refusal lives. A caller able to name the real
+ * registrar directly could register a hostname with a real Vercel project from
+ * a test, or bypass the refusal in production;
+ * `tests/unit/domain-provider-boundary.test.ts` scans for exactly that.
+ */

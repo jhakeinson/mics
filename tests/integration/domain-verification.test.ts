@@ -23,6 +23,11 @@ import { CORRELATION_HEADER } from "@/lib/logging/correlation";
  * Whether a verified hostname resolves is asked of `resolveTenant` — the reader
  * every request goes through (§13) — rather than of the row this test just
  * wrote, which would only prove the update happened.
+ *
+ * **#139's provider seam is held inert here** — see the mock of
+ * `providerActivation` below — so every case is about the DNS proof and nothing
+ * else. What happens once a host has been asked is
+ * `tests/integration/domain-activation.test.ts`.
  */
 
 const request = vi.hoisted(() => ({
@@ -124,6 +129,38 @@ vi.mock("@/modules/domains/dns", async (importOriginal) => {
       return dns.answer;
     },
   };
+});
+
+/**
+ * **#139's provider seam, held inert.**
+ *
+ * The route now resolves a real activator, and outside production with no
+ * credentials that one *activates* — so without this every check below that
+ * passes would leave a serving hostname and this file would be testing #139.
+ * Replacing `providerActivation` with `noProviderActivation` restores exactly
+ * the world #138 is about: the seam exists, nothing fills it, and a verified
+ * domain is verified and dark.
+ *
+ * That is not a convenience. `noProviderActivation`'s own docblock says it is
+ * "not a stub to be deleted — it is the honest behaviour of a deployment with
+ * no provider registration, and it is what #138's own tests assert against",
+ * and this is where that sentence is made true. What it buys is a separation of
+ * concerns between two files: everything below is about whether the **DNS
+ * proof** is right, and nothing below can be broken by a change to what a host
+ * answers.
+ *
+ * Criterion 5 here — "a verified hostname still resolves no tenant" — therefore
+ * still reads as it always did, and still says the thing that matters: proof is
+ * not permission to serve, and `is_active` is a second column somebody else has
+ * to write. That somebody is `tests/integration/domain-activation.test.ts`,
+ * which drives the real seam and proves the other half — that once it *is*
+ * written, the hostname is the tenant.
+ */
+vi.mock("@/modules/domains/activation", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/modules/domains/activation")>();
+  const { noProviderActivation } = await import("@/modules/domains/verification");
+
+  return { ...actual, providerActivation: () => noProviderActivation };
 });
 
 /** The one failure this suite injects: an audit row that cannot be written (§84). */

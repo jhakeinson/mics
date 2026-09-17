@@ -9,6 +9,7 @@ import {
 import { isUniqueViolation } from "@/db/unique-violation";
 import type { TenantRequestContext } from "@/lib/auth/tenant-request-context";
 
+import type { DnsRecord } from "./dns-instructions";
 import { DOMAIN_RECORD_COLUMNS, domainConflict, type DomainRecord } from "./repository";
 
 /**
@@ -43,6 +44,16 @@ export type TenantDomainRecord = DomainRecord & {
   verificationFailureReason: string | null;
   verificationAttempts: number;
   verificationGivenUpAt: Date | null;
+  activationAttemptedAt: Date | null;
+  activationFailureReason: string | null;
+  activationFailureDetail: string | null;
+  /**
+   * The further DNS records the host demands, as the column stores them
+   * (#139, criterion 7). Null covers both "nothing was demanded" and "nothing
+   * has been attempted", which a reader does not need to tell apart —
+   * `activationFailureReason` already says which.
+   */
+  activationRequiredRecords: DnsRecord[] | null;
 };
 
 const TENANT_RECORD_COLUMNS = {
@@ -52,6 +63,10 @@ const TENANT_RECORD_COLUMNS = {
   verificationFailureReason: municipalityDomains.verificationFailureReason,
   verificationAttempts: municipalityDomains.verificationAttempts,
   verificationGivenUpAt: municipalityDomains.verificationGivenUpAt,
+  activationAttemptedAt: municipalityDomains.activationAttemptedAt,
+  activationFailureReason: municipalityDomains.activationFailureReason,
+  activationFailureDetail: municipalityDomains.activationFailureDetail,
+  activationRequiredRecords: municipalityDomains.activationRequiredRecords,
 };
 
 /**
@@ -268,6 +283,75 @@ export async function recordVerificationCheck(
         // Only on the failure path: a passing check is idempotent over an
         // already-verified row, and re-proving one is not a state this guards.
         ...(check.isVerified ? [] : [eq(municipalityDomains.isVerified, false)]),
+      ),
+    )
+    .returning(TENANT_RECORD_COLUMNS);
+
+  return row ?? null;
+}
+
+/**
+ * What one activation attempt leaves behind (#139, criteria 4, 6 and 7).
+ *
+ * The three status-and-boolean fields arrive together from
+ * `DOMAIN_STATUS_BOOLEANS` for the reason `VerificationCheck`'s do: the column
+ * a screen reads and the two columns the resolver reads cannot be written out
+ * of agreement (#137's third decision).
+ *
+ * The failure fields are always named, never conditionally omitted. A success
+ * must *clear* a reason a previous attempt recorded — a domain that is serving
+ * while still carrying "the host could not be reached" would have the screen
+ * telling an administrator to act on something that is already fixed.
+ */
+export type ActivationAttempt = {
+  status: DomainStatus;
+  isVerified: boolean;
+  isActive: boolean;
+  activationAttemptedAt: Date;
+  activationFailureReason: string | null;
+  activationFailureDetail: string | null;
+  activationRequiredRecords: DnsRecord[] | null;
+};
+
+/**
+ * Records the outcome of one provider registration against one custom domain.
+ *
+ * The same three-part predicate `findTenantCustomDomain` reads under, restated
+ * on the update rather than trusted from the read above it, and here the
+ * `domain_type` half is criterion 9 itself: **no platform subdomain row is
+ * read, written or re-registered by this path**. A platform subdomain is
+ * already `ACTIVE` by construction and has no provider to register with, so an
+ * `UPDATE ... WHERE id = ?` that ever reached one would be this lifecycle
+ * writing over a row that never entered it.
+ *
+ * **`is_verified` is in the predicate too**, and that one is #139's own. Every
+ * write here is about a domain the DNS proof already passed for; matching a row
+ * where it has not would let a provider answer arriving late activate a
+ * hostname whose proof a concurrent check had meanwhile found wanting. The
+ * resolver reads both columns, so writing `is_active` onto an unverified row
+ * would be writing half of an access path. It also makes the statement
+ * idempotent in the useful direction: a retry that races another retry writes
+ * the same row twice rather than resurrecting a stale one.
+ *
+ * Returns `null` when it matched nothing — removed (#141), or un-verified
+ * underneath this attempt — and the caller re-reads rather than reporting the
+ * outcome of a write that did not land.
+ */
+export async function recordActivationAttempt(
+  context: TenantRequestContext,
+  db: SchemaDatabase,
+  id: string,
+  attempt: ActivationAttempt,
+): Promise<TenantDomainRecord | null> {
+  const [row] = await db
+    .update(municipalityDomains)
+    .set(attempt)
+    .where(
+      and(
+        eq(municipalityDomains.id, id),
+        eq(municipalityDomains.municipalityId, context.municipalityId),
+        eq(municipalityDomains.domainType, "CUSTOM_DOMAIN"),
+        eq(municipalityDomains.isVerified, true),
       ),
     )
     .returning(TENANT_RECORD_COLUMNS);

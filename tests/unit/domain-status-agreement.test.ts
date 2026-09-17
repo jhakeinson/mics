@@ -30,6 +30,15 @@ import {
  * Every combination of `(status, is_verified, is_active)` a write in this phase
  * can produce, and which ticket writes it.
  *
+ * #139's two rows are the same two pairs earlier tickets already write, and
+ * that is the statement rather than a redundancy: a domain the host refused is
+ * *exactly* a verified domain — proven, not serving — and a fourth status for
+ * it would have been a second pair of booleans meaning what `VERIFIED` already
+ * means. Which of the three ways an activation failed is
+ * `activation_failure_reason`'s to say, not `status`'s, and the last case in
+ * this file is why: two statuses sharing a pair would stop `domainStatusFor`
+ * being the backfill's rule.
+ *
  * `registerDomain` builds its rows by spreading `DOMAIN_STATUS_BOOLEANS`, so it
  * cannot state a combination that is not here; this list is the independent
  * statement of what those rows should be, written out rather than derived from
@@ -79,7 +88,20 @@ const WRITES: readonly {
     isVerified: false,
     isActive: false,
   },
-  // #139 — the same row once the provider has it and it is turned on.
+  {
+    ticket: "#139",
+    what: "a custom domain the host accepted: proven and serving, which is the phase's central rule",
+    status: "ACTIVE",
+    isVerified: true,
+    isActive: true,
+  },
+  {
+    ticket: "#139",
+    what: "a custom domain the host would not serve, or could not be asked: proven, still dark",
+    status: "VERIFIED",
+    isVerified: true,
+    isActive: false,
+  },
   // #141 — a removed domain, which is where the phase decides whether
   //   `VERIFIED` covers "proven, no longer serving" or a fourth value is added.
 ];

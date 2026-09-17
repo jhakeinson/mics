@@ -3,6 +3,7 @@ import {
   boolean,
   index,
   integer,
+  jsonb,
   pgEnum,
   pgTable,
   text,
@@ -11,6 +12,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 
+import type { DnsRecord } from "@/modules/domains/dns-instructions";
 import { uuidV7 } from "@/lib/utils/uuid";
 
 import { municipalities } from "./municipalities";
@@ -112,6 +114,64 @@ export const municipalityDomains = pgTable(
      * while the domain is still being re-checked.
      */
     verificationGivenUpAt: timestamp("verification_given_up_at", { withTimezone: true }),
+    /**
+     * When the hosting provider was last asked to register this hostname
+     * (#139). `CUSTOM_DOMAIN` rows only; null until a verified domain first
+     * reaches the provider.
+     *
+     * The activation half of what `verification_checked_at` is for the DNS
+     * half, and read the same way: it is what bounds how often an administrator
+     * holding "check again" down can drive a third party's API, and it is the
+     * column #140's scheduled retry spaces its own attempts out from. Written
+     * on every attempt, whatever the outcome — an outage that recorded nothing
+     * would be an attempt the next request cannot see.
+     */
+    activationAttemptedAt: timestamp("activation_attempted_at", { withTimezone: true }),
+    /**
+     * Why the last activation attempt did not leave the domain serving (#139),
+     * as one of `DOMAIN_ACTIVATION_FAILURE_VALUES`' codes; null once it is
+     * serving, and null before the first attempt. `CUSTOM_DOMAIN` rows only.
+     *
+     * **Three outcomes, not two**, which is why this is a code rather than a
+     * boolean: an API outage is retryable and carries no opinion of the
+     * provider's, a rejection is the provider having answered and said no, and
+     * both are distinct from #138's "your DNS is wrong" — which lives in
+     * `verification_failure_reason` and is never written here. A row can carry
+     * one of each, and they mean different things to the administrator reading
+     * them.
+     */
+    activationFailureReason: text("activation_failure_reason"),
+    /**
+     * The provider's own words for a rejection, for the administrator who has
+     * to act on it (#139, criterion 7). `CUSTOM_DOMAIN` rows only.
+     *
+     * **Rejections only.** An outage's detail — a socket error, a 502 — is
+     * ours and goes to the log rather than into a column somebody is shown
+     * (CODING_STANDARDS 7.1). A rejection's reason is a fact about the
+     * municipality's *own* hostname that we cannot restate better than the host
+     * did, and withholding it would leave them with a code and no instruction.
+     */
+    activationFailureDetail: text("activation_failure_detail"),
+    /**
+     * Any further DNS record the provider demands before it will serve this
+     * hostname — Vercel's `_vercel` TXT challenge when another account already
+     * holds the domain, or the `A`/`CNAME` it recommends when the hostname does
+     * not resolve to it (#139, criterion 7). `CUSTOM_DOMAIN` rows only.
+     *
+     * `jsonb` holding a `DnsRecord[]`, the same shape `GET /api/domains`
+     * already hands the municipality's IT team for the verification record, so
+     * a screen renders the further record with the component it already has.
+     * The **type-only** import that names it is the one reach from this layer
+     * into a module in the whole schema, and it erases: `dns-instructions.ts`
+     * is a pure leaf that imports nothing, so there is no runtime dependency
+     * and no cycle — only a statement of what this column holds, made once
+     * rather than restated here and contradicted later.
+     * A column rather than a re-derivation because it is the *provider's*
+     * demand and nothing of ours can reconstruct it: the challenge value is
+     * minted by Vercel, per domain, and is gone from our side the moment the
+     * response is discarded.
+     */
+    activationRequiredRecords: jsonb("activation_required_records").$type<DnsRecord[]>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
