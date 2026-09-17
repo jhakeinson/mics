@@ -162,6 +162,13 @@
       "when": 1789592298705,
       "tag": "0024_municipality_domain_activation",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1789659893371,
+      "tag": "0025_municipality_domain_recheck",
+      "breakpoints": true
     }
   ]
 }

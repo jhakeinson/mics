@@ -34,10 +34,14 @@ export const domainType = pgEnum("domain_type", ["PLATFORM_SUBDOMAIN", "CUSTOM_D
  * below is the agreement, and `tests/unit/domain-status-agreement.test.ts`
  * holds every write in this phase to it.
  *
- * Three values, one per reachable combination of the two booleans. A fourth
- * for #141's removal is that ticket's call — either it returns a row to
- * `VERIFIED` (proven, no longer serving), which needs no migration, or it adds
- * a value with its own `ALTER TYPE ... ADD VALUE`.
+ * Five values. The first three are one per reachable combination of the two
+ * booleans; the last two are #140's give-up states, which share their booleans
+ * with the state they were reached from and are told apart by
+ * `verification_given_up_at` — see `domainStatusFor` and
+ * `DOMAIN_STATUS_BOOLEANS` below. A sixth for #141's removal is that ticket's
+ * call — either it returns a row to `VERIFIED` (proven, no longer serving),
+ * which needs no migration, or it adds a value with its own
+ * `ALTER TYPE ... ADD VALUE`.
  */
 export const domainStatus = pgEnum("domain_status", [
   /** A custom domain registered and not yet proven: a claim, serving nothing. */
@@ -46,6 +50,38 @@ export const domainStatus = pgEnum("domain_status", [
   "VERIFIED",
   /** Proven and serving — the one status a hostname resolves a tenant in. */
   "ACTIVE",
+  /**
+   * The re-check schedule stopped trying to prove this domain's DNS (#140,
+   * criterion 6).
+   *
+   * A claim, exactly as `PENDING_VERIFICATION` is — the same two booleans, and
+   * the resolver refuses it on `is_verified` for the same reason. What it adds
+   * is the one thing an administrator cannot read off those booleans: nobody is
+   * checking any more, so waiting will not change it. That is precisely
+   * criterion 6's "distinguishable from pending", and it is why this value
+   * exists rather than the give-up being a timestamp nobody's screen reads.
+   *
+   * `verification_failure_reason` is retained across the transition, so the
+   * last thing that went wrong is still the thing they have to fix.
+   */
+  "VERIFICATION_ABANDONED",
+  /**
+   * The re-check schedule stopped trying to get the host to serve this domain
+   * (#140, and the ticket's first decision).
+   *
+   * Proven and dark, exactly as `VERIFIED` is. The DNS proof stands and is not
+   * revoked — nothing in this phase un-verifies a domain — so the booleans are
+   * a verified domain's and `activation_failure_reason` is what says why the
+   * host is not serving it.
+   *
+   * A second give-up value rather than one shared with the DNS half, because
+   * the two ask the administrator for different things: one is "your TXT record
+   * is still not there" and the other is "your record is fine and the host will
+   * not have this hostname". Telling somebody their verification was abandoned
+   * when it succeeded is how they spend a day re-reading a record that was
+   * never the problem (#139 makes the same argument for its own action name).
+   */
+  "ACTIVATION_ABANDONED",
 ]);
 
 /**
@@ -128,6 +164,27 @@ export const municipalityDomains = pgTable(
      */
     activationAttemptedAt: timestamp("activation_attempted_at", { withTimezone: true }),
     /**
+     * How many provider registrations have been attempted, which is what bounds
+     * #140's activation retries. `CUSTOM_DOMAIN` rows only; zero until the
+     * first attempt.
+     *
+     * The counter `verification_attempts` is for the DNS half, added by #140 to
+     * complete the symmetry `activation_attempted_at` above already half
+     * states. It is needed rather than convenient: the scheduled sweep retries
+     * a verified-but-dark domain's provider call *alone* (the ticket's first
+     * decision), so `verification_attempts` never moves on that path and a
+     * domain the host refuses forever would be retried forever with nothing
+     * counting it.
+     *
+     * Incremented by `recordActivationAttempt` in SQL rather than read and
+     * written back, for the reason `verification_attempts` is: two attempts
+     * racing must not both write "1", and how many statements have run is a
+     * thing the database is better placed to know. Every attempt counts —
+     * on-demand and scheduled alike — exactly as #138's counter counts an
+     * administrator's own presses.
+     */
+    activationAttempts: integer("activation_attempts").notNull().default(0),
+    /**
      * Why the last activation attempt did not leave the domain serving (#139),
      * as one of `DOMAIN_ACTIVATION_FAILURE_VALUES`' codes; null once it is
      * serving, and null before the first attempt. `CUSTOM_DOMAIN` rows only.
@@ -187,6 +244,18 @@ export const municipalityDomains = pgTable(
     uniqueIndex("municipality_domains_one_primary_idx")
       .on(table.municipalityId)
       .where(sql`${table.isPrimary}`),
+    // #140's sweep, which runs on a schedule against every tenant's rows at
+    // once and is the one query here with no `municipality_id` to narrow it.
+    // Partial on exactly its own predicate, so the scan is over the domains
+    // still in §87's lifecycle rather than over the table: a deployment's
+    // platform subdomains are one row per municipality and are excluded by
+    // `domain_type`, a serving domain has nothing left to do, and a given-up
+    // one is not retried (criterion 7).
+    index("municipality_domains_recheck_idx")
+      .on(table.verificationCheckedAt)
+      .where(
+        sql`${table.domainType} = 'CUSTOM_DOMAIN' AND NOT ${table.isActive} AND ${table.verificationGivenUpAt} IS NULL`,
+      ),
   ],
 );
 
@@ -203,6 +272,17 @@ export type DomainStatus = (typeof domainStatus.enumValues)[number];
  * Here rather than in the domains module because it is a statement about the
  * columns, and the migration's backfill, the writes and the test that checks
  * them are three readers of it that do not otherwise share a file.
+ *
+ * **Five statuses over three pairs, from #140 on, and that is the point rather
+ * than a leak in the model.** A give-up changes nothing about where the
+ * municipality is served: `VERIFICATION_ABANDONED` is a claim and
+ * `ACTIVATION_ABANDONED` is proven-and-dark, which is what the two states they
+ * were reached from already were. Giving up is a fact about *the schedule*, not
+ * about the hostname, so the columns the resolver reads must not move for it —
+ * a give-up that darkened a row would be this job deciding a tenant stops being
+ * served. The map stays a total function from status to booleans, which is what
+ * every write in the phase spreads; what stops being injective is the inverse,
+ * and `domainStatusFor` below takes the give-up column so that it still is.
  */
 export const DOMAIN_STATUS_BOOLEANS: Readonly<
   Record<DomainStatus, { readonly isVerified: boolean; readonly isActive: boolean }>
@@ -210,24 +290,48 @@ export const DOMAIN_STATUS_BOOLEANS: Readonly<
   PENDING_VERIFICATION: { isVerified: false, isActive: false },
   VERIFIED: { isVerified: true, isActive: false },
   ACTIVE: { isVerified: true, isActive: true },
+  // Deliberately identical to the two above them. See the note on the constant.
+  VERIFICATION_ABANDONED: { isVerified: false, isActive: false },
+  ACTIVATION_ABANDONED: { isVerified: true, isActive: false },
 };
 
 /**
- * The status a row's two booleans describe, which is the backfill's rule and
- * the direction a reader of an existing row needs.
+ * The status a row's lifecycle columns describe, which is the backfill's rule
+ * and the direction a reader of an existing row needs.
  *
  * `(false, true)` — not verified but flagged serving — is unreachable by any
  * write in this phase and is read as `PENDING_VERIFICATION`: an unproven
  * hostname is a claim whatever else the row says, and tenant resolution
  * refuses it on `is_verified` regardless.
+ *
+ * **`verificationGivenUpAt` is the third input, from #140 on**, and it is what
+ * keeps this function the inverse of `DOMAIN_STATUS_BOOLEANS` now that five
+ * statuses share three pairs of booleans. It is optional, and absent reads as
+ * "the schedule has not given up" — which is the safe direction and the honest
+ * one for the only caller that can omit it, 0023's backfill, whose rows
+ * predate the column having ever been written.
+ *
+ * A given-up row that is nevertheless *serving* is unreachable — the sweep
+ * clears the marker the moment a domain activates, and it never selects an
+ * active row to give up on — and is read as `ACTIVE`, for the same reason
+ * `(false, true)` is read as a claim: the two columns the resolver reads are
+ * the ones that decide, and a status that disagreed with them would be the
+ * screen lying about where the municipality is served.
  */
-export function domainStatusFor(booleans: {
+export function domainStatusFor(row: {
   readonly isVerified: boolean;
   readonly isActive: boolean;
+  readonly verificationGivenUpAt?: Date | null;
 }): DomainStatus {
-  if (!booleans.isVerified) {
-    return "PENDING_VERIFICATION";
+  const givenUp = (row.verificationGivenUpAt ?? null) !== null;
+
+  if (!row.isVerified) {
+    return givenUp ? "VERIFICATION_ABANDONED" : "PENDING_VERIFICATION";
   }
 
-  return booleans.isActive ? "ACTIVE" : "VERIFIED";
+  if (row.isActive) {
+    return "ACTIVE";
+  }
+
+  return givenUp ? "ACTIVATION_ABANDONED" : "VERIFIED";
 }

@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
 
 import type { SchemaDatabase } from "@/db/client";
 import {
@@ -45,6 +45,8 @@ export type TenantDomainRecord = DomainRecord & {
   verificationAttempts: number;
   verificationGivenUpAt: Date | null;
   activationAttemptedAt: Date | null;
+  /** How many provider registrations have been attempted (#140). */
+  activationAttempts: number;
   activationFailureReason: string | null;
   activationFailureDetail: string | null;
   /**
@@ -64,6 +66,7 @@ const TENANT_RECORD_COLUMNS = {
   verificationAttempts: municipalityDomains.verificationAttempts,
   verificationGivenUpAt: municipalityDomains.verificationGivenUpAt,
   activationAttemptedAt: municipalityDomains.activationAttemptedAt,
+  activationAttempts: municipalityDomains.activationAttempts,
   activationFailureReason: municipalityDomains.activationFailureReason,
   activationFailureDetail: municipalityDomains.activationFailureDetail,
   activationRequiredRecords: municipalityDomains.activationRequiredRecords,
@@ -232,6 +235,19 @@ export type VerificationCheck = {
   verificationCheckedAt: Date;
   /** The failure's reason code, or null when the check passed. */
   verificationFailureReason: string | null;
+  /**
+   * Set only when this check is the forced one that returns a **given-up**
+   * domain to the schedule (#140, criterion 7).
+   *
+   * Not a column: it selects what the statement below does to two of them. The
+   * give-up marker is cleared and `verification_attempts` is *set to one* rather
+   * than incremented, because the count is what bounds the loop and a domain
+   * re-entering it on eleven would be given up on again by the very next sweep
+   * — which would make the administrator's forced check a refusal wearing a
+   * success. One, not zero, because this check is itself an attempt and has
+   * just run.
+   */
+  resumesFromGiveUp?: boolean;
 };
 
 /**
@@ -269,11 +285,20 @@ export async function recordVerificationCheck(
   id: string,
   check: VerificationCheck,
 ): Promise<TenantDomainRecord | null> {
+  // Destructured rather than spread, because it is not a column: it decides
+  // what the two statements below it do. See the field's own docblock.
+  const { resumesFromGiveUp = false, ...columns } = check;
   const [row] = await db
     .update(municipalityDomains)
     .set({
-      ...check,
-      verificationAttempts: sql`${municipalityDomains.verificationAttempts} + 1`,
+      ...columns,
+      verificationAttempts: resumesFromGiveUp
+        ? 1
+        : sql`${municipalityDomains.verificationAttempts} + 1`,
+      // Only on the forced path, and only ever *to* null: a check never marks a
+      // domain given up on — that is the schedule's own decision and
+      // `recordGiveUp` below is the one statement that makes it.
+      ...(resumesFromGiveUp ? { verificationGivenUpAt: null } : {}),
     })
     .where(
       and(
@@ -311,6 +336,12 @@ export type ActivationAttempt = {
   activationFailureReason: string | null;
   activationFailureDetail: string | null;
   activationRequiredRecords: DnsRecord[] | null;
+  /**
+   * Set only when this attempt is the forced one that returns a **given-up**
+   * domain to the schedule (#140, criterion 7) — the activation half of
+   * `VerificationCheck.resumesFromGiveUp`, and read exactly the same way.
+   */
+  resumesFromGiveUp?: boolean;
 };
 
 /**
@@ -343,15 +374,103 @@ export async function recordActivationAttempt(
   id: string,
   attempt: ActivationAttempt,
 ): Promise<TenantDomainRecord | null> {
+  const { resumesFromGiveUp = false, ...columns } = attempt;
   const [row] = await db
     .update(municipalityDomains)
-    .set(attempt)
+    .set({
+      ...columns,
+      // Incremented in SQL for the reason `verification_attempts` is: two
+      // attempts racing must not both write "1", and how many statements have
+      // run is a thing the database is better placed to know than this process.
+      // **Every** attempt counts, an administrator's press as much as the
+      // schedule's own, exactly as #138's counter counts a press.
+      activationAttempts: resumesFromGiveUp
+        ? 1
+        : sql`${municipalityDomains.activationAttempts} + 1`,
+      ...(resumesFromGiveUp ? { verificationGivenUpAt: null } : {}),
+    })
     .where(
       and(
         eq(municipalityDomains.id, id),
         eq(municipalityDomains.municipalityId, context.municipalityId),
         eq(municipalityDomains.domainType, "CUSTOM_DOMAIN"),
         eq(municipalityDomains.isVerified, true),
+      ),
+    )
+    .returning(TENANT_RECORD_COLUMNS);
+
+  return row ?? null;
+}
+
+/**
+ * What one give-up leaves behind (#140, criterion 6).
+ *
+ * The two booleans are named alongside the status for the reason
+ * `VerificationCheck`'s are — they arrive together from
+ * `DOMAIN_STATUS_BOOLEANS`, so the column a screen reads and the columns the
+ * resolver reads cannot be written out of agreement (#137's third decision) —
+ * and here they are also a **no-op by construction**: each give-up status
+ * carries exactly the booleans of the state it is reached from. That is the
+ * whole safety property of this write. Giving up is a fact about the schedule,
+ * not about the hostname, so it must not move `is_verified` or `is_active`; the
+ * statement below re-asserts both in its predicate so that it cannot, even if
+ * a concurrent request moved the row underneath it.
+ *
+ * No failure reason is carried, deliberately. The reason already on the row is
+ * the last one a real attempt recorded, and criterion 6 asks for it to be
+ * *retained* — so this write names neither column and neither is touched.
+ */
+export type DomainGiveUp = {
+  status: DomainStatus;
+  isVerified: boolean;
+  isActive: boolean;
+  verificationGivenUpAt: Date;
+};
+
+/**
+ * Records that the schedule has stopped trying on one custom domain.
+ *
+ * The same three-part predicate `findTenantCustomDomain` reads under — tenant,
+ * id and `domain_type = 'CUSTOM_DOMAIN'` — plus three guards this write needs
+ * of its own, and every one of them is about *not* being the statement that
+ * takes a municipality's portal off the air, and each of them matters:
+ *
+ * - `is_active = false`. A domain that started serving between the sweep's
+ *   selection and this write has nothing to give up on, and a give-up status
+ *   spreads `is_active: false` from the agreement — so without this guard the
+ *   one row the job must never touch is the one it would darken. It matches
+ *   nothing instead, and the caller reports an overtaken transition.
+ * - `is_verified` equal to what the give-up status says it is. A concurrent
+ *   check that just proved the domain has moved it to a state whose give-up is
+ *   the *other* one, and writing `VERIFICATION_ABANDONED` over a verified row
+ *   would be a status disagreeing with the booleans beneath it.
+ * - `verification_given_up_at IS NULL`. Two runs racing — which Vercel's own
+ *   docs say to expect, since cron delivery can invoke the same scheduled run
+ *   more than once — then write it once, and the second matches nothing rather
+ *   than moving the timestamp forward and writing a second audit entry for one
+ *   decision.
+ *
+ * Returns `null` when it matched nothing, which is any of the three above or a
+ * removed row (#141), and the caller reports it rather than claiming a
+ * transition that did not land.
+ */
+export async function recordGiveUp(
+  context: TenantRequestContext,
+  db: SchemaDatabase,
+  id: string,
+  giveUp: DomainGiveUp,
+): Promise<TenantDomainRecord | null> {
+  const [row] = await db
+    .update(municipalityDomains)
+    .set(giveUp)
+    .where(
+      and(
+        eq(municipalityDomains.id, id),
+        eq(municipalityDomains.municipalityId, context.municipalityId),
+        eq(municipalityDomains.domainType, "CUSTOM_DOMAIN"),
+        eq(municipalityDomains.isVerified, giveUp.isVerified),
+        eq(municipalityDomains.isActive, false),
+        isNull(municipalityDomains.verificationGivenUpAt),
       ),
     )
     .returning(TENANT_RECORD_COLUMNS);

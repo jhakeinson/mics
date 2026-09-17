@@ -34,6 +34,9 @@ import { verificationTokenMatches } from "./verification-token";
  *
  * Nothing here decides what a *failure* means to the schedule: bounded retries
  * and a give-up state are #140's, and read the same two columns this writes.
+ * The one place that ticket reaches into this file is the minimum interval's
+ * single exception — a forced check on a domain the schedule has given up on,
+ * which is #140's own decision and is argued on `withinMinimumInterval`.
  */
 
 /** §37's event name for a check that proved the domain (story 15). */
@@ -254,10 +257,25 @@ export type DomainVerificationDependencies = {
  * the width of one DNS query and the cost is one extra lookup, which is all
  * this guard is protecting. What it does rule out is the thing #138 names — a
  * control that drives the resolver every time it is pressed.
+ *
+ * **One exception, and it is #140's: a domain the schedule has given up on.**
+ * The ticket's second decision says an administrator may always force one fresh
+ * check on such a domain, and this is that "always" — inside the minute or not.
+ * It is self-limiting rather than a hole in the floor, which is why it needs no
+ * flag, no body field and no second route: the exception is available only
+ * while `verification_given_up_at` is set, and the very check that takes it
+ * *clears* that column (`VerificationCheck.resumesFromGiveUp`). So an
+ * administrator holding the control down gets one lookup and then the ordinary
+ * floor, and the forced check is exactly the one the decision promises.
  */
-function withinMinimumInterval(checkedAt: Date | null, at: Date): boolean {
+function withinMinimumInterval(domain: TenantDomainRecord, at: Date): boolean {
+  if (domain.verificationGivenUpAt !== null) {
+    return false;
+  }
+
   return (
-    checkedAt !== null && at.getTime() - checkedAt.getTime() < MINIMUM_VERIFICATION_INTERVAL_MS
+    domain.verificationCheckedAt !== null &&
+    at.getTime() - domain.verificationCheckedAt.getTime() < MINIMUM_VERIFICATION_INTERVAL_MS
   );
 }
 
@@ -276,6 +294,12 @@ function auditableState(domain: TenantDomainRecord) {
     // legible entries rather than one repeated with an empty diff — and is the
     // bound #140's give-up is written against.
     verificationAttempts: domain.verificationAttempts,
+    // Carried so that the one transition an administrator makes which *undoes*
+    // a decision of the platform's is legible as one: a forced check on a
+    // given-up domain clears this column and resets the count, and an entry
+    // that showed only the count moving would read as a check that had been
+    // running all along (#140, criterion 7).
+    verificationGivenUpAt: domain.verificationGivenUpAt,
   };
 }
 
@@ -299,6 +323,8 @@ function auditableState(domain: TenantDomainRecord) {
  *    activation seam, because DNS it has already proved is not re-proved
  *    (#139, #140).
  * 3. Inside the minimum interval, return the stored result — **no lookup**.
+ *    Unless the schedule has given up on this domain, which is the one forced
+ *    check #140's second decision promises (`withinMinimumInterval`).
  * 4. Look up, decide, and write the outcome and its audit entry in one
  *    transaction (§84, CODING_STANDARDS 4.2).
  * 5. Hand a verified, dark row to #139's seam, *after* the commit.
@@ -363,7 +389,7 @@ export async function verifyDomain(
 
   const at = now();
 
-  if (withinMinimumInterval(domain.verificationCheckedAt, at)) {
+  if (withinMinimumInterval(domain, at)) {
     return { domain, wrote: false };
   }
 
@@ -388,6 +414,13 @@ export async function verifyDomain(
             verificationFailureReason: outcome.reason,
           }),
       verificationCheckedAt: at,
+      // #140's forced check. True only for a domain the schedule had given up
+      // on, and it is what returns that domain to the loop: the marker is
+      // cleared and the attempt count restarts, so the next sweep sees a domain
+      // with attempts left rather than one it has already abandoned
+      // (criterion 7). A failing forced check therefore lands on
+      // `PENDING_VERIFICATION` — back in the queue, not back in the give-up.
+      resumesFromGiveUp: domain.verificationGivenUpAt !== null,
     });
 
     if (row === null) {

@@ -91,6 +91,26 @@ export {
   hasTenantPrimaryDomain,
   type TenantDomainRecord,
 } from "./tenant-repository";
+export {
+  recheckDomains,
+  recheckDecision,
+  domainRecheckBackoffMs,
+  DOMAIN_RECHECK_SCHEDULE,
+  DOMAIN_RECHECK_PATH,
+  DOMAIN_RECHECK_BATCH_LIMIT,
+  DOMAIN_RECHECK_MAX_ATTEMPTS,
+  DOMAIN_RECHECK_BACKOFF_BASE_MS,
+  DOMAIN_RECHECK_BACKOFF_FACTOR,
+  DOMAIN_RECHECK_BACKOFF_CEILING_MS,
+  MUNICIPALITY_DOMAIN_VERIFICATION_ABANDONED,
+  MUNICIPALITY_DOMAIN_ACTIVATION_ABANDONED,
+  type DomainRecheckDependencies,
+  type DomainRecheckReport,
+  type RecheckDecision,
+  type RecheckHalf,
+  type RecheckTransition,
+} from "./recheck";
+export { type RecheckCandidate } from "./recheck-repository";
 
 /**
  * `vercelDomainRegistrar` is deliberately **not** exported here.
