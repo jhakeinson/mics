@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, ne, sql } from "drizzle-orm";
 
 import type { SchemaDatabase } from "@/db/client";
 import {
@@ -6,7 +6,8 @@ import {
   type DomainType,
   municipalityDomains,
 } from "@/db/schema";
-import { isUniqueViolation } from "@/db/unique-violation";
+import { isUniqueViolation, uniqueViolationConstraint } from "@/db/unique-violation";
+import { AppError } from "@/lib/errors/app-error";
 import type { TenantRequestContext } from "@/lib/auth/tenant-request-context";
 
 import type { DnsRecord } from "./dns-instructions";
@@ -54,6 +55,16 @@ export type TenantDomainRecord = DomainRecord & {
    * `activationFailureReason` already says which.
    */
   activationRequiredRecords: DnsRecord[] | null;
+  /**
+   * When the municipality retired this address, or null while it is still in
+   * the lifecycle (#141).
+   *
+   * On the record rather than derived from the booleans, because it is the one
+   * thing they cannot say: a removed domain and a domain the host refused are
+   * the same `(verified, not serving)` pair, and only this column distinguishes
+   * "taken down on purpose" from "waiting to be retried".
+   */
+  removedAt: Date | null;
 };
 
 const TENANT_RECORD_COLUMNS = {
@@ -67,6 +78,7 @@ const TENANT_RECORD_COLUMNS = {
   activationFailureReason: municipalityDomains.activationFailureReason,
   activationFailureDetail: municipalityDomains.activationFailureDetail,
   activationRequiredRecords: municipalityDomains.activationRequiredRecords,
+  removedAt: municipalityDomains.removedAt,
 };
 
 /**
@@ -280,6 +292,13 @@ export async function recordVerificationCheck(
         eq(municipalityDomains.id, id),
         eq(municipalityDomains.municipalityId, context.municipalityId),
         eq(municipalityDomains.domainType, "CUSTOM_DOMAIN"),
+        // A retired address is not re-proved (#141). Removal is final for the
+        // row: without this, an administrator who removed a domain and then
+        // pressed "check again" on a stale screen would re-verify it, and on a
+        // passing check #139's activator would put the hostname back in front
+        // of the tenant's data. The guard is in the statement rather than in
+        // the caller for the reason the un-verify race's is.
+        isNull(municipalityDomains.removedAt),
         // Only on the failure path: a passing check is idempotent over an
         // already-verified row, and re-proving one is not a state this guards.
         ...(check.isVerified ? [] : [eq(municipalityDomains.isVerified, false)]),
@@ -352,9 +371,303 @@ export async function recordActivationAttempt(
         eq(municipalityDomains.municipalityId, context.municipalityId),
         eq(municipalityDomains.domainType, "CUSTOM_DOMAIN"),
         eq(municipalityDomains.isVerified, true),
+        // And **not removed** (#141). This is the predicate the docblock above
+        // was written against: a removed domain keeps its proof, so
+        // `is_verified` alone would still match it and #140's sweep — which
+        // reads a batch of verified, dark domains without knowing why each is
+        // dark — would register a decommissioned hostname with the host and
+        // turn it back on. Removal is the one way out of this lifecycle.
+        isNull(municipalityDomains.removedAt),
       ),
     )
     .returning(TENANT_RECORD_COLUMNS);
 
   return row ?? null;
+}
+
+/**
+ * The refusal a promotion loses a race with (#141, criterion 3).
+ *
+ * `municipality_domains_one_primary_idx` is the backstop rather than the
+ * mechanism — the transaction below demotes before it promotes, so the index is
+ * never transiently violated by a promotion running alone — and this is what it
+ * backstops: two promotions running at once against one municipality, where
+ * both demoted the same incumbent and both then insert themselves into the slot
+ * it vacated. One commits, the other trips the index, and the second is told it
+ * conflicted rather than handed §85's 500.
+ *
+ * `CONFLICT` and not a retry, deliberately. The caller nominated a *specific*
+ * hostname, and the state that lost the race is one where somebody else just
+ * nominated a different one; re-running the promotion would silently overwrite
+ * a decision made a millisecond earlier by another administrator. The refusal
+ * says the state moved and lets them look again.
+ *
+ * The constraint name goes to the log and never to the caller
+ * (CODING_STANDARDS 7.2): which index a write tripped is an operator's fact.
+ */
+function primaryConflict(cause: unknown, fields: Record<string, unknown>): AppError {
+  return new AppError("CONFLICT", {
+    detail: "Another hostname was made primary at the same time. Look again and retry.",
+    cause,
+    logFields: { ...fields, constraint: uniqueViolationConstraint(cause) },
+  });
+}
+
+/**
+ * One of this municipality's domains, by id, whatever kind it is.
+ *
+ * The counterpart of `findTenantCustomDomain` for the one operation that is
+ * **not** a lifecycle write. That one filters `domain_type = 'CUSTOM_DOMAIN'`
+ * because a read a lifecycle write is built on must not be able to return a
+ * platform subdomain — the failure mode of touching one is a neutral 404 for a
+ * whole tenant. A promotion is a different act: it moves `is_primary`, which
+ * tenant resolution has never read, and it must be able to reach the platform
+ * subdomain.
+ *
+ * It must because of what #141's own removal leaves behind. Removing the
+ * primary clears the flag and promotes nothing in its place, so a municipality
+ * that retires its custom address is left with none — and if the one hostname
+ * they are certain to still have could not be nominated, that state would be
+ * permanent. Criterion 4 says only that an *unverified or inactive* domain is
+ * refused, and a platform subdomain is neither.
+ */
+export async function findTenantDomain(
+  context: TenantRequestContext,
+  db: SchemaDatabase,
+  id: string,
+): Promise<TenantDomainRecord | null> {
+  const [row] = await db
+    .select(TENANT_RECORD_COLUMNS)
+    .from(municipalityDomains)
+    .where(
+      and(
+        eq(municipalityDomains.id, id),
+        eq(municipalityDomains.municipalityId, context.municipalityId),
+      ),
+    )
+    .limit(1);
+
+  return row ?? null;
+}
+
+/**
+ * Moves the primary flag onto one of this municipality's domains, demoting
+ * whichever held it (#141, criteria 2, 3 and 4).
+ *
+ * **Three statements, in this order, inside the caller's transaction.** The
+ * caller opens it — `promoteDomainToPrimary` does, so the write and its audit
+ * entry commit together (§84, CODING_STANDARDS 4.2) — and all of this runs
+ * inside it, which is what criterion 2 asks for: a failure part-way leaves the
+ * previous primary in place, because a rollback takes the demotion with it.
+ *
+ * **The locked read comes first, and it is not a convenience.** Criterion 4's
+ * condition has to be settled *before* anything is demoted: an `UPDATE` whose
+ * predicate simply matched nothing would leave the demotion committed and the
+ * municipality with no primary at all — a refused promotion that silently took
+ * their canonical address away. `FOR UPDATE` is what makes the check and the
+ * writes one decision rather than two: the row cannot be un-verified, taken
+ * dark or removed between them, so the promotion below cannot match nothing for
+ * a reason this read did not already see.
+ *
+ * Then demote, then promote — never the reverse. The partial unique index is on
+ * `(municipality_id) WHERE is_primary`, so promoting before demoting would
+ * violate it at the moment both rows carried the flag; inside one transaction,
+ * against an index that is not deferrable, that is an error rather than a
+ * transient state nobody sees.
+ *
+ * The demotion excludes the nominee (`ne(id)`) rather than demoting everything
+ * and promoting afterwards, so re-promoting the domain that already holds the
+ * flag never takes the municipality through a moment with no primary at all —
+ * which is what "never briefly nothing" means when the transaction is read by a
+ * concurrent one.
+ *
+ * `null` means the nominee is not one this municipality may nominate, and the
+ * caller turns it into the same neutral refusal every other unusable id gets.
+ */
+export async function promoteTenantPrimaryDomain(
+  context: TenantRequestContext,
+  db: SchemaDatabase,
+  id: string,
+): Promise<TenantDomainRecord | null> {
+  const [eligible] = await db
+    .select({ id: municipalityDomains.id })
+    .from(municipalityDomains)
+    .where(
+      and(
+        eq(municipalityDomains.id, id),
+        eq(municipalityDomains.municipalityId, context.municipalityId),
+        // Criterion 4: an unverified or inactive domain cannot become the
+        // address links are built from. The two columns are tenant
+        // resolution's own, so a primary is always a hostname that resolves.
+        eq(municipalityDomains.isVerified, true),
+        eq(municipalityDomains.isActive, true),
+        isNull(municipalityDomains.removedAt),
+      ),
+    )
+    .for("update")
+    .limit(1);
+
+  if (eligible === undefined) {
+    return null;
+  }
+
+  try {
+    await db
+      .update(municipalityDomains)
+      .set({ isPrimary: false })
+      .where(
+        and(
+          eq(municipalityDomains.municipalityId, context.municipalityId),
+          eq(municipalityDomains.isPrimary, true),
+          ne(municipalityDomains.id, id),
+        ),
+      );
+
+    const [row] = await db
+      .update(municipalityDomains)
+      .set({ isPrimary: true })
+      .where(
+        and(
+          eq(municipalityDomains.id, id),
+          eq(municipalityDomains.municipalityId, context.municipalityId),
+        ),
+      )
+      .returning(TENANT_RECORD_COLUMNS);
+
+    return row ?? null;
+  } catch (cause) {
+    if (isUniqueViolation(cause)) {
+      throw primaryConflict(cause, { municipalityId: context.municipalityId, domainId: id });
+    }
+
+    throw cause;
+  }
+}
+
+/**
+ * Takes one of this municipality's custom domains out of service (#141,
+ * criteria 8, 10 and 11).
+ *
+ * **Deactivation, never a delete.** `is_active` going false is what stops the
+ * hostname resolving, because it is one of the two columns
+ * `findTenantByHostname` filters on — so a request on a removed hostname meets
+ * the same neutral 404 an unknown hostname does, with no redirect and no
+ * disclosure that the address ever existed (criterion 8). The row stays, and so
+ * does its audit history (criterion 10).
+ *
+ * Three columns move together and each is load-bearing:
+ *
+ * - `is_active: false` is the removal itself.
+ * - `is_primary: false`, because a decommissioned hostname must not keep the
+ *   slot `tenantOrigin` composes a municipality's outward links from. Keeping
+ *   it would mean every invitation this municipality sent afterwards named an
+ *   address they had deliberately taken down — strictly worse than having no
+ *   primary, which is a legal state the partial index permits and which
+ *   `tenantOrigin` falls back from. Nothing is promoted in its place: choosing
+ *   a municipality's canonical address is the administrator's act (story 6),
+ *   not a side effect of removing another one.
+ * - `removed_at`, which is what distinguishes this row from a domain the host
+ *   merely would not serve, and what the two lifecycle writes above exclude.
+ *
+ * `status` is the caller's to supply because it depends on the proof the row
+ * already carries: a domain that was verified is returned to `VERIFIED` — proven,
+ * no longer serving — and one that never proved anything stays
+ * `PENDING_VERIFICATION`. `domainStatusFor` is what computes it, so the column a
+ * screen reads and the columns the resolver reads cannot disagree (#137's third
+ * decision).
+ *
+ * `removed_at IS NULL` is in the predicate, so a second removal of the same
+ * domain matches nothing and answers `null` rather than re-stamping the
+ * timestamp and writing a second audit entry for an address that was already
+ * gone. Criterion 11 needs nothing here: the municipality's platform subdomain
+ * is a different row, which this statement's `id` predicate cannot reach.
+ */
+export async function removeTenantDomain(
+  context: TenantRequestContext,
+  db: SchemaDatabase,
+  id: string,
+  removal: { status: DomainStatus; removedAt: Date },
+): Promise<TenantDomainRecord | null> {
+  const [row] = await db
+    .update(municipalityDomains)
+    .set({
+      status: removal.status,
+      isActive: false,
+      isPrimary: false,
+      removedAt: removal.removedAt,
+    })
+    .where(
+      and(
+        eq(municipalityDomains.id, id),
+        eq(municipalityDomains.municipalityId, context.municipalityId),
+        eq(municipalityDomains.domainType, "CUSTOM_DOMAIN"),
+        isNull(municipalityDomains.removedAt),
+      ),
+    )
+    .returning(TENANT_RECORD_COLUMNS);
+
+  return row ?? null;
+}
+
+/**
+ * The hostnames a municipality is reachable at, and which of them is its
+ * canonical one (#141, criterion 5).
+ *
+ * This is the database read `tenantOrigin` deliberately does **not** perform.
+ * That function is pure and must stay pure — it takes a hostname and `Headers`
+ * and touches nothing else (CODING_STANDARDS 8.1), which is what lets every
+ * rule it encodes be unit-tested without a request or a database — so "the
+ * municipality's primary hostname" is resolved here, at a call site that has a
+ * tenant already, and passed in.
+ *
+ * **`is_verified AND is_active`, the resolver's own two columns**, and nothing
+ * else. Both halves of the answer depend on it:
+ *
+ * - The primary is the address outward links are built from, so it has to be
+ *   one that actually resolves. A domain can hold the flag and still be dark —
+ *   an activation that failed after the promotion leaves exactly that — and
+ *   composing an invitation from it would send somebody to a hostname serving
+ *   nothing.
+ * - `servingHostnames` is what licenses a request to contribute its scheme and
+ *   port, so it must never include a hostname somebody merely *claimed*. A
+ *   registered-but-unverified row is a string an administrator typed; it is not
+ *   an address this deployment answers on, and it has no standing to say
+ *   anything about the deployment.
+ *
+ * In practice the inbound hostname is already in that set by construction —
+ * the request resolved to this tenant through it — so the filter costs nothing
+ * and removes the doubt for the next reader.
+ *
+ * `primaryHostname` is `null` when the municipality has none, which is legal:
+ * removing the primary leaves it, and nothing promotes a replacement
+ * automatically. `tenantOrigin` composes from the request's own hostname then,
+ * which is what it did before this ticket.
+ */
+export type TenantAddresses = {
+  readonly primaryHostname: string | null;
+  readonly servingHostnames: readonly string[];
+};
+
+export async function resolveTenantAddresses(
+  context: TenantRequestContext,
+  db: SchemaDatabase,
+): Promise<TenantAddresses> {
+  const rows = await db
+    .select({
+      hostname: municipalityDomains.hostname,
+      isPrimary: municipalityDomains.isPrimary,
+    })
+    .from(municipalityDomains)
+    .where(
+      and(
+        eq(municipalityDomains.municipalityId, context.municipalityId),
+        eq(municipalityDomains.isVerified, true),
+        eq(municipalityDomains.isActive, true),
+      ),
+    );
+
+  return {
+    primaryHostname: rows.find((row) => row.isPrimary)?.hostname ?? null,
+    servingHostnames: rows.map((row) => row.hostname),
+  };
 }

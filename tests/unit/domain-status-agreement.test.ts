@@ -102,9 +102,40 @@ const WRITES: readonly {
     isVerified: true,
     isActive: false,
   },
-  // #141 — a removed domain, which is where the phase decides whether
-  //   `VERIFIED` covers "proven, no longer serving" or a fourth value is added.
+  {
+    ticket: "#141",
+    what: "a removed domain whose DNS proof stood: proven, deliberately no longer serving",
+    status: "VERIFIED",
+    isVerified: true,
+    isActive: false,
+  },
+  {
+    ticket: "#141",
+    what: "a removed domain that never proved anything: still a claim, and still serving nothing",
+    status: "PENDING_VERIFICATION",
+    isVerified: false,
+    isActive: false,
+  },
 ];
+
+/**
+ * #141 answered the question the comment here used to hold open: **`VERIFIED`
+ * covers it, and no fourth value is added.**
+ *
+ * The last case in this file is the reason. A removed domain is not serving and
+ * its proof did not change, so its pair of booleans is a verified domain's pair
+ * — and two statuses sharing a pair would stop `domainStatusFor` being the
+ * backfill's rule, which is the invariant "maps each status to a different pair
+ * of booleans" states. It is #139's argument about a host-refused domain, read
+ * one ticket further on.
+ *
+ * What a status therefore cannot say is that the municipality *decided* this,
+ * as against the host having refused. `municipality_domains.removed_at` says
+ * it, and it is in the predicate of both lifecycle writes — so a removed domain
+ * is never re-verified by a stale screen and never re-activated by #140's
+ * sweep. `tests/unit/domain-primary-invariants.test.ts` holds that the two
+ * pairs above are the only ones a removal can produce.
+ */
 
 describe("every row a write in this phase can produce", () => {
   it.each(WRITES)("$ticket: $what", ({ status, isVerified, isActive }) => {

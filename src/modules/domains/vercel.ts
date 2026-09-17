@@ -5,15 +5,20 @@ import {
   zoneRelativeName,
 } from "./dns-instructions";
 import type { DnsRecord } from "./dns-instructions";
-import type { DomainRegistrar, ProviderRegistration } from "./provider";
+import type {
+  DomainRegistrar,
+  DomainReleaser,
+  ProviderRegistration,
+  ProviderRelease,
+} from "./provider";
 
 /**
  * The hosting provider, spelled Vercel (PRD §8.3, §12, §87; ticket #139).
  *
  * **The only file in this application that knows Vercel's API exists.**
  * Everything else — the decision, the row it writes, the screen it feeds — is
- * written against `DomainRegistrar` and `ProviderRegistration` in `./provider.ts`,
- * so replacing the host is replacing this file. `tests/unit/domain-provider-boundary.test.ts`
+ * written against `DomainRegistrar`/`DomainReleaser` and their outcome types in
+ * `./provider.ts`, so replacing the host is replacing this file. `tests/unit/domain-provider-boundary.test.ts`
  * scans the tree to keep that true.
  *
  * **The shapes below were read off Vercel's current documentation while this
@@ -49,6 +54,13 @@ import type { DomainRegistrar, ProviderRegistration } from "./provider";
  *   Vercel. - `A`: Domain's A record is resolving to Vercel. … - `null`: Domain
  *   is not resolving to Vercel", and `recommendedIPv4` / `recommendedCNAME`
  *   carry `{ rank, value }` with "rank=1 is the preferred value to use".
+ * - https://vercel.com/docs/rest-api/projects/remove-a-domain-from-a-project —
+ *   `DELETE /v9/projects/{idOrName}/domains/{domain}`, `teamId` again a *query*
+ *   parameter, and the body optional (`removeRedirects`, which we do not send:
+ *   removing one address must not silently take down others that point at it).
+ *   Documented responses are `200` ("The domain was succesfully removed from
+ *   the project"), `400`, `401`, `403`, `404`, `409` ("The project is currently
+ *   being transferred") and `410`. This is #141's detach.
  *
  * The two `GET`s are why an activation is not one request. Adding the domain
  * tells us whether the *project* may serve it; only the configuration endpoint
@@ -227,7 +239,7 @@ function recommendedRecord(
  */
 async function call(
   path: string,
-  init: { method: "GET" | "POST"; body?: unknown },
+  init: { method: "GET" | "POST" | "DELETE"; body?: unknown },
   credentials: VercelCredentials,
 ): Promise<{ status: number; body: unknown } | { status: null; detail: string }> {
   const url = new URL(path, API_ORIGIN);
@@ -454,5 +466,64 @@ async function configured(
         ? "The hostname does not resolve to the hosting provider yet, so no certificate can be issued."
         : `The hostname resolves to the hosting provider by ${String(config.configuredBy)}, but no certificate can be issued for it yet.`,
     records: recommendedRecord(config, hostname, isApex),
+  };
+}
+
+/**
+ * The production releaser: detaching a removed hostname from the project
+ * (#141, criterion 9).
+ *
+ * One request where an activation takes three, and the asymmetry is real rather
+ * than an omission. An activation has to establish two separate facts — that
+ * the project may serve the name, and that the name resolves to the provider —
+ * because getting either wrong marks a hostname active that answers nothing. A
+ * release establishes one, and MICS has already stopped serving the hostname
+ * before this is called, so there is nothing to confirm afterwards: whatever
+ * the provider does, the row is deactivated and the address is dark.
+ *
+ * **A `404` is success.** The endpoint answers it when the project does not
+ * hold the domain, which is exactly the state being asked for — a domain that
+ * never reached the provider because its activation failed, or one a previous
+ * release already detached. Reporting it as a failure would make every honest
+ * outcome look like an outage in the operator's log and would bury the ones
+ * that matter.
+ *
+ * Every other status, and every way of not getting an answer, is
+ * `NOT_RELEASED` with the provider's own words for the log. The caller does not
+ * branch on which: the removal has committed either way, and what an operator
+ * needs is the hostname and a reason, not a taxonomy. `409` — the project is
+ * being transferred — is the one worth naming as a genuine "try again later",
+ * and it reaches the log with Vercel's own message.
+ */
+export function vercelDomainReleaser(credentials: VercelCredentials): DomainReleaser {
+  const project = encodeURIComponent(credentials.projectId);
+
+  return async (hostname): Promise<ProviderRelease> => {
+    const removed = await call(
+      `/v9/projects/${project}/domains/${encodeURIComponent(hostname)}`,
+      // No `removeRedirects`. The endpoint offers to remove every other domain
+      // on the project that redirects to this one, which would let removing one
+      // municipality's address take down another's — the body is omitted rather
+      // than sent false, so a default changing on Vercel's side is a request we
+      // never made rather than one we made wrongly.
+      { method: "DELETE" },
+      credentials,
+    );
+
+    if (removed.status === null) {
+      return { kind: "NOT_RELEASED", detail: removed.detail };
+    }
+
+    // `404` is the domain not being on the project, which is the state asked
+    // for. See the docblock: an activation that never succeeded, and a release
+    // that already did, both land here.
+    if (removed.status < 300 || removed.status === 404) {
+      return { kind: "RELEASED" };
+    }
+
+    return {
+      kind: "NOT_RELEASED",
+      detail: providerMessage(removed.body, removed.status),
+    };
   };
 }

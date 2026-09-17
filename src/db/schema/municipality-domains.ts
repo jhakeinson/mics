@@ -34,10 +34,20 @@ export const domainType = pgEnum("domain_type", ["PLATFORM_SUBDOMAIN", "CUSTOM_D
  * below is the agreement, and `tests/unit/domain-status-agreement.test.ts`
  * holds every write in this phase to it.
  *
- * Three values, one per reachable combination of the two booleans. A fourth
- * for #141's removal is that ticket's call — either it returns a row to
- * `VERIFIED` (proven, no longer serving), which needs no migration, or it adds
- * a value with its own `ALTER TYPE ... ADD VALUE`.
+ * Three values, one per reachable combination of the two booleans, and #141
+ * answered the question this docblock left open: **removal adds no fourth
+ * value.** A removed domain is returned to the status its own booleans describe
+ * — `VERIFIED` when its DNS proof stood, `PENDING_VERIFICATION` when it never
+ * did — and the fact that it was *retired* rather than merely dark is carried
+ * by `removed_at` below.
+ *
+ * The reason is the invariant `tests/unit/domain-status-agreement.test.ts`
+ * holds: each status names a different pair of the two booleans, which is what
+ * lets `domainStatusFor` be the backfill's rule. A removed domain is not
+ * serving and its proof did not change, so its pair is a verified domain's
+ * pair, and a fourth status sharing it would have made an existing row's
+ * booleans name two states. It is the same argument #139 made for not giving a
+ * host-refused domain a status of its own, read one ticket further on.
  */
 export const domainStatus = pgEnum("domain_status", [
   /** A custom domain registered and not yet proven: a claim, serving nothing. */
@@ -172,6 +182,31 @@ export const municipalityDomains = pgTable(
      * response is discarded.
      */
     activationRequiredRecords: jsonb("activation_required_records").$type<DnsRecord[]>(),
+    /**
+     * When the municipality retired this address (#141, criteria 8 and 10).
+     * `CUSTOM_DOMAIN` rows only; null for every domain still in the lifecycle.
+     *
+     * **Removal deactivates rather than deletes**, because a change of address
+     * is a thing an auditor reads afterwards: the row stays, its audit history
+     * stays, and what stops the hostname resolving is `is_active` going false —
+     * the same column that already decides it, so a removed hostname is the
+     * same neutral 404 an unknown one is (criterion 8).
+     *
+     * This column exists because that leaves two different rows looking
+     * identical. `(is_verified, is_active) = (true, false)` is both "proven,
+     * and the host would not serve it" (#139) and "proven, and the municipality
+     * took it down" — the first is retried, by the next press and by #140's
+     * sweep, and the second must never be. So the writes that could bring a
+     * hostname back carry `removed_at IS NULL` in their predicates
+     * (`recordVerificationCheck`, `recordActivationAttempt`), and a removal is
+     * final for the row rather than a state it is nudged out of.
+     *
+     * It is also what `is_primary` cannot be read from. Removal clears the
+     * primary flag — see `municipality_domains_one_primary_idx` — so a
+     * decommissioned hostname can never be the address `tenantOrigin` composes
+     * a municipality's outward links from.
+     */
+    removedAt: timestamp("removed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
@@ -184,6 +219,15 @@ export const municipalityDomains = pgTable(
     // One primary hostname per tenant, for the same reason `hostname` is
     // unique: two would make "the tenant's canonical URL" ambiguous. Partial,
     // because the non-primary domains are unconstrained.
+    //
+    // **The backstop for a race, not the mechanism** (#141). A promotion
+    // demotes the incumbent and promotes the nominee in one transaction,
+    // ordered so this index is never transiently violated; what the index does
+    // is decide which of two concurrent promotions survives, by making the
+    // loser a unique violation the caller reports as a conflict rather than a
+    // 500. Zero primaries is legal and is what removing the primary leaves —
+    // partial indexes do not constrain the absent row, and nothing promotes a
+    // replacement on a municipality's behalf.
     uniqueIndex("municipality_domains_one_primary_idx")
       .on(table.municipalityId)
       .where(sql`${table.isPrimary}`),

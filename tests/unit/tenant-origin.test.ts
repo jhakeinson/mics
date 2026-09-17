@@ -5,6 +5,7 @@ import {
   platformInvitationLandingUrl,
   platformIssuedTenantOrigin,
   tenantOrigin,
+  type TenantAddresses,
 } from "@/lib/tenant/origin";
 
 /**
@@ -32,12 +33,28 @@ function request(init: Record<string, string>): Headers {
   return new Headers(init);
 }
 
+/**
+ * A municipality whose primary hostname is the one the request arrived on, and
+ * which answers on nothing else — the ordinary case, and the one every test
+ * written before #141 was implicitly about.
+ *
+ * `TenantAddresses` is resolved from `municipality_domains` by
+ * `resolveTenantAddresses` and handed in, which is what keeps this file able to
+ * state the origin rules without a database (CODING_STANDARDS 8.1). Stated as
+ * a literal here rather than imported from a fixture for the reason
+ * `tests/unit/domain-status-agreement.test.ts` writes its own table out: a test
+ * that read the producer would assert only that it equals itself.
+ */
+function primaryIs(hostname: string): TenantAddresses {
+  return { primaryHostname: hostname, servingHostnames: [hostname] };
+}
+
 describe("a request that arrived on the tenant's own hostname", () => {
   it("keeps the port it was served on, which no row records", () => {
     // The regression. `next dev` on port 3000, no proxy and so no
     // `x-forwarded-proto`: plain HTTP, on the port the invitee can actually
     // reach.
-    expect(tenantOrigin(TENANT, request({ host: "sanroque.localhost:3000" }))).toBe(
+    expect(tenantOrigin(TENANT, primaryIs(TENANT), request({ host: "sanroque.localhost:3000" }))).toBe(
       "http://sanroque.localhost:3000",
     );
   });
@@ -46,6 +63,7 @@ describe("a request that arrived on the tenant's own hostname", () => {
     expect(
       tenantOrigin(
         CUSTOM,
+        primaryIs(CUSTOM),
         request({ "x-forwarded-host": "sanroque.gov.ph", "x-forwarded-proto": "https" }),
       ),
     ).toBe("https://sanroque.gov.ph");
@@ -61,6 +79,7 @@ describe("a request that arrived on the tenant's own hostname", () => {
     expect(
       tenantOrigin(
         CUSTOM,
+        primaryIs(CUSTOM),
         request({
           host: "mics-abc123.vercel.app",
           "x-forwarded-host": "sanroque.gov.ph",
@@ -84,6 +103,7 @@ describe("a request that arrived on the tenant's own hostname", () => {
     expect(
       tenantOrigin(
         CUSTOM,
+        primaryIs(CUSTOM),
         request({ "x-forwarded-host": "sanroque.gov.ph", "x-forwarded-proto": proto }),
       ),
     ).toBe(expected);
@@ -96,6 +116,7 @@ describe("a request that arrived on the tenant's own hostname", () => {
     expect(
       tenantOrigin(
         CUSTOM,
+        primaryIs(CUSTOM),
         request({ "x-forwarded-host": "sanroque.gov.ph", "x-forwarded-proto": "javascript" }),
       ),
     ).toBe("http://sanroque.gov.ph");
@@ -105,6 +126,7 @@ describe("a request that arrived on the tenant's own hostname", () => {
     expect(
       tenantOrigin(
         CUSTOM,
+        primaryIs(CUSTOM),
         request({ "x-forwarded-host": "sanroque.gov.ph", "x-forwarded-proto": "https" }),
       ),
     ).toBe("https://sanroque.gov.ph");
@@ -114,7 +136,7 @@ describe("a request that arrived on the tenant's own hostname", () => {
   it.each(["SanRoque.localhost:3000", "sanroque.localhost.:3000"])(
     "matches %o the way the tenant lookup does",
     (host) => {
-      expect(tenantOrigin(TENANT, request({ host }))).toBe("http://sanroque.localhost:3000");
+      expect(tenantOrigin(TENANT, primaryIs(TENANT), request({ host }))).toBe("http://sanroque.localhost:3000");
     },
   );
 });
@@ -131,24 +153,24 @@ describe("a request that arrived somewhere else", () => {
     "examplecity.localhost:3000",
     "sanroque.localhost.attacker.example.com",
   ])("falls back to the tenant's own https origin from %o", (host) => {
-    expect(tenantOrigin(TENANT, request({ host }))).toBe(`https://${TENANT}`);
+    expect(tenantOrigin(TENANT, primaryIs(TENANT), request({ host }))).toBe(`https://${TENANT}`);
   });
 
   /** A request with no host header at all is a sentinel case, not a 500. */
   it("falls back when no host header names anything", () => {
-    expect(tenantOrigin(TENANT, request({}))).toBe(`https://${TENANT}`);
+    expect(tenantOrigin(TENANT, primaryIs(TENANT), request({}))).toBe(`https://${TENANT}`);
   });
 
   it.each(["", "not a host", "sanroque.localhost:not-a-port"])(
     "falls back from %o",
     (host) => {
-      expect(tenantOrigin(TENANT, request({ host }))).toBe(`https://${TENANT}`);
+      expect(tenantOrigin(TENANT, primaryIs(TENANT), request({ host }))).toBe(`https://${TENANT}`);
     },
   );
 
   /** A port on the Host header cannot smuggle a different destination in. */
   it("never returns an origin whose host is not the tenant's", () => {
-    const origin = tenantOrigin(TENANT, request({ host: "evil.test:3000" }));
+    const origin = tenantOrigin(TENANT, primaryIs(TENANT), request({ host: "evil.test:3000" }));
 
     expect(new URL(origin).hostname).toBe(TENANT);
   });
@@ -162,9 +184,121 @@ describe("a request that arrived somewhere else", () => {
     expect(
       tenantOrigin(
         TENANT,
+        primaryIs(TENANT),
         request({ host: "sanroque.localhost:3000", "x-forwarded-host": "evil.test" }),
       ),
     ).toBe(`https://${TENANT}`);
+  });
+});
+
+/**
+ * #141, criteria 5 and 6 — the pair that cannot both be read literally.
+ *
+ * Criterion 5 makes the host the municipality's *primary* hostname; criterion 6
+ * keeps the scheme and the port coming from the request "only when it arrived
+ * on that same hostname". Composed literally the gate compares the inbound
+ * hostname against the primary, so the case criterion 5 exists to serve — a
+ * request on a non-primary address — loses its scheme and port and becomes
+ * `https://sanroque.localhost`: #65's dead link, reintroduced. Criterion 5 is
+ * the argued one and wins on host selection; criterion 6's real content is
+ * that #65 stays fixed, and what replaces its equality gate is membership of
+ * the *municipality's* hostnames. `tenantOrigin`'s docblock argues it out.
+ *
+ * These are the tests that say so.
+ */
+describe("a municipality whose primary is not the hostname it was reached on", () => {
+  const BOTH: TenantAddresses = {
+    primaryHostname: CUSTOM,
+    servingHostnames: [CUSTOM, TENANT],
+  };
+
+  it("composes the origin from the primary hostname, not the one that arrived", () => {
+    // Criterion 5. The administrator is working on the platform subdomain; the
+    // invitation still names the address the municipality calls theirs.
+    expect(tenantOrigin(TENANT, BOTH, request({ host: "sanroque.gov.ph" }))).toBe(
+      "http://sanroque.gov.ph",
+    );
+  });
+
+  it("takes the scheme and the port from a request on any of its own hostnames", () => {
+    // The whole of the resolution. The request arrived on the platform
+    // subdomain on port 3000; the host is the primary and the port is the
+    // deployment's, because one process behind one proxy answers for both.
+    expect(
+      tenantOrigin(TENANT, BOTH, request({ host: "sanroque.localhost:3000" })),
+    ).toBe("http://sanroque.gov.ph:3000");
+  });
+
+  /**
+   * The gate that replaced the equality one, doing the job the equality one
+   * did. A hostname that is not this municipality's contributes nothing, so a
+   * forged `Host` still cannot bend the scheme or smuggle a port — and the host
+   * was never the caller's to begin with.
+   */
+  it.each(["attacker.example.com", "examplecity.localhost:3000", "localhost:3000"])(
+    "refuses a scheme and port from %o, which is not one of this tenant's",
+    (host) => {
+      expect(tenantOrigin(TENANT, BOTH, request({ host }))).toBe(`https://${CUSTOM}`);
+    },
+  );
+
+  /**
+   * Criterion 6, kept where it counts: #65's exact scenario, unchanged by any
+   * of the above. `sanroque.localhost` is both the hostname the request arrived
+   * on and the municipality's primary, `next dev` speaks plain HTTP on 3052,
+   * and the invitee gets a link that actually resolves.
+   */
+  it("still fixes #65 when the primary is the hostname the request arrived on", () => {
+    expect(
+      invitationLandingUrl(
+        TENANT,
+        primaryIs(TENANT),
+        request({ host: "sanroque.localhost:3052" }),
+      ),
+    ).toBe("http://sanroque.localhost:3052/sign-up");
+  });
+
+  /** The membership test is `normalizeHostname`'s, as the equality one was. */
+  it.each(["SanRoque.localhost:3000", "sanroque.localhost.:3000"])(
+    "matches %o against the tenant's hostnames the way the lookup does",
+    (host) => {
+      expect(tenantOrigin(TENANT, BOTH, request({ host }))).toBe(
+        "http://sanroque.gov.ph:3000",
+      );
+    },
+  );
+});
+
+/**
+ * A municipality with no primary at all, which is legal and reachable: removing
+ * the primary domain clears the flag, and nothing promotes a replacement on the
+ * municipality's behalf (`removeTenantDomain`). Untested, it would first be
+ * discovered in production by an invitation with no address in it.
+ */
+describe("a municipality that has no primary hostname", () => {
+  const NONE: TenantAddresses = {
+    primaryHostname: null,
+    servingHostnames: [TENANT],
+  };
+
+  it("falls back to the hostname the request arrived on, scheme and port intact", () => {
+    // Which is what this function did before #141 — the conservative answer,
+    // and still a hostname a verified row produced.
+    expect(
+      tenantOrigin(TENANT, NONE, request({ host: "sanroque.localhost:3000" })),
+    ).toBe("http://sanroque.localhost:3000");
+  });
+
+  it("still refuses a host that is not this tenant's", () => {
+    expect(tenantOrigin(TENANT, NONE, request({ host: "attacker.example.com" }))).toBe(
+      `https://${TENANT}`,
+    );
+  });
+
+  it("sends an invitee to a page that can sign them up", () => {
+    expect(
+      invitationLandingUrl(TENANT, NONE, request({ host: "sanroque.localhost:3000" })),
+    ).toBe("http://sanroque.localhost:3000/sign-up");
   });
 });
 
@@ -176,7 +310,7 @@ describe("where the invitation actually sends somebody", () => {
    * bar and the invitation stayed pending (#65).
    */
   it("is the tenant's sign-up page, not its front door", () => {
-    expect(invitationLandingUrl(TENANT, request({ host: "sanroque.localhost:3000" }))).toBe(
+    expect(invitationLandingUrl(TENANT, primaryIs(TENANT), request({ host: "sanroque.localhost:3000" }))).toBe(
       "http://sanroque.localhost:3000/sign-up",
     );
   });
@@ -185,6 +319,7 @@ describe("where the invitation actually sends somebody", () => {
     expect(
       invitationLandingUrl(
         CUSTOM,
+        primaryIs(CUSTOM),
         request({ "x-forwarded-host": "sanroque.gov.ph", "x-forwarded-proto": "https" }),
       ),
     ).toBe("https://sanroque.gov.ph/sign-up");
@@ -193,7 +328,7 @@ describe("where the invitation actually sends somebody", () => {
   it("falls back to the tenant's own origin, still on the sign-up page", () => {
     // A request that arrived somewhere else contributes nothing, and the
     // invitee still has to land somewhere that can sign them up.
-    expect(invitationLandingUrl(TENANT, request({ host: "evil.test" }))).toBe(
+    expect(invitationLandingUrl(TENANT, primaryIs(TENANT), request({ host: "evil.test" }))).toBe(
       `https://${TENANT}/sign-up`,
     );
   });
