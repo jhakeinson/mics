@@ -15,6 +15,7 @@ import {
   barangays,
   featureFlags,
   municipalities,
+  municipalityDomains,
   pendingInvitations,
   systemSettings,
   users,
@@ -202,8 +203,16 @@ vi.mock("@clerk/nextjs/server", async (importOriginal) => {
             role: params.role,
             status: "pending" as const,
             redirectUrl: params.redirectUrl,
-            // Clerk sends milliseconds since the epoch.
-            expiresAt: Date.parse("2026-10-10T00:00:00.000Z"),
+            // Clerk sends milliseconds since the epoch, and the value has to be
+            // **relative to now** rather than a fixed date. `inviteUser` prunes this
+            // municipality's expired rows in the same transaction that writes the
+            // invitation (ADR-0017), against the real clock — so a hardcoded expiry
+            // becomes a row that is written and immediately pruned the moment that
+            // date passes, and every assertion about the pending row starts failing
+            // on a day nobody changed any code. A literal "2026-10-10" did exactly
+            // that. Clerk itself always issues an invitation that expires in the
+            // future, so this is also the more faithful stand-in.
+            expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
           };
 
           clerk.invitations.push(issued);
@@ -479,6 +488,69 @@ describe("inviting a colleague instead of creating one (§56.1)", () => {
       // link is the whole of the invitation as far as the invitee is
       // concerned: one naming an origin nothing serves, or a page that mounts
       // no sign-up form, is an invitation that cannot be accepted (#65).
+      redirectUrl: `http://${SAN_ROQUE_HOST}/sign-up`,
+    });
+  });
+
+  /**
+   * #141, criterion 5: the invitation names the municipality's **primary**
+   * hostname, not the one the request arrived on.
+   *
+   * §56.1's invitation is the one thing MICS sends that carries a whole URL, so
+   * it is where "primary stops being an inert flag" becomes observable. The
+   * administrator is working on the platform subdomain; their colleague is sent
+   * to the address the municipality calls theirs.
+   *
+   * And the scheme and the port still come from the request, because it arrived
+   * on one of *this municipality's* hostnames — which is the resolution of
+   * criteria 5 and 6, argued on `tenantOrigin`. Without it this link would read
+   * `https://mis.sanroque.gov.ph`, portless and over TLS nothing local speaks:
+   * #65's dead invitation, reintroduced by the ticket that forbade it.
+   */
+  it("sends the invitee to the municipality's primary hostname, not the one it was reached on", async () => {
+    await asSanRoqueAdmin();
+
+    await db
+      .update(municipalityDomains)
+      .set({ isPrimary: false })
+      .where(eq(municipalityDomains.municipalityId, sanRoqueId));
+    await db.insert(municipalityDomains).values({
+      municipalityId: sanRoqueId,
+      hostname: "mis.sanroque.gov.ph",
+      domainType: "CUSTOM_DOMAIN",
+      status: "ACTIVE",
+      isVerified: true,
+      isActive: true,
+      isPrimary: true,
+      verifiedAt: new Date(),
+      verificationToken: "mics-verify-0123456789abcdef",
+    });
+
+    const response = await invite(inviteInput());
+
+    expect(response.status).toBe(201);
+    expect(pendingFor(SAN_ROQUE_ORG)[0]).toMatchObject({
+      redirectUrl: "http://mis.sanroque.gov.ph:3000/sign-up",
+    });
+  });
+
+  /**
+   * And the fallback, which removal makes reachable: a municipality with no
+   * primary at all. The invitation is still built from a hostname a verified
+   * row produced — the one this request arrived on — rather than from nothing.
+   */
+  it("falls back to the hostname the request arrived on when there is no primary", async () => {
+    await asSanRoqueAdmin();
+
+    await db
+      .update(municipalityDomains)
+      .set({ isPrimary: false })
+      .where(eq(municipalityDomains.municipalityId, sanRoqueId));
+
+    const response = await invite(inviteInput());
+
+    expect(response.status).toBe(201);
+    expect(pendingFor(SAN_ROQUE_ORG)[0]).toMatchObject({
       redirectUrl: `http://${SAN_ROQUE_HOST}/sign-up`,
     });
   });

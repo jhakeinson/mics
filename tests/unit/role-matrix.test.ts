@@ -294,3 +294,40 @@ describe("the matrix through the check that reads it", () => {
     }
   });
 });
+
+/**
+ * Ticket #137's first acceptance criterion, second half: "a municipal
+ * administrator's session carries them".
+ *
+ * The five `org:domain:*` keys are already in the enumeration above, which is
+ * what makes them part of the matrix at all; this is the question asked
+ * directly, because #137's routes refuse everybody if the answer is no and a
+ * reader of that ticket should find the assertion rather than have to infer it
+ * from a thirty-entry list.
+ *
+ * The *instance* half of the criterion is not a test's to answer and was
+ * verified against the Clerk dev instance instead: `pnpm clerk:roles:check`
+ * reports `dev: already matches the matrix; nothing to do`, and ADR-0014 makes
+ * this file the authority the instance is reconciled to rather than the record
+ * of what it happens to grant.
+ */
+describe("the domain permissions (§21.3, #137)", () => {
+  const DOMAIN_PERMISSIONS = [
+    "org:domain:read",
+    "org:domain:create",
+    "org:domain:verify",
+    "org:domain:update",
+    "org:domain:remove",
+  ] as const;
+
+  it.each(DOMAIN_PERMISSIONS)("puts %s in a municipal administrator's session", (permission) => {
+    expect(permissionsForRole("org:municipal_admin").has(permission)).toBe(true);
+  });
+
+  it.each(DOMAIN_PERMISSIONS)("gives %s to no other role", (permission) => {
+    // Story 14: where a tenant is served is not an ordinary employee's to
+    // change, and a barangay's staff have no say in the municipality's address
+    // at all.
+    expect(rolesHolding(permission)).toEqual(["org:municipal_admin"]);
+  });
+});

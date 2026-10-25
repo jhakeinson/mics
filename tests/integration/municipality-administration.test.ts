@@ -400,6 +400,8 @@ describe("archiving a municipality (§21.4, CODING_STANDARDS 4.5)", () => {
       isPrimary: true,
       isVerified: true,
       isActive: true,
+      // `status` has no column default (#137); a verified, serving row is ACTIVE.
+      status: "ACTIVE",
     });
 
     const municipalitiesBefore = await db.select().from(municipalities);
@@ -430,6 +432,8 @@ describe("archiving a municipality (§21.4, CODING_STANDARDS 4.5)", () => {
       isPrimary: true,
       isVerified: true,
       isActive: true,
+      // `status` has no column default (#137); a verified, serving row is ACTIVE.
+      status: "ACTIVE",
     });
 
     // Active, verified and primary — the hostname served the tenant a moment

@@ -1,0 +1,16 @@
+-- PRD §12, §87; ticket #141: when a municipality retired an address.
+--
+-- One nullable column, no backfill and no new status value. Removal
+-- deactivates rather than deletes (criterion 10: the row and its audit history
+-- stay readable), so what stops a removed hostname resolving is `is_active`
+-- going false — the column tenant resolution already reads. That leaves a
+-- removed domain's two booleans identical to a domain the host refused to
+-- serve (#139), and the two must not be treated alike: the second is retried
+-- by the next press and by #140's sweep, and the first must never be. This
+-- column is what tells them apart, and it is in the predicate of every write
+-- that could bring a hostname back.
+--
+-- NULL for every existing row is the honest answer rather than a default's
+-- convenience: nothing has been removed, because before this migration nothing
+-- could be.
+ALTER TABLE "municipality_domains" ADD COLUMN "removed_at" timestamp with time zone;

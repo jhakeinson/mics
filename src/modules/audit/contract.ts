@@ -111,6 +111,15 @@ export const AUDIT_ACTIONS = [
   "user_invitation.scope_dropped",
   "branding.updated",
   "municipality_domain.assigned",
+  "municipality_domain.registered",
+  "municipality_domain.verified",
+  "municipality_domain.verification_failed",
+  "municipality_domain.activated",
+  "municipality_domain.activation_failed",
+  "municipality_domain.made_primary",
+  "municipality_domain.removed",
+  "municipality_domain.verification_abandoned",
+  "municipality_domain.activation_abandoned",
   "feature_flag.created",
   "feature_flag.updated",
   "feature_flag.enabled",
@@ -184,6 +193,13 @@ export type AuditFieldKind =
   | { readonly kind: "IDENTIFIER" }
   /** A calendar day, stored as `YYYY-MM-DD` and read as a date (§39, #75). */
   | { readonly kind: "DATE" }
+  /**
+   * An *instant*, stored as a timestamp and printed in the municipality's own
+   * zone — distinct from `DATE`, which truncates to the calendar day it is
+   * given and would report a 01:00 Manila verification as the previous day
+   * (#138).
+   */
+  | { readonly kind: "TIMESTAMP" }
   /**
    * A flag, with the words each side of it means. "true"/"false" is the
    * column's vocabulary; "On file"/"None on file" is the reader's.
@@ -412,6 +428,77 @@ const DOMAIN_TYPE_VALUES = {
   CUSTOM_DOMAIN: "Custom domain",
 } as const satisfies Record<string, string>;
 
+/**
+ * §87's onboarding lifecycle, as `municipality_domains.status` spells it
+ * (#137), with #140's two give-up states.
+ *
+ * The give-up labels say who stopped rather than what is wrong, because that is
+ * the fact the status carries that the reason column does not: the domain is
+ * exactly as pending, or exactly as dark, as it was — what changed is that
+ * nothing is going to check it again unless somebody asks.
+ */
+const DOMAIN_STATUS_VALUES = {
+  PENDING_VERIFICATION: "Awaiting DNS verification",
+  VERIFIED: "Verified, not yet serving",
+  ACTIVE: "Serving",
+  VERIFICATION_ABANDONED: "Verification given up on",
+  ACTIVATION_ABANDONED: "Verified; activation given up on",
+} as const satisfies Record<string, string>;
+
+/**
+ * Why a DNS check did not prove a domain (#138).
+ *
+ * Declared *here* and imported by the domains module, rather than restated on
+ * both sides the way `DOMAIN_STATUS_VALUES` above restates the status enum.
+ * The direction matters: this file is read by the browser and may not import
+ * from a module that carries repositories (CODING_STANDARDS 6.6), but the
+ * dependency the other way is already there — `verification.ts` imports
+ * `writeAuditLog` from this module — so the vocabulary lives at the end every
+ * side can reach.
+ *
+ * That is what makes drift impossible rather than merely tested for.
+ * `VerificationFailureReason` is `keyof typeof` this object, so #140's fifth
+ * reason does not typecheck until it has a label here — where the alternative
+ * was a second list and a test that does not in fact watch it, since
+ * `audit-presentation-coverage` scans for action constants and entity types
+ * and never looks at a field's vocabulary (see the note on
+ * `AUDIT_ENTITIES`). An unlabelled key is dropped from the rendered entry
+ * silently, which is exactly the failure a type is better at catching.
+ */
+export const DOMAIN_VERIFICATION_FAILURE_VALUES = {
+  NO_DNS_RECORD: "No record found at that name yet",
+  NO_TXT_RECORD: "The name exists but publishes no TXT record",
+  TOKEN_MISMATCH: "A TXT record is published, but not this domain's token",
+  LOOKUP_FAILED: "The check could not be performed",
+} as const satisfies Record<string, string>;
+
+/**
+ * Why an activation did not leave a domain serving (#139).
+ *
+ * Declared here for the reason `DOMAIN_VERIFICATION_FAILURE_VALUES` is, and
+ * read the same way round: `ActivationFailureReason` in
+ * `@/modules/domains/provider` is `keyof typeof` this object, so a fifth reason
+ * does not typecheck until an auditor has a label for it.
+ *
+ * **Distinct from a verification failure, which is the point of the column.**
+ * A verification failure is a statement about the `_vercel` TXT record — our
+ * own proof that the zone is the municipality's. Every reason here is a
+ * statement about the *host*: whether it could be reached at all, and if it
+ * could, what it said about serving this hostname. A domain can carry one of
+ * each, and they ask the administrator for different things.
+ *
+ * `PROVIDER_UNAVAILABLE` is the one that is not the provider's opinion — we
+ * never got one — and is the only retryable member; the rest are the provider
+ * having answered no. `PROVIDER_REJECTION_REASONS` is that partition, exported
+ * beside the type rather than restated by each reader.
+ */
+export const DOMAIN_ACTIVATION_FAILURE_VALUES = {
+  PROVIDER_UNAVAILABLE: "The hosting provider could not be reached",
+  OWNED_ELSEWHERE: "Another account at the hosting provider holds this domain",
+  MISCONFIGURED_DNS: "The hostname does not resolve to the hosting provider",
+  PROVIDER_REFUSED: "The hosting provider refused this hostname",
+} as const satisfies Record<string, string>;
+
 /** Why an invitation's chosen barangay was not applied on acceptance (§56.1). */
 const SCOPE_DROP_REASON_VALUES = {
   BARANGAY_INACTIVE: "The chosen barangay was no longer active",
@@ -504,6 +591,7 @@ const TEXT = { kind: "TEXT" } as const satisfies AuditFieldKind;
 const NUMBER = { kind: "NUMBER" } as const satisfies AuditFieldKind;
 const IDENTIFIER = { kind: "IDENTIFIER" } as const satisfies AuditFieldKind;
 const DATE = { kind: "DATE" } as const satisfies AuditFieldKind;
+const TIMESTAMP = { kind: "TIMESTAMP" } as const satisfies AuditFieldKind;
 const WITHHELD = { kind: "WITHHELD" } as const satisfies AuditFieldKind;
 
 const booleanField = (whenTrue: string, whenFalse: string): AuditFieldKind => ({
@@ -717,6 +805,59 @@ export const AUDIT_ENTITIES: {
       },
       isVerified: { label: "Verified", kind: booleanField("Verified", "Not verified") },
       isActive: { label: "Serving", kind: booleanField("Serving", "Not serving") },
+      status: { label: "Onboarding status", kind: enumField(DOMAIN_STATUS_VALUES) },
+      /** When DNS proved the zone was the municipality's (#138). */
+      verifiedAt: { label: "Verified on", kind: TIMESTAMP },
+      /**
+       * Why the last check did not prove it — the one refusal reason in this
+       * phase that *is* the reader's to see, because it is a fact about their
+       * own zone rather than a rule of ours (see `VerificationFailureReason`).
+       */
+      verificationFailureReason: {
+        label: "Reason",
+        kind: enumField(DOMAIN_VERIFICATION_FAILURE_VALUES),
+      },
+      /**
+       * How many checks have run. On the trail because it is what makes two
+       * identical failures two legible entries rather than one repeated with
+       * an empty diff, and because it is the count #140's give-up is bounded
+       * by.
+       */
+      verificationAttempts: { label: "Checks run", kind: NUMBER },
+      /**
+       * When the scheduled re-check stopped trying (#140, criterion 6). On the
+       * trail because it is the one transition in this phase that nobody asked
+       * for: an administrator reading their history has to be able to see that
+       * the platform stopped on its own, and when, or the domain simply appears
+       * to have gone quiet.
+       */
+      verificationGivenUpAt: { label: "Given up on", kind: TIMESTAMP },
+      /**
+       * How many provider registrations have been attempted (#140) — the
+       * activation half of `verificationAttempts`, and the count the activation
+       * give-up is bounded by.
+       */
+      activationAttempts: { label: "Registrations attempted", kind: NUMBER },
+      /**
+       * Why the host is not serving the domain yet (#139) — the other half of
+       * the story `verificationFailureReason` tells, and never the same fact.
+       * On the trail because "the DNS was proved and the domain still went
+       * dark" is exactly the sequence an auditor and an operator need to be
+       * able to read off one entry.
+       */
+      activationFailureReason: {
+        label: "Host's answer",
+        kind: enumField(DOMAIN_ACTIVATION_FAILURE_VALUES),
+      },
+      /**
+       * When the municipality retired the address (#141).
+       *
+       * On the trail because it is the column that distinguishes a removal from
+       * every other way a domain stops serving: `isActive` going false is what
+       * an activation failure does too, and an auditor reading "not serving"
+       * needs to know whether somebody decided that or a third party did.
+       */
+      removedAt: { label: "Removed on", kind: TIMESTAMP },
     },
   },
   feature_flag: {
@@ -1070,6 +1211,160 @@ export const AUDIT_ACTION_PRESENTATIONS: {
     summary: "A hostname was assigned to the municipality.",
     creation: true,
   },
+  /**
+   * The same table, written by the municipality itself rather than by the
+   * platform (#137, story 15).
+   *
+   * A second action rather than a reuse of `assigned`, because a reader of the
+   * trail is asking who decided: "assigned" is a super administrator giving a
+   * tenant an address (§21.4), and "registered" is the tenant claiming one. The
+   * row's `actor_role` distinguishes them too, but a label that says "Assigned"
+   * over a municipal administrator's own act would be the trail telling them
+   * something happened *to* them.
+   */
+  "municipality_domain.registered": {
+    action: "municipality_domain.registered",
+    entityType: "municipality_domain",
+    label: "Registered",
+    summary: "The municipality registered a hostname.",
+    creation: true,
+  },
+  /**
+   * The DNS proof landing (#138, story 15).
+   *
+   * `creation: false`: the row existed — the registration created it — and what
+   * this entry records is a column moving. #104 renders a creation with no
+   * before side, and a verification whose before side was hidden would not say
+   * the thing an auditor is reading it for, which is that the domain was
+   * *previously* unproven.
+   */
+  "municipality_domain.verified": {
+    action: "municipality_domain.verified",
+    entityType: "municipality_domain",
+    label: "Verified",
+    summary: "A DNS check proved the municipality controls this domain.",
+    creation: false,
+  },
+  /**
+   * And not landing, which is its own event rather than the same one with a
+   * different diff: an operator and an auditor both ask "how many times has
+   * this failed, and why", and §46's action filter is what answers it.
+   */
+  "municipality_domain.verification_failed": {
+    action: "municipality_domain.verification_failed",
+    entityType: "municipality_domain",
+    label: "Verification failed",
+    summary: "A DNS check did not prove this domain, and it stays unverified.",
+    creation: false,
+  },
+  /**
+   * The hostname starting to serve (#139, criterion 8).
+   *
+   * The entry #12's central rule is proven by: before it the hostname 404s,
+   * after it the hostname *is* the tenant. `creation: false` for the reason
+   * `verified` is — the row existed, and what this records is `is_active`
+   * moving, which is half of what tenant resolution reads.
+   */
+  "municipality_domain.activated": {
+    action: "municipality_domain.activated",
+    entityType: "municipality_domain",
+    label: "Activated",
+    summary: "The domain was registered with the host and now serves the municipality.",
+    creation: false,
+  },
+  /**
+   * And not starting, which is its own event for the reason
+   * `verification_failed` is: an operator asks how many times the host has
+   * refused and why, and §46's action filter is what answers it.
+   *
+   * Deliberately not folded into `verification_failed`. A domain here is
+   * *proven* — its DNS is right and our check passed — and telling an
+   * administrator their verification failed when it did not is how they spend a
+   * day re-reading a TXT record that was never the problem.
+   */
+  "municipality_domain.activation_failed": {
+    action: "municipality_domain.activation_failed",
+    entityType: "municipality_domain",
+    label: "Activation failed",
+    summary: "The domain is verified, but the host is not serving it yet.",
+    creation: false,
+  },
+  /**
+   * A municipality naming its canonical address (#141, criterion 12).
+   *
+   * `creation: false`: the row existed, and what this records is `is_primary`
+   * moving. One entry for the whole decision rather than a pair — a promotion
+   * demotes an incumbent in the same transaction, and a reader asking "which
+   * address is theirs, and since when" should not have to reconstruct it from
+   * two rows. §46's timeline already puts the previous primary's own entry
+   * before this one.
+   */
+  "municipality_domain.made_primary": {
+    action: "municipality_domain.made_primary",
+    entityType: "municipality_domain",
+    label: "Made primary",
+    summary: "This hostname became the municipality's primary address.",
+    creation: false,
+  },
+  /**
+   * An address retired (#141, criteria 10 and 12).
+   *
+   * **The entry an auditor reads a change of address from**, which is why
+   * removal deactivates rather than deletes: the row survives, so this entry
+   * and every earlier one about the same hostname can still be resolved to a
+   * name by `subjects.ts` instead of rendering as a bare uuid.
+   *
+   * `creation: false`, and deliberately not paired with a "restored" action.
+   * Nothing in this phase brings a removed domain back — the lifecycle writes
+   * carry `removed_at IS NULL` in their predicates — so an action for it would
+   * be a label for a state no writer can produce.
+   */
+  "municipality_domain.removed": {
+    action: "municipality_domain.removed",
+    entityType: "municipality_domain",
+    label: "Removed",
+    summary: "The municipality retired this hostname, and it no longer resolves.",
+    creation: false,
+  },
+  /**
+   * The schedule stopping (#140, criterion 10).
+   *
+   * Its own action rather than a last `verification_failed`, because it answers
+   * a different question. Every `verification_failed` entry says the record was
+   * not there *this time*; this one says nobody will look again — which is the
+   * entry an administrator wondering why their onboarding went silent is
+   * reading the trail for, and the one an operator diagnosing a dead
+   * onboarding filters §46 for.
+   *
+   * Written with a null actor and the recorded role `scheduled_job` (§46): no
+   * session decided it, and the trail says so rather than attributing the
+   * platform's own timeout to whoever happened to press the button last.
+   */
+  "municipality_domain.verification_abandoned": {
+    action: "municipality_domain.verification_abandoned",
+    entityType: "municipality_domain",
+    label: "Verification given up on",
+    summary:
+      "The scheduled re-check stopped trying to prove this domain, and nothing will check it again until somebody asks.",
+    creation: false,
+  },
+  /**
+   * The same, for the half the host owns.
+   *
+   * Two actions rather than one carrying which half it was, for the reason
+   * `activation_failed` is not `verification_failed`: a domain here is
+   * *proven*, and an entry telling its administrator their verification was
+   * given up on would send them back to a TXT record that was never the
+   * problem.
+   */
+  "municipality_domain.activation_abandoned": {
+    action: "municipality_domain.activation_abandoned",
+    entityType: "municipality_domain",
+    label: "Activation given up on",
+    summary:
+      "The scheduled re-check stopped asking the host to serve this verified domain, and nothing will ask again until somebody does.",
+    creation: false,
+  },
   "feature_flag.created": {
     action: "feature_flag.created",
     entityType: "feature_flag",
@@ -1253,6 +1548,29 @@ export function auditActionSummary(action: string): string | null {
 const PLATFORM_ACTOR_ROLE = "super_admin";
 
 /**
+ * `audit_logs.actor_role`'s value for a transition no session decided (§46,
+ * #140).
+ *
+ * §46 asks an entry to name the actor and the role they held, and a background
+ * job has neither: `actor_id` is null — the column has always allowed it, for
+ * exactly this — and this is what stands in the role's place. It is a *role*
+ * rather than a fake actor deliberately, because the honest answer to "who did
+ * this" is "nobody", and inventing a user id to carry the capacity would put a
+ * name on the platform's own timeout.
+ *
+ * Exported, unlike `PLATFORM_ACTOR_ROLE` above, and for the reason
+ * `DOMAIN_VERIFICATION_FAILURE_VALUES` is: the module that writes it imports
+ * from this one already, so the writer and the label can be one constant
+ * instead of two strings that drift. The platform role cannot do the same only
+ * because its home imports Clerk's server SDK.
+ *
+ * `scheduled_job` rather than a per-job name, because what a reader of the
+ * trail needs from this column is the *capacity* — nothing was authorized, and
+ * no person is answerable — and which job it was is already the action.
+ */
+export const SCHEDULED_JOB_ACTOR_ROLE = "scheduled_job";
+
+/**
  * The capacity an entry recorded, in the reader's words (§46, §21.1, §21.2).
  *
  * The column is `text` and holds a snapshot rather than a reference (#103), so
@@ -1268,6 +1586,10 @@ const PLATFORM_ACTOR_ROLE = "super_admin";
  */
 export function auditActorRoleLabel(role: string): string {
   if (role === PLATFORM_ACTOR_ROLE) return "Platform Administrator";
+  // Labelled rather than left to the fallback below: `scheduled_job` shown raw
+  // reads as a username to somebody scanning a column of people's roles, and
+  // the one thing this entry has to say is that there was no person.
+  if (role === SCHEDULED_JOB_ACTOR_ROLE) return "Scheduled job";
 
   return Object.hasOwn(ROLE_VALUES, role) ? ROLE_VALUES[role as OrganizationRole] : role;
 }
@@ -1397,6 +1719,11 @@ function renderValue(kind: AuditFieldKind, value: unknown): RenderedValue {
     case "DATE":
       return { kind: "TEXT", text: calendarDayText(value) };
 
+    // The same formatting the entry's own `createdAt` gets, for the same
+    // reason: two times on one screen must be one calendar.
+    case "TIMESTAMP":
+      return { kind: "TEXT", text: instantText(value) };
+
     case "IDENTIFIER":
       return { kind: "IDENTIFIER", text: stringify(value) };
 
@@ -1472,6 +1799,22 @@ const ENTRY_TIME = new Intl.DateTimeFormat("en-PH", {
  * repository, or the ISO string a payload carries. */
 export function auditEntryTimeText(at: Date | string): string {
   return ENTRY_TIME.format(typeof at === "string" ? new Date(at) : at);
+}
+
+/**
+ * An instant as the trail prints it, in `Asia/Manila`.
+ *
+ * `verified_at` is a `timestamp`, not a `date`, so `calendarDayText` would
+ * take the leading `YYYY-MM-DD` off its UTC serialization and print a check
+ * that passed at 01:00 Manila as the day before (#138). An unparseable value
+ * is returned verbatim rather than as "Invalid Date", which is what every
+ * other renderer in this file does with a value it cannot read.
+ */
+function instantText(value: unknown): string {
+  const raw = stringify(value);
+  const at = new Date(raw);
+
+  return Number.isNaN(at.getTime()) ? raw : ENTRY_TIME.format(at);
 }
 
 /**

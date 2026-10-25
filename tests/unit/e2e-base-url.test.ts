@@ -20,6 +20,13 @@ describe("tenantBaseUrl", () => {
     expect(tenantBaseUrl("nowhere.localhost")).toBe("http://nowhere.localhost");
   });
 
+  it("serves a reserved .test custom domain over http (#142)", () => {
+    // RFC 2606's `.test` is never delegated, so a name under it reaches only
+    // the local server a resolver rule points it at — the seeded custom
+    // domain's case, which cannot be a `.localhost` name.
+    expect(tenantBaseUrl("portal.sanroque.test:3000")).toBe("http://portal.sanroque.test:3000");
+  });
+
   it("serves a tenant domain over https", () => {
     // A real municipality hostname is TLS-served, and a browser treats the two
     // origins as different for cookies and secure contexts.

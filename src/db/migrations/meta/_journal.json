@@ -148,6 +148,34 @@
       "when": 1789370810282,
       "tag": "0022_dashboard_aggregate_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1789580425824,
+      "tag": "0023_municipality_domain_status",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1789592298705,
+      "tag": "0024_municipality_domain_activation",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1789659635193,
+      "tag": "0025_municipality_domain_removal",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1792940699247,
+      "tag": "0026_municipality_domain_recheck",
+      "breakpoints": true
     }
   ]
 }

@@ -45,6 +45,9 @@ carries a numbered "What it needs" list, and the lists differ:
 | `audit-filters.spec.ts` | the same `super_admin` and the same `org:barangay_admin` — no fourth account. It registers a resident and then narrows §46's viewer by that actor and by the day, so it needs the one role holding both `org:resident:create` with a barangay scope and `org:audit:read` |
 | `dashboard.spec.ts` | the same `super_admin` *and* `org:municipal_admin` of **two** municipalities, **plus the `org:barangay_employee` above** (`E2E_BARANGAY_CLERK_USER_EMAIL`, mirrored **and carrying a `barangay_id`**) — no extra account, and **no hand-seeded residents**. `pnpm db:seed` writes none, so the file registers the register it asserts on: it posts that one account to two of the enabled municipality's **three active barangays** in turn through §56.1, registers a share in each, corrects one record, archives another, leaves the third barangay empty, and then deletes every record it wrote and puts the account back in the barangay it found it in. It switches **both** `dashboard` and `resident_registry` on for the enabled one (the figure links at §50's list, and a 404 there would read as a broken link), reads §48's figures as an ordinary member, and turns both back off. Since ticket 122 it also signs in **as that barangay employee** to read §49's composition — the same page, scoped to one barangay — so the account's mirror row has to name a barangay *at read time* and not only while the fixture is moving it: §22.1's scope is MICS's rather than Clerk's, and an unscoped actor reaches no rows, which renders the page's failure state and fails the spec as a locator timeout. `postingFor` refuses the run with that sentence rather than letting it read as an application fault. **Run it on its own** — it moves that account and toggles the tenant's capabilities, and `fullyParallel` would let another spec file see either mid-flight |
 
+| `custom-domain.spec.ts` | **no Clerk account at all** — only the seed (`pnpm db:seed`) and the resolver rule in `playwright.config.ts`. It does **not** skip: see [A tenant's custom domain](#4c-a-tenants-custom-domain-142) |
+| `domain-settings.spec.ts` | `E2E_CLERK_USER_EMAIL` only, naming an account that is **both** a `super_admin` **and** an `org:municipal_admin` of **San Roque** (the municipality that owns the seeded custom domain), **mirrored**. The same account `feature-flag-gating.spec.ts` uses satisfies it. It **skips** when the variable is unset |
+
 A spec added later will have its own list. The variables the harness reads are
 `clerkSessionConfig`'s, and a spec skips — rather than fails — when any is
 unset, which is why an unconfigured run looks like a green one.
@@ -172,6 +175,97 @@ terminal to avoid.
 why the token must not be a throwaway, and how to tell a bad signature from an
 absent secret. Only one checkout should run it at a time — two listeners on one
 inbox split the deliveries between them.
+
+## 4b. Custom domains need no provider credentials (#139)
+
+Nothing in the browser suite needs `VERCEL_API_TOKEN`, and nothing should be
+given one. Activation goes through a single injected boundary whose
+implementation is chosen by `selectDomainRegistrar`, and outside production a
+deployment with no credentials gets a provider that **activates the row without
+calling Vercel** and logs a `warn` saying so. That is what lets a worktree — and
+`.github/workflows/e2e.yml`, which builds the production output and reads no
+secret at all — exercise the whole path from registration to a hostname that
+serves its tenant.
+
+"Outside production" is `VERCEL_ENV`, not `NODE_ENV`: the latter is `production`
+for every `next start`, including the workflow's, and reading it would turn that
+run's first activation into a loud failure. Leave `VERCEL_ENV` blank and it
+reads as `development`.
+
+So a spec that activates a domain needs no new variable. What it does need is
+the DNS proof to pass first, which is a real TXT lookup at `_vercel.<hostname>`
+— so a browser journey that goes all the way to a serving hostname must use a
+hostname whose zone you actually control, or stop at the verified-and-dark
+state. There is no way to fake the lookup from outside the process.
+
+## 4c. A tenant's custom domain (#142)
+
+Two specs browse a municipality on a domain of its *own* rather than on a
+platform subdomain. That needs a hostname the browser can reach locally and the
+application classifies as `CUSTOM_DOMAIN`, and neither half is free:
+
+- **It cannot be a `.localhost` name.** `resolveHostname` classifies every name
+  under the root domain as `PLATFORM_SUBDOMAIN` (or `PLATFORM`, for a reserved
+  or multi-label slug), so `portal.sanroque.localhost` would never be the case
+  Phase 11 exists for.
+- **It must not go in `PLATFORM_HOSTNAMES`.** That list is §8.1's hostnames that
+  *are* the platform; a custom domain in it resolves as `PLATFORM` and serves no
+  tenant at all.
+
+So the hostname is **`portal.sanroque.test`** — under RFC 2606's reserved
+`.test`, which no registry delegates and nothing on the internet resolves — and
+it reaches this machine in three pieces:
+
+| Piece | Where | What it does |
+| --- | --- | --- |
+| The row | `DEMO_CUSTOM_DOMAIN` in `src/db/seed.ts`, written by `pnpm db:seed` | San Roque's `CUSTOM_DOMAIN`, seeded **`ACTIVE`** (`is_verified` and `is_active` both true, a `verified_at` and a token) beside `sanroque.localhost`. Not primary. Idempotent on the hostname, so a re-seed leaves an existing row alone |
+| The resolution | `--host-resolver-rules=MAP portal.sanroque.test 127.0.0.1` in `playwright.config.ts`'s Chromium launch arguments | Chromium resolves the name to loopback itself — no `/etc/hosts` entry, no root, the same on the nightly runner. It maps the host only; the **port is the run's own** (`withPlatformPort`), so each worktree reaches its own server |
+| The dev server's consent | `allowedDevOrigins: ["**.test"]` in `next.config.ts` | `next dev` refuses its HMR socket and dev resources to any origin but `**.localhost`; this lets it answer the `.test` name the same way. No effect on a production build |
+
+`tenantBaseUrl` serves `.test` over **http**, as it does `.localhost`: both are
+served by the local server, never by a TLS-terminating host.
+
+Why the row is seeded `ACTIVE` rather than driven there: the real path proves
+the zone with a TXT lookup at `_vercel.portal.sanroque.test`, and nobody can
+publish a record in a reserved zone — so no run could ever reach `ACTIVE`
+through it (see 4b). Activation itself still needs no Vercel credential.
+
+**To browse it by hand**, start a Chromium with the same rule and your
+worktree's port (from `PLATFORM_HOSTNAMES`):
+
+```bash
+chromium --host-resolver-rules="MAP portal.sanroque.test 127.0.0.1" \
+  http://portal.sanroque.test:<port>/
+```
+
+or add `127.0.0.1 portal.sanroque.test` to `/etc/hosts` if you would rather
+every browser resolved it.
+
+What each spec needs:
+
+- **`custom-domain.spec.ts`** — `pnpm db:migrate && pnpm db:seed`, nothing else.
+  It signs nobody in (the landing page and `/sign-in` are both public), so it
+  needs **no Clerk fixture user**, and it **does not skip**: a missing seed row
+  makes the custom domain answer the neutral 404 and the spec **fails**, which
+  is the honest result for the phase's central claim.
+- **`domain-settings.spec.ts`** — the seed, **plus** `E2E_CLERK_USER_EMAIL`
+  naming an account that is a `super_admin` **and** an `org:municipal_admin` of
+  San Roque, with a mirror row in the database `.env` names, and San Roque
+  linked to its organization (step 2). With the variable unset **every test in
+  it skips** — the nightly workflow's case, and a misconfigured local run's.
+  It registers a fresh `e2e-<random>.sanroque.test` per run (so the first
+  re-check always performs a lookup rather than meeting the minimum interval),
+  re-checks it, and removes it; the retained row lists under "Removed" on
+  `/settings/domains` afterwards, which is #141's retention and harmless.
+
+A worktree's dev database starts with an **empty users mirror**, so the
+municipal administrator has no row until a webhook writes one. Converge it for
+San Roque before the run:
+
+```bash
+pnpm db:mirror:check --municipality <san roque's id>
+pnpm db:mirror:reconcile --municipality <san roque's id>
+```
 
 ## 5. Set the variables, then run
 

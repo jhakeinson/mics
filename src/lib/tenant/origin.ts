@@ -14,21 +14,60 @@ import { normalizeHostname } from "./hostname";
  */
 
 /**
- * `tenantHostname`'s origin, taking the scheme and the port from the request's
- * headers only when the request already arrived on that hostname.
+ * The municipality's canonical origin: its **primary** hostname, taking the
+ * scheme and the port from the request when the request arrived on one of that
+ * same municipality's own hostnames (PRD §12; ticket #141, criteria 5 and 6).
  *
- * The host is never the client's. It is the hostname `currentTenant` resolved,
- * which came out of a verified `municipality_domains` row — so the redirect
- * target is always the tenant's own site whatever a `Host` header claimed
- * (CODING_STANDARDS 1.1, 2.3). What the request contributes is the scheme and
- * the port, which no row records and which differ between a developer's
- * `sanroque.localhost:3000` and a deployment's `https://sanroque.gov.ph`.
+ * The host is never the client's. It is a hostname that came out of a verified,
+ * active `municipality_domains` row — so the target is always the tenant's own
+ * site whatever a `Host` header claimed (CODING_STANDARDS 1.1, 2.3). What the
+ * request contributes is the scheme and the port, which no row records and
+ * which differ between a developer's `sanroque.localhost:3000` and a
+ * deployment's `https://sanroque.gov.ph`.
  *
- * Contributing them at all is gated on the request's own host matching, which
- * is what keeps the pair honest: a request that arrived somewhere else has no
- * standing to say which port this tenant answers on, so it falls back to
- * `https` and the default port — the only assumption a public deployment can
- * safely make.
+ * **Why the host is the primary and the gate is the municipality.** #141's two
+ * criteria about this function cannot both be read literally, and the
+ * resolution is recorded here rather than left in a pull request, because the
+ * code should not need the pull request to be understood. Criterion 5 says the
+ * host is the municipality's primary hostname; criterion 6 says the scheme and
+ * the port still come from the request "only when it arrived on that same
+ * hostname". Compose those literally and the gate compares the inbound hostname
+ * against the *primary* — so the moment a municipality's primary is not the
+ * hostname the request arrived on, which is precisely the case criterion 5
+ * exists to serve, the gate fails and the origin loses its scheme and port.
+ * Locally that is `https://sanroque.localhost`: no port, wrong scheme, nothing
+ * listening. It is #65's dead invitation link, reintroduced by the ticket that
+ * says #65 "must stay fixed, with a test that says so".
+ *
+ * Criterion 5 is *argued* — the "Primary stops being an inert flag" decision
+ * reasons it out and names §56.1's invitation as the one thing MICS sends that
+ * carries a whole URL — and criterion 6 is *asserted* in one line whose real
+ * content is that #65 stays fixed. So criterion 5 wins on host selection, and
+ * criterion 6 is honoured by what it was protecting rather than by its letter.
+ * The coordinator approved this reading before it was built.
+ *
+ * What replaces the equality gate is the argument `platformIssuedTenantOrigin`
+ * below already makes for dropping it: **the scheme and the port are properties
+ * of the deployment rather than of either hostname.** A municipality's several
+ * hostnames are one process behind one proxy, so the port a request arrived on
+ * is the port this tenant answers on and the scheme the proxy declared is the
+ * scheme it terminated — whichever of that municipality's addresses the request
+ * came in on. A request that arrived on *another* tenant's hostname, or on a
+ * forged one, is still refused and still falls back to `https://<primary>` with
+ * no port, which is the only assumption a public deployment can safely make.
+ *
+ * The set matched against is `addresses.servingHostnames`, which
+ * `resolveTenantAddresses` filters to `is_verified AND is_active` — the
+ * resolver's own two columns. A hostname somebody merely registered is a string
+ * they typed and contributes nothing.
+ *
+ * **A municipality with no primary falls back to `tenantHostname`**, the
+ * hostname this request actually resolved through, which is what this function
+ * did before #141. That state is legal and reachable: removing the primary
+ * domain clears the flag and nothing promotes a replacement on the
+ * municipality's behalf (`removeTenantDomain` says why). The fallback keeps the
+ * scheme and the port, because the request did arrive on one of this tenant's
+ * hostnames — it arrived on that one.
  *
  * **Headers and not `request.url`.** This took `request.url` until #65 found
  * the invitation emailing a dead link: Next builds that URL from the host the
@@ -75,14 +114,54 @@ function forwardedScheme(headers: Headers): string {
   return declared;
 }
 
-export function tenantOrigin(tenantHostname: string, headers: Headers): string {
+/**
+ * The addresses a municipality is reachable at, as `tenantOrigin` needs them.
+ *
+ * Structurally `TenantAddresses` from `@/modules/domains`, and deliberately not
+ * an import of it: this file is pure and database-free (CODING_STANDARDS 8.1),
+ * and naming a module that reads `municipality_domains` would be the first step
+ * towards reading it here. The repository resolves the pair at a call site that
+ * already holds a tenant, and hands it in.
+ */
+export type TenantAddresses = {
+  /** The municipality's canonical hostname, or null when it has none. */
+  readonly primaryHostname: string | null;
+  /**
+   * Every hostname this municipality currently answers on — verified and
+   * active, the two columns `findTenantByHostname` filters on. This is what
+   * licenses a request to contribute its scheme and port; see above.
+   */
+  readonly servingHostnames: readonly string[];
+};
+
+export function tenantOrigin(
+  tenantHostname: string,
+  addresses: TenantAddresses,
+  headers: Headers,
+): string {
+  const host = addresses.primaryHostname ?? tenantHostname;
   const inbound = inboundHostname(headers);
 
-  if (inbound === null || normalizeHostname(inbound) !== tenantHostname) {
-    return `https://${tenantHostname}`;
+  if (inbound === null) {
+    return `https://${host}`;
   }
 
-  return composeOrigin(tenantHostname, inbound, headers);
+  // Null for a header that is not a usable hostname, which contributes nothing
+  // and matches nothing (CODING_STANDARDS 2.1).
+  const normalized = normalizeHostname(inbound);
+  // `tenantHostname` is in the set by construction — the request resolved to
+  // this tenant through it, which required it to be verified and active — and
+  // is named anyway rather than relied upon, so a caller that passed an empty
+  // list still gets the pre-#141 behaviour for the hostname it was serving.
+  const belongsToTenant =
+    normalized !== null &&
+    (normalized === tenantHostname || addresses.servingHostnames.includes(normalized));
+
+  if (!belongsToTenant) {
+    return `https://${host}`;
+  }
+
+  return composeOrigin(host, inbound, headers);
 }
 
 /**
@@ -112,6 +191,14 @@ export function tenantOrigin(tenantHostname: string, headers: Headers): string {
  * The host is still never the caller's: it is `tenantHostname`, which came out
  * of a verified `municipality_domains` row, and the inbound value contributes
  * nothing but a port number (CODING_STANDARDS 1.1, 2.3).
+ *
+ * **#141's criterion 5 already holds here and needed no change.** This one is
+ * handed a hostname by `findInvitableMunicipality`, which picks among the
+ * municipality's active, verified rows *primary first* — so a platform-issued
+ * invitation has named the primary since #68. It takes no `TenantAddresses`
+ * because it has no gate to widen: it takes the scheme and the port from any
+ * inbound hostname, for the reason argued above, so there is no set to check
+ * membership of.
  *
  * That the port and the scheme are taken unguarded is the one thing this gives
  * up, and it is worth saying plainly. `tenantOrigin`'s host match is what
@@ -189,8 +276,12 @@ function composeOrigin(
  */
 const SIGN_UP_PATH = "/sign-up";
 
-export function invitationLandingUrl(tenantHostname: string, headers: Headers): string {
-  return `${tenantOrigin(tenantHostname, headers)}${SIGN_UP_PATH}`;
+export function invitationLandingUrl(
+  tenantHostname: string,
+  addresses: TenantAddresses,
+  headers: Headers,
+): string {
+  return `${tenantOrigin(tenantHostname, addresses, headers)}${SIGN_UP_PATH}`;
 }
 
 /**

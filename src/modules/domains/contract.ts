@@ -35,3 +35,33 @@ export const assignPlatformSubdomainInput = z.object({
 });
 
 export type AssignPlatformSubdomainInput = z.infer<typeof assignPlatformSubdomainInput>;
+
+/**
+ * What a municipal administrator supplies to register their own hostname (PRD
+ * §8.3, §12, §87; ticket #137, story 1).
+ *
+ * The same one field, and deliberately the same shape: the browser still has no
+ * business holding the deployment's hostname configuration, so the form catches
+ * an empty or absurd value and `resolveHostnameClaim` decides the rest on the
+ * server (§63).
+ *
+ * `municipalityId` is absent, and here it is not merely unnecessary but
+ * untrusted: this route names no municipality at all, because the tenant is the
+ * one the request's hostname resolved to (§14, §80, CODING_STANDARDS 1.1). An
+ * id arriving in the body is ignored rather than checked.
+ *
+ * `domainType` is absent because it is not a caller's to state either — a
+ * hostname under the platform root domain is a `PLATFORM_SUBDOMAIN` and
+ * anything else is a `CUSTOM_DOMAIN`, and the classifier decides which (#137's
+ * second decision). Nor are `isVerified`, `isActive` or `isPrimary`: a claim
+ * that could declare itself verified would not be a claim.
+ */
+export const registerDomainInput = z.object({
+  hostname: z
+    .string()
+    .trim()
+    .min(1, "Enter the hostname your municipality should answer on.")
+    .max(MAX_HOSTNAME_LENGTH),
+});
+
+export type RegisterDomainInput = z.infer<typeof registerDomainInput>;

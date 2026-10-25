@@ -1,9 +1,10 @@
-import { transactionalDb } from "@/db/client";
+import { db, transactionalDb } from "@/db/client";
 import { readJsonBody } from "@/lib/api/body";
 import { apiSuccess } from "@/lib/api/response";
 import { apiRoute } from "@/lib/api/route";
 import { sessionRefusalError } from "@/lib/auth/refusal";
 import { invitationLandingUrl } from "@/lib/tenant/origin";
+import { resolveTenantAddresses } from "@/modules/domains";
 import { currentTenant } from "@/modules/tenants/current-tenant";
 import { inviteUser, issueOrganizationInvitation } from "@/modules/users";
 import { inviteUserInput } from "@/modules/users/contract";
@@ -93,7 +94,24 @@ export const POST = apiRoute(async (context, request) => {
     {
       ...input,
       clerkOrgId,
-      landingUrl: invitationLandingUrl(municipality.hostname, request.headers),
+      // The municipality's **primary** hostname, not the one this request
+      // arrived on (#141, criterion 5). An administrator working on a
+      // secondary address still invites their colleague to the address the
+      // municipality calls theirs, which is the whole of "primary stops being
+      // an inert flag": §56.1's invitation is the one thing MICS sends that
+      // names a whole URL.
+      //
+      // Resolved **here** and passed in, because `tenantOrigin` is pure and
+      // must stay pure — "the municipality's primary hostname" is a database
+      // read, and a seam that performed it would cost every rule in that file
+      // its unit test (CODING_STANDARDS 8.1). The pooled `db` rather than the
+      // transactional client: this is a read, and it is deliberately outside
+      // the transaction below, which exists for the audit row.
+      landingUrl: invitationLandingUrl(
+        municipality.hostname,
+        await resolveTenantAddresses(tenant, db),
+        request.headers,
+      ),
     },
     // Separate from the Clerk request, because the barangay never goes to
     // Clerk: §22.1 is that Clerk carries the role and MICS carries the scope.

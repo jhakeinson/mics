@@ -204,6 +204,29 @@ const DASHBOARD_WRITES: { mutation: string; path: string; sections: TenantCacheS
  */
 const OTHER_TENANT_WRITES = [
   "src/app/api/branding/route.ts",
+  // #137's hostname registration. It names no section and moves no §48
+  // figure — the dashboard counts residents, barangays and duplicate
+  // candidates, and where the tenant is *served* is none of those — but it
+  // does change what `GET /api/domains` answers, so it takes ADR-0004's
+  // tenant-wide flush like branding does.
+  "src/app/api/domains/route.ts",
+  // #138's on-demand DNS check, for the same reason and with the same flush:
+  // verification moves `status`, `verified_at` and the recorded reason, which
+  // are what `GET /api/domains` shows the administrator — and it moves no §48
+  // figure, because proving a hostname changes nothing about who is on the
+  // register.
+  "src/app/api/domains/[id]/verify/route.ts",
+  // #141's promotion. It names no section and moves no §48 figure — which
+  // address a municipality calls theirs changes nothing about who is on the
+  // register — but it changes `isPrimary` on two rows of what
+  // `GET /api/domains` answers, and it changes which hostname `tenantOrigin`
+  // composes the tenant's outward links from. Tenant-wide, like the rest.
+  "src/app/api/domains/[id]/primary/route.ts",
+  // #141's removal, for the same reason and with the same flush. It is the one
+  // write in this phase that takes a hostname *out* of service, so the flush is
+  // also what stops a cached read describing an address that has stopped
+  // resolving.
+  "src/app/api/domains/[id]/route.ts",
   "src/app/api/branding/assets/route.ts",
   "src/app/api/settings/duplicate-scoring/route.ts",
   "src/app/api/users/[id]/route.ts",

@@ -186,7 +186,16 @@ vi.mock("@clerk/nextjs/server", async (importOriginal) => {
             role: params.role,
             status: "pending" as const,
             redirectUrl: params.redirectUrl,
-            expiresAt: Date.parse("2026-10-10T00:00:00.000Z"),
+            // Clerk sends milliseconds since the epoch, and the value has to be
+            // **relative to now** rather than a fixed date. `inviteUser` prunes this
+            // municipality's expired rows in the same transaction that writes the
+            // invitation (ADR-0017), against the real clock — so a hardcoded expiry
+            // becomes a row that is written and immediately pruned the moment that
+            // date passes, and every assertion about the pending row starts failing
+            // on a day nobody changed any code. A literal "2026-10-10" did exactly
+            // that. Clerk itself always issues an invitation that expires in the
+            // future, so this is also the more faithful stand-in.
+            expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
           };
 
           clerk.invitations.push(issued);
