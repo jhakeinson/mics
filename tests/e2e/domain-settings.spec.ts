@@ -105,7 +105,7 @@ test.describe("a municipality's domain settings", () => {
 
     // A second press inside the minimum interval is explained, not ignored.
     await row.getByRole("button", { name: "Check again" }).click();
-    await expect(row.getByRole("status")).toContainText("was not checked again");
+    await expect(row.getByRole("status")).toContainText("so it was not checked again");
 
     // And a fresh render reads the committed row, not the page's first read.
     await page.reload();

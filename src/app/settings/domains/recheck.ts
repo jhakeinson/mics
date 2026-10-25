@@ -23,6 +23,12 @@ export type RecheckOutcome =
   | {
       /** The stored result was returned; nothing was checked. */
       readonly kind: "TOO_SOON";
+      /**
+       * Which half the press reached: DNS for an unproven domain, the hosting
+       * provider for a proven, dark one — so the explanation names the right
+       * thing.
+       */
+      readonly half: "VERIFICATION" | "ACTIVATION";
       /** When a press will next perform a check, as an ISO timestamp. */
       readonly retryAt: string;
     };
@@ -58,6 +64,7 @@ export function recheckOutcome(
 
   return {
     kind: "TOO_SOON",
+    half: before.isVerified ? "ACTIVATION" : "VERIFICATION",
     retryAt: new Date(new Date(previous).getTime() + minimumIntervalMs).toISOString(),
   };
 }

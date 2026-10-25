@@ -244,6 +244,7 @@ function DomainCard({
   minimumIntervalMs: number;
   onChanged: (domain: DomainPayload) => void;
 }) {
+  const router = useRouter();
   const [pending, startTransition] = useTransition();
   // The explanation for a press the minimum interval refused. Cleared by the
   // next press, whatever it does.
@@ -262,6 +263,11 @@ function DomainCard({
 
       if (!result.ok) {
         reportApiFailure(result.error);
+        // A failure is not proof that nothing moved: the verify route can
+        // answer 500 after the DNS proof has committed (`DomainActivationThrew`),
+        // and it flushes the tenant's cached reads before it does. Re-reading
+        // is what keeps this card from showing the row as it was.
+        router.refresh();
 
         return;
       }
@@ -272,9 +278,17 @@ function DomainCard({
         // Criterion 3: refused by the interval, and said so — the route
         // returned the stored result, which would otherwise read as a check
         // that found the same thing again.
+        // Worded from the outcome rather than from the interval's current
+        // length, so a change to `MINIMUM_VERIFICATION_INTERVAL_MS` cannot make
+        // this sentence untrue.
+        const what =
+          outcome.half === "VERIFICATION"
+            ? "This domain's DNS was checked too recently"
+            : "The hosting provider was asked about this domain too recently";
+
         setTooSoon(
-          `This domain was checked less than a minute ago, so it was not checked again. ` +
-            `The result below is from that check. You can check again after ${formatDomainTimestamp(outcome.retryAt)}.`,
+          `${what}, so it was not checked again. The result below is from that last ` +
+            `attempt. You can check again after ${formatDomainTimestamp(outcome.retryAt)}.`,
         );
       } else {
         toast.success(`${result.data.hostname} was checked.`);
@@ -322,6 +336,13 @@ function DomainCard({
             <span>Last checked {formatDomainTimestamp(domain.verificationCheckedAt)}</span>
           ) : isCustom ? (
             <span>Not checked yet</span>
+          ) : null}
+          {/* The provider half's own clock, which is what the interval reads
+              for a proven, dark domain (ticket 139). */}
+          {domain.activationAttemptedAt !== null && domain.status !== "ACTIVE" ? (
+            <span>
+              Hosting provider last asked {formatDomainTimestamp(domain.activationAttemptedAt)}
+            </span>
           ) : null}
         </CardDescription>
         {domain.isPrimary ? (

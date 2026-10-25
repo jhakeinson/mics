@@ -20,7 +20,10 @@ import { expect, test } from "./fixtures/tenant";
  *    resolved to 127.0.0.1 by the `--host-resolver-rules` launch argument in
  *    `playwright.config.ts`, and it carries the run's own port.
  *
- * It does **not** skip. A missing seed row fails it — the custom domain then
+ * It does **not** skip, with one exception: the test that waits for Clerk's
+ * own form steps aside when the publishable key names an unreachable instance
+ * (the nightly workflow's placeholder keys). Everything else — resolution,
+ * branding, and the branded sign-in shell — runs everywhere. A missing seed row fails it — the custom domain then
  * answers the neutral 404 an unknown hostname gets — which is the right
  * outcome: a skipped proof of the phase's central claim would read as a green
  * one. `docs/runbooks/e2e.md` ("A tenant's custom domain") is the setup.
@@ -49,6 +52,21 @@ async function identityOf(page: Page) {
     logo: await header.locator("img").getAttribute("src"),
     favicon: await page.locator('link[rel="icon"]').first().getAttribute("href"),
   };
+}
+
+/**
+ * Whether this run's Clerk instance can be reached at all.
+ *
+ * The nightly workflow's publishable key decodes to `clerk.mics.invalid` on
+ * purpose — it holds no credential — so Clerk's script never loads there and no
+ * form can mount. A publishable key is `pk_<env>_` + base64("<frontend host>$").
+ */
+function clerkReachable(): boolean {
+  const key = process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY ?? "";
+  const encoded = key.replace(/^pk_(test|live)_/, "");
+  const host = Buffer.from(encoded, "base64").toString("utf8").replace(/\$$/, "");
+
+  return host !== "" && !host.endsWith(".invalid");
 }
 
 async function visit(browser: import("@playwright/test").Browser, hostname: string, path: string) {
@@ -102,6 +120,10 @@ test.describe(`${CUSTOM_DOMAIN} and ${SUBDOMAIN}`, () => {
   }
 
   test("offers the same sign-in form on the custom domain", async ({ browser }) => {
+    // The one test here that needs Clerk itself: the branded shell above is
+    // asserted everywhere, the mounted form only where Clerk can be reached.
+    test.skip(!clerkReachable(), "Clerk's publishable key names an unreachable instance");
+
     const subdomain = await visit(browser, SUBDOMAIN, "/sign-in");
     const custom = await visit(browser, CUSTOM_DOMAIN, "/sign-in");
 

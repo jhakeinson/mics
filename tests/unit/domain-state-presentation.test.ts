@@ -136,6 +136,7 @@ describe("recheckOutcome", () => {
   it("reads an unmoved check timestamp as refused by the interval, and says when to retry", () => {
     expect(recheckOutcome(pending, pending, INTERVAL)).toEqual({
       kind: "TOO_SOON",
+      half: "VERIFICATION",
       retryAt: "2026-10-26T10:01:00.000Z",
     });
   });
@@ -168,7 +169,10 @@ describe("recheckOutcome", () => {
       activationAttemptedAt: CHECKED_AT,
     };
 
-    expect(recheckOutcome(dark, dark, INTERVAL).kind).toBe("TOO_SOON");
+    expect(recheckOutcome(dark, dark, INTERVAL)).toMatchObject({
+      kind: "TOO_SOON",
+      half: "ACTIVATION",
+    });
     expect(
       recheckOutcome(dark, { ...dark, activationAttemptedAt: "2026-10-26T10:02:00.000Z" }, INTERVAL)
         .kind,

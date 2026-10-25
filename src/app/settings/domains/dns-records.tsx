@@ -13,17 +13,7 @@ import {
 } from "@/components/ui/table";
 import type { DnsRecord } from "@/modules/domains/dns-instructions";
 
-/**
- * The records an IT team has to create, each value copyable (ticket 142,
- * criterion 2).
- *
- * Rendered exactly as `buildDnsInstructions` and ticket 139's provider demand built
- * them — the apex/subdomain difference, the zone-relative names and the
- * provider's further records are all decided on the server and only displayed
- * here, so what is copied is what the check looks for. The type import reaches
- * a pure leaf that imports nothing (`dns-instructions.ts`), so it costs the
- * browser bundle nothing.
- */
+/** Copies one value, and says whether it worked. */
 async function copy(text: string, what: string): Promise<void> {
   try {
     await navigator.clipboard.writeText(text);
@@ -35,6 +25,17 @@ async function copy(text: string, what: string): Promise<void> {
   }
 }
 
+/**
+ * The records an IT team has to create, each value copyable (ticket 142,
+ * criterion 2).
+ *
+ * Rendered exactly as `buildDnsInstructions` and ticket 139's provider demand built
+ * them — the apex/subdomain difference, the zone-relative names and the
+ * provider's further records are all decided on the server and only displayed
+ * here, so what is copied is what the check looks for. The type import reaches
+ * a pure leaf that imports nothing (`dns-instructions.ts`), so it costs the
+ * browser bundle nothing.
+ */
 export function DnsRecordTable({
   records,
   caption,
