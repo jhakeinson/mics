@@ -111,7 +111,7 @@ vi.mock("@/modules/audit", async (importOriginal) => {
 });
 
 const { db, closeClient, transactionalDb } = await import("@/db/client");
-const { seed, DEMO_MUNICIPALITIES } = await import("@/db/seed");
+const { seed, DEMO_CUSTOM_DOMAIN, DEMO_MUNICIPALITIES } = await import("@/db/seed");
 const { trustedRequestHeaders } = await import("@/proxy");
 const { currentScopeKey } = await import("@/lib/api/server-fetch");
 const { SCOPE_KEY_PARAM } = await import("@/lib/api/scope-key");
@@ -280,6 +280,12 @@ beforeEach(async () => {
     sql`truncate table ${municipalities}, ${auditLogs}, ${systemSettings} cascade`,
   );
   await seed(db);
+  // The seed's custom domain is the browser suite's fixture (#142), not this
+  // suite's: every assertion here counts the custom domains *it* registered,
+  // starting from a tenant holding only its platform subdomain.
+  await db
+    .delete(municipalityDomains)
+    .where(eq(municipalityDomains.hostname, DEMO_CUSTOM_DOMAIN.hostname));
 
   clerk.session = { userId: null, orgId: undefined, orgRole: undefined, orgPermissions: undefined };
   clerk.publicMetadata = {};

@@ -2,6 +2,7 @@ import { serverEnv } from "@/lib/env";
 import {
   buildDnsInstructions,
   DEFAULT_DNS_TARGETS,
+  isProviderRejection,
   type DnsRecord,
   type DnsTargets,
 } from "@/modules/domains";
@@ -97,6 +98,14 @@ export type DomainPayload = {
   activationFailureReason: string | null;
   activationFailureDetail: string | null;
   /**
+   * Whether `activationFailureReason` is the provider having answered *no*
+   * rather than not having answered at all — `isProviderRejection`'s
+   * partition, computed here so the screen that renders it (#142) does not
+   * restate which codes are which, and cannot drift from the module when a
+   * reason is added.
+   */
+  isProviderRejection: boolean;
+  /**
    * Any further record the host demands before it will serve this hostname —
    * its `_vercel` challenge when another account holds the domain, or the
    * `A`/`CNAME` it recommends when the hostname resolves elsewhere.
@@ -170,6 +179,7 @@ export function domainPayload(
     activationAttemptedAt: record.activationAttemptedAt?.toISOString() ?? null,
     activationFailureReason: record.activationFailureReason,
     activationFailureDetail: record.activationFailureDetail,
+    isProviderRejection: isProviderRejection(record.activationFailureReason),
     activationRequiredRecords: record.activationRequiredRecords ?? [],
     // Keyed off the token rather than off `domainType`, so the one row that
     // could carry instructions is the one row that has something to prove.

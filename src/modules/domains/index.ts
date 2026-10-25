@@ -89,7 +89,12 @@ export {
   type DnsRecord,
   type DnsTargets,
 } from "./dns-instructions";
-export { listPlatformDomains, type DomainRecord } from "./repository";
+export {
+  listPlatformDomains,
+  listDomainRegister,
+  type DomainRecord,
+  type DomainRegisterRecord,
+} from "./repository";
 export {
   listTenantDomains,
   hasTenantPrimaryDomain,

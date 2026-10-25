@@ -17,6 +17,7 @@ import {
   featureFlags,
   municipalities,
   municipalityBranding,
+  DOMAIN_STATUS_BOOLEANS,
   municipalityDomains,
   systemSettings,
 } from "./schema";
@@ -102,8 +103,50 @@ export const PLATFORM_FEATURE_FLAGS: readonly NewFeatureFlag[] =
 type DemoMunicipality = {
   municipality: NewMunicipality & { psgcCode: string };
   domain: Omit<NewMunicipalityDomain, "municipalityId">;
+  /**
+   * A `CUSTOM_DOMAIN` already verified and serving, beside the platform
+   * subdomain (#142). Optional, and carried by one tenant only: it exists so
+   * the browser can prove a custom domain serves its municipality exactly as
+   * the subdomain does — see `DEMO_CUSTOM_DOMAIN`.
+   */
+  customDomain?: Omit<NewMunicipalityDomain, "municipalityId">;
   branding?: Omit<NewMunicipalityBranding, "municipalityId">;
 };
+
+/**
+ * San Roque's seeded custom domain (#142, criterion 10).
+ *
+ * **Under `.test`, which RFC 2606 reserves and no registry will ever
+ * delegate**, so the name can never collide with a real municipality's
+ * address and nothing outside this machine can ever resolve it. That is also
+ * why it is not a `.localhost` name: `resolveHostname` classifies everything
+ * under the root domain as `PLATFORM_SUBDOMAIN` (or `PLATFORM`), so a
+ * `.localhost` hostname can never be the `CUSTOM_DOMAIN` case this row exists
+ * to exercise. The browser reaches it through Chromium's
+ * `--host-resolver-rules` (`playwright.config.ts`); `docs/runbooks/e2e.md`
+ * says how to reach it by hand.
+ *
+ * **Seeded `ACTIVE`, not driven there**, deliberately. The real path proves the
+ * zone with a TXT lookup at `_vercel.<hostname>`, and a reserved name has no
+ * zone anybody can publish into — so no run, local or nightly, could reach
+ * `ACTIVE` through it. The row is therefore written in the state a passing
+ * verify and #139's no-op provider would have left it in: the booleans from
+ * `DOMAIN_STATUS_BOOLEANS.ACTIVE`, a `verified_at`, and a token, because every
+ * `CUSTOM_DOMAIN` row carries one (#137). The token is a fixed fixture value
+ * and proves nothing about any real zone.
+ *
+ * Not primary: the subdomain stays the address invitations are composed from,
+ * so seeding this row changes nothing about any other journey.
+ */
+export const DEMO_CUSTOM_DOMAIN = {
+  hostname: "portal.sanroque.test",
+  domainType: "CUSTOM_DOMAIN",
+  isPrimary: false,
+  status: "ACTIVE",
+  ...DOMAIN_STATUS_BOOLEANS.ACTIVE,
+  verifiedAt: new Date("2026-01-01T00:00:00.000Z"),
+  verificationToken: "seeded-demo-token-not-a-real-zone-proof",
+} as const satisfies Omit<NewMunicipalityDomain, "municipalityId">;
 
 /**
  * The barangays every demo municipality gets (§55) — the same names in each,
@@ -211,6 +254,7 @@ export const DEMO_MUNICIPALITIES: readonly DemoMunicipality[] = [
       // and `DOMAIN_STATUS_BOOLEANS` is the agreement it is holding to.
       status: "ACTIVE",
     },
+    customDomain: DEMO_CUSTOM_DOMAIN,
     branding: {
       appName: "San Roque Municipal Information System",
       // Served from `public/brand`, not from blob storage: the uploads that
@@ -333,6 +377,8 @@ export type SeedResult = {
 type DemoMunicipalityCounts = {
   municipality: boolean;
   domain: boolean;
+  /** `null` for a tenant that declares no custom domain, as `branding` is. */
+  customDomain: boolean | null;
   branding: boolean | null;
   /** One flag per barangay, because they are counted as rows and not as a tenant. */
   barangays: boolean[];
@@ -455,6 +501,17 @@ async function seedDemoMunicipality(
         .onConflictDoNothing({ target: municipalityDomains.hostname })
         .returning({ id: municipalityDomains.id });
 
+  // Recognized by its hostname, which is unique across the table (§60): an
+  // existing row — this tenant's from an earlier run, or anybody's — is left
+  // exactly as it is, including a state an administrator moved it to.
+  const insertedCustomDomain = demo.customDomain
+    ? await tx
+        .insert(municipalityDomains)
+        .values({ ...demo.customDomain, municipalityId })
+        .onConflictDoNothing({ target: municipalityDomains.hostname })
+        .returning({ id: municipalityDomains.id })
+    : undefined;
+
   const insertedBranding = demo.branding
     ? await tx
         .insert(municipalityBranding)
@@ -494,6 +551,7 @@ async function seedDemoMunicipality(
   return {
     municipality: insertedMunicipality !== undefined,
     domain: insertedDomain.length > 0,
+    customDomain: insertedCustomDomain === undefined ? null : insertedCustomDomain.length > 0,
     branding: insertedBranding === undefined ? null : insertedBranding.length > 0,
     barangays: DEMO_BARANGAYS.map((barangay) => insertedNames.has(barangay.name)),
   };
@@ -512,7 +570,11 @@ export async function seed(db: SchemaDatabase): Promise<SeedResult> {
     systemSettings,
     featureFlags: flags,
     municipalities: tally(demo.map((counts) => counts.municipality)),
-    municipalityDomains: tally(demo.map((counts) => counts.domain)),
+    municipalityDomains: tally(
+      demo.flatMap((counts) =>
+        counts.customDomain === null ? [counts.domain] : [counts.domain, counts.customDomain],
+      ),
+    ),
     municipalityBranding: tally(
       demo.map((counts) => counts.branding).filter((counted) => counted !== null),
     ),

@@ -12,6 +12,7 @@ import {
 import {
   BRANDED_DEMO_MUNICIPALITIES,
   DEMO_BARANGAY_COUNT,
+  DEMO_CUSTOM_DOMAIN,
   DEMO_MUNICIPALITIES,
   demoBarangays,
   PLATFORM_FEATURE_FLAGS,
@@ -33,6 +34,15 @@ import { uuidV7Timestamp } from "@/lib/utils/uuid";
 import { closeClient, testDb } from "../helpers/db";
 
 const db = testDb();
+
+/**
+ * Every domain row the seed writes: one platform subdomain per demo tenant,
+ * plus the custom domain a tenant may carry (#142's `DEMO_CUSTOM_DOMAIN`).
+ */
+const SEEDED_DOMAIN_COUNT = DEMO_MUNICIPALITIES.reduce(
+  (count, demo) => count + (demo.customDomain === undefined ? 1 : 2),
+  0,
+);
 
 function snapshot() {
   return db.query.systemSettings.findMany({
@@ -92,7 +102,7 @@ it("leaves the same state when run twice", async () => {
     systemSettings: { inserted: 0, unchanged: PLATFORM_SETTINGS.length },
     featureFlags: { inserted: 0, unchanged: PLATFORM_FEATURE_FLAGS.length },
     municipalities: { inserted: 0, unchanged: DEMO_MUNICIPALITIES.length },
-    municipalityDomains: { inserted: 0, unchanged: DEMO_MUNICIPALITIES.length },
+    municipalityDomains: { inserted: 0, unchanged: SEEDED_DOMAIN_COUNT },
     municipalityBranding: {
       inserted: 0,
       unchanged: BRANDED_DEMO_MUNICIPALITIES.length,
@@ -182,6 +192,7 @@ it("gives each demo municipality its own platform subdomain", async () => {
   await seed(db);
 
   const domains = await db.query.municipalityDomains.findMany({
+    where: eq(municipalityDomains.domainType, "PLATFORM_SUBDOMAIN"),
     orderBy: asc(municipalityDomains.hostname),
   });
 
@@ -192,11 +203,36 @@ it("gives each demo municipality its own platform subdomain", async () => {
   expect(new Set(domains.map((domain) => domain.municipalityId)).size).toBe(
     DEMO_MUNICIPALITIES.length,
   );
-  expect(domains.every((domain) => domain.domainType === "PLATFORM_SUBDOMAIN")).toBe(true);
   // A PROVISIONING municipality resolves to no tenant (ADR-0005), and the demo
   // data exists to be resolved.
   const tenants = await tenantSnapshot();
   expect(tenants.every((tenant) => tenant.status === "ACTIVE")).toBe(true);
+});
+
+it("gives San Roque a verified, active custom domain the resolver serves (#142)", async () => {
+  await seed(db);
+
+  const [row] = await db
+    .select()
+    .from(municipalityDomains)
+    .where(eq(municipalityDomains.hostname, DEMO_CUSTOM_DOMAIN.hostname));
+  const sanRoque = await db.query.municipalities.findFirst({
+    where: eq(municipalities.psgcCode, DEMO_MUNICIPALITIES[0]!.municipality.psgcCode),
+  });
+
+  expect(row).toMatchObject({
+    municipalityId: sanRoque!.id,
+    domainType: "CUSTOM_DOMAIN",
+    status: "ACTIVE",
+    // The two columns `findTenantByHostname` reads, both true — and not the
+    // primary, so the subdomain stays the address invitations are built from.
+    isVerified: true,
+    isActive: true,
+    isPrimary: false,
+    removedAt: null,
+  });
+  expect(row!.verifiedAt).not.toBeNull();
+  expect(row!.verificationToken).not.toBeNull();
 });
 
 it("gives each branded demo municipality a branding row for Phase 3", async () => {
@@ -279,7 +315,7 @@ it("adds no second hostname after an administrator renames one", async () => {
 
   expect(result.municipalityDomains).toEqual({
     inserted: 0,
-    unchanged: DEMO_MUNICIPALITIES.length,
+    unchanged: SEEDED_DOMAIN_COUNT,
   });
 
   const domains = await db.query.municipalityDomains.findMany({
@@ -292,6 +328,9 @@ it("adds no second hostname after an administrator renames one", async () => {
   expect(domains.map((domain) => domain.hostname).sort()).toEqual(
     [
       ...DEMO_MUNICIPALITIES.slice(1).map((demo) => demo.domain.hostname),
+      ...DEMO_MUNICIPALITIES.flatMap((demo) =>
+        demo.customDomain === undefined ? [] : [demo.customDomain.hostname],
+      ),
       "sanroque.gov.ph",
     ].sort(),
   );

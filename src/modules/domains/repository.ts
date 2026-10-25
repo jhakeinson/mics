@@ -5,6 +5,7 @@ import {
   type DomainStatus,
   type DomainType,
   DOMAIN_STATUS_BOOLEANS,
+  municipalities,
   municipalityDomains,
 } from "@/db/schema";
 import { isUniqueViolation, uniqueViolationConstraint } from "@/db/unique-violation";
@@ -121,6 +122,72 @@ export async function listPlatformDomains(
     .select(DOMAIN_RECORD_COLUMNS)
     .from(municipalityDomains)
     .orderBy(desc(municipalityDomains.isPrimary), asc(municipalityDomains.hostname));
+}
+
+/**
+ * One row of the platform's domain register (#142, criterion 7): a domain, the
+ * municipality it belongs to, and enough of §87's lifecycle to say where a
+ * stuck onboarding is stuck.
+ *
+ * The **token is not on it**, for the reason `DomainRecord` leaves it off: it
+ * is the tenant's secret to publish, and the register has no use for it
+ * (CODING_STANDARDS 7.2). The reasons are, because "which municipalities are
+ * waiting on their own IT team, and which on us" is the question a platform
+ * administrator comes here to answer — and every one of them is already a code
+ * from a closed vocabulary rather than free text, apart from the provider's own
+ * words for a rejection, which are about a public hostname.
+ *
+ * `municipalityName` rather than a second request: the register reads by
+ * municipality, and an id alone would leave the screen joining two payloads in
+ * the browser.
+ */
+export type DomainRegisterRecord = DomainRecord & {
+  municipalityName: string;
+  verificationCheckedAt: Date | null;
+  verificationFailureReason: string | null;
+  verificationGivenUpAt: Date | null;
+  activationAttemptedAt: Date | null;
+  activationFailureReason: string | null;
+  activationFailureDetail: string | null;
+  removedAt: Date | null;
+};
+
+/**
+ * Every municipality's domains with their lifecycle state, for the platform's
+ * register (§57; #142, criterion 7) — grouped by municipality, primary first
+ * within each.
+ *
+ * Unpaginated for the reason `listPlatformDomains` is: §82 bounds the row set
+ * with the municipalities it belongs to, and a handful of hostnames each.
+ *
+ * Every row of the table, retired ones included: a register that hid a removed
+ * address would leave an operator unable to tell "never registered" from "taken
+ * down", which is #141's whole reason for keeping the row.
+ */
+export async function listDomainRegister(
+  context: PlatformContext,
+  db: SchemaDatabase,
+): Promise<DomainRegisterRecord[]> {
+  return db
+    .select({
+      ...DOMAIN_RECORD_COLUMNS,
+      municipalityName: municipalities.name,
+      verificationCheckedAt: municipalityDomains.verificationCheckedAt,
+      verificationFailureReason: municipalityDomains.verificationFailureReason,
+      verificationGivenUpAt: municipalityDomains.verificationGivenUpAt,
+      activationAttemptedAt: municipalityDomains.activationAttemptedAt,
+      activationFailureReason: municipalityDomains.activationFailureReason,
+      activationFailureDetail: municipalityDomains.activationFailureDetail,
+      removedAt: municipalityDomains.removedAt,
+    })
+    .from(municipalityDomains)
+    .innerJoin(municipalities, eq(municipalities.id, municipalityDomains.municipalityId))
+    .orderBy(
+      asc(municipalities.name),
+      asc(municipalityDomains.municipalityId),
+      desc(municipalityDomains.isPrimary),
+      asc(municipalityDomains.hostname),
+    );
 }
 
 /**

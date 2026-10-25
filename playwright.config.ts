@@ -1,6 +1,7 @@
 import { config as loadEnvFile } from "dotenv";
 import { defineConfig, devices } from "@playwright/test";
 
+import { DEMO_CUSTOM_DOMAIN } from "./src/db/seed";
 import { platformHostname, tenantBaseUrl } from "./tests/e2e/fixtures/base-url";
 
 /**
@@ -65,7 +66,34 @@ export default defineConfig({
   // One engine. A second is worth its minutes when a test needs it; the
   // colour assertions here are about the token contract, not about engine
   // differences.
-  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
+  projects: [
+    {
+      name: "chromium",
+      use: {
+        ...devices["Desktop Chrome"],
+        launchOptions: {
+          /*
+            The seeded custom domain, resolved to this machine by Chromium
+            itself (#142). A tenant's own domain cannot be a `.localhost` name —
+            `resolveHostname` would classify it as a platform subdomain — so it
+            lives under RFC 2606's `.test`, which nothing on the internet
+            resolves, and this rule is the only reason it reaches anything.
+
+            A launch argument rather than an `/etc/hosts` entry, so the run
+            needs no root and no machine setup, here or on the nightly runner.
+            It maps the *host* only: the port is the run's own, carried on the
+            URL by `withPlatformPort`, so every worktree's server is reached on
+            its own port. Not in `PLATFORM_HOSTNAMES`, and it must never be —
+            that list is the hostnames that are the platform rather than a
+            tenant, and the custom domain would then resolve no tenant at all.
+
+            `docs/runbooks/e2e.md` says how to browse it by hand.
+          */
+          args: [`--host-resolver-rules=MAP ${DEMO_CUSTOM_DOMAIN.hostname} 127.0.0.1`],
+        },
+      },
+    },
+  ],
 
   webServer: {
     // In CI the workflow builds first and this serves that output: the
