@@ -101,6 +101,18 @@ export type DomainPayload = {
    * visible half of #137's second decision.
    */
   dnsRecords: readonly DnsRecord[];
+  /**
+   * When the municipality retired this address, or null while it is still one
+   * of theirs (#141, criteria 8 and 10).
+   *
+   * On the wire because the two booleans cannot say it. `isActive: false` is
+   * also what a domain the host would not serve looks like, and the screen has
+   * to tell "we took this down" from "the host has not turned it on yet" — the
+   * first is finished and the second is waiting on a retry. It is also what
+   * tells an administrator their removal landed, on the response to the removal
+   * itself.
+   */
+  removedAt: string | null;
 };
 
 /**
@@ -153,6 +165,7 @@ export function domainPayload(
             { hostname: record.hostname, verificationToken: record.verificationToken },
             targets,
           ),
+    removedAt: record.removedAt?.toISOString() ?? null,
   };
 }
 

@@ -2,7 +2,7 @@ import { AppError } from "@/lib/errors/app-error";
 import { DOMAIN_ACTIVATION_FAILURE_VALUES } from "@/modules/audit";
 
 import type { DnsRecord } from "./dns-instructions";
-import { vercelDomainRegistrar } from "./vercel";
+import { vercelDomainRegistrar, vercelDomainReleaser } from "./vercel";
 
 /**
  * The one place this application asks the hosting provider to serve a hostname
@@ -25,6 +25,14 @@ import { vercelDomainRegistrar } from "./vercel";
  * The production implementation is `./vercel.ts`, which is the only file that
  * knows Vercel exists; this one knows a *provider* exists. `selectDomainRegistrar`
  * at the bottom is the choice between it, the no-op, and production's refusal.
+ *
+ * **Two operations, not one** (#141). `DomainRegistrar` asks the host to serve a
+ * hostname and `DomainReleaser` asks it to let one go; both are declared here,
+ * both are injected at the route, and neither is reachable from the module that
+ * decides what an answer means. They are deliberately separate function types
+ * rather than one object with two methods, so an operation is handed exactly
+ * the half it needs — `removeDomain` cannot activate anything, and
+ * `activateVerifiedDomain` cannot detach anything.
  */
 
 /**
@@ -264,4 +272,109 @@ export function selectDomainRegistrar(
   }
 
   return noOpDomainRegistrar(logger);
+}
+
+/**
+ * What asking the provider to release a hostname came back with (#141,
+ * criterion 9).
+ *
+ * Two cases and not three, which is the whole difference from
+ * `ProviderRegistration` and is worth saying plainly. A registration has to
+ * distinguish "the provider refused" from "we could not reach it", because a
+ * refusal is an instruction the municipality acts on and an outage is one they
+ * wait out — the row carries the reason and a screen renders it. A release
+ * carries neither: the row is *already* deactivated by the time this is called,
+ * the hostname has already stopped resolving, and nothing the provider says
+ * changes what the municipality sees or has to do. So the only thing a caller
+ * needs to know is whether the domain was let go, and every way of not letting
+ * it go is one fact for the operator's log (story 16).
+ *
+ * `detail` is for that log and **never** for the caller (CODING_STANDARDS 7.1):
+ * it names our own dealings with a third party, which says nothing a
+ * municipality can act on and nothing they asked about.
+ */
+export type ProviderRelease =
+  /**
+   * The provider no longer holds the hostname for this project. Includes the
+   * domain it had never heard of: "not on the project" is the state being asked
+   * for, and reporting it as a failure would make every retry of an already
+   * successful release look like an outage.
+   */
+  | { readonly kind: "RELEASED" }
+  /** It was not let go — a refusal, an outage, an unparseable answer. */
+  | { readonly kind: "NOT_RELEASED"; readonly detail: string };
+
+/**
+ * The second half of the boundary: a hostname in, an outcome out, and **it does
+ * not throw**.
+ *
+ * Not throwing is the contract, as it is for `DomainRegistrar`, and here it
+ * matters more rather than less. Criterion 9 says a provider failure is logged
+ * and leaves the row deactivated — the removal has already committed when this
+ * is called (criterion 8's ordering), so an exception travelling out of it
+ * would turn a completed removal into §85's 500 and tell a municipality their
+ * address is still there when it has stopped resolving.
+ *
+ * A separate type rather than a second method on `DomainRegistrar`, because the
+ * two are reached from different operations and a caller should be able to hold
+ * exactly the one it needs: `removeDomain` has no business being handed
+ * something that can put a hostname *in front of* a tenant's data.
+ */
+export type DomainReleaser = (hostname: string) => Promise<ProviderRelease>;
+
+/**
+ * The releaser for a deployment that has no provider: it says so and answers
+ * `RELEASED` (#139's third decision, read for #141).
+ *
+ * The counterpart of `noOpDomainRegistrar` and the same argument. A worktree on
+ * `localhost` and `.github/workflows/e2e.yml` hold no Vercel credentials, and
+ * removal has to be exercisable there or criterion 9's ordering is unprovable
+ * anywhere a human is not holding a token. Answering `RELEASED` is honest for a
+ * deployment that never registered the hostname with anybody.
+ *
+ * At `warn` for `noOpDomainRegistrar`'s reason: nobody was told, which is
+ * correct in development and serious anywhere else.
+ */
+export function noOpDomainReleaser(logger: ProviderLogger): DomainReleaser {
+  return async (hostname) => {
+    logger.warn("Removing a domain without releasing it from a provider", {
+      hostname,
+      reason: "No provider credentials are configured outside production",
+    });
+
+    return { kind: "RELEASED" };
+  };
+}
+
+/**
+ * Which provider a removal releases through (#141, criterion 9).
+ *
+ * Two answers where `selectDomainRegistrar` has three, and the missing one is
+ * the point: **production with no credentials does not refuse here.** That
+ * refusal exists because activating a hostname without telling the host would
+ * put a tenant's data behind an address nobody is serving, so failing loudly is
+ * safer than proceeding. Removal is the opposite direction. The hostname has
+ * already stopped resolving, the municipality has already got what they asked
+ * for, and throwing would turn a committed removal into a 500 — blocking a
+ * municipality from retiring an address over a credential that does not affect
+ * whether it is retired. Criterion 9 is explicit that a provider failure leaves
+ * the row deactivated rather than failing the removal, and a missing credential
+ * is the most predictable provider failure there is.
+ *
+ * So a credentialless production deployment takes the no-op path and its `warn`
+ * line is the operator's notice that a domain was removed in MICS and is still
+ * attached to the Vercel project. That is a reconciliation an operator performs,
+ * not a reason to refuse a municipality their removal.
+ */
+export function selectDomainReleaser(
+  configuration: ProviderConfiguration,
+  logger: ProviderLogger,
+): DomainReleaser {
+  const { apiToken, projectId, teamId } = configuration;
+
+  if (apiToken !== undefined && projectId !== undefined) {
+    return vercelDomainReleaser({ apiToken, projectId, teamId });
+  }
+
+  return noOpDomainReleaser(logger);
 }

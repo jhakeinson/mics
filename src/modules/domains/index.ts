@@ -50,7 +50,9 @@ export {
 } from "./activation";
 export {
   selectDomainRegistrar,
+  selectDomainReleaser,
   noOpDomainRegistrar,
+  noOpDomainReleaser,
   isProviderRejection,
   PROVIDER_REJECTION_REASONS,
   type ActivationFailureReason,
@@ -58,6 +60,8 @@ export {
   type ProviderConfiguration,
   type ProviderLogger,
   type ProviderRegistration,
+  type DomainReleaser,
+  type ProviderRelease,
 } from "./provider";
 export {
   resolvePlatformSubdomain,
@@ -89,13 +93,23 @@ export { listPlatformDomains, type DomainRecord } from "./repository";
 export {
   listTenantDomains,
   hasTenantPrimaryDomain,
+  resolveTenantAddresses,
+  type TenantAddresses,
   type TenantDomainRecord,
 } from "./tenant-repository";
+export { promoteDomainToPrimary, MUNICIPALITY_DOMAIN_MADE_PRIMARY } from "./primary";
+export {
+  removeDomain,
+  MUNICIPALITY_DOMAIN_REMOVED,
+  type DomainRemovalDependencies,
+} from "./removal";
 
 /**
- * `vercelDomainRegistrar` is deliberately **not** exported here.
+ * `vercelDomainRegistrar` and `vercelDomainReleaser` are deliberately **not**
+ * exported here.
  *
- * It is reached only through `selectDomainRegistrar`, which is the one place
+ * They are reached only through `selectDomainRegistrar` and
+ * `selectDomainReleaser`, which are the one place
  * that decides whether this deployment has a provider at all — and the one
  * place criterion 2's production refusal lives. A caller able to name the real
  * registrar directly could register a hostname with a real Vercel project from

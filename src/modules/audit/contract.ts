@@ -116,6 +116,8 @@ export const AUDIT_ACTIONS = [
   "municipality_domain.verification_failed",
   "municipality_domain.activated",
   "municipality_domain.activation_failed",
+  "municipality_domain.made_primary",
+  "municipality_domain.removed",
   "feature_flag.created",
   "feature_flag.updated",
   "feature_flag.enabled",
@@ -821,6 +823,15 @@ export const AUDIT_ENTITIES: {
         label: "Host's answer",
         kind: enumField(DOMAIN_ACTIVATION_FAILURE_VALUES),
       },
+      /**
+       * When the municipality retired the address (#141).
+       *
+       * On the trail because it is the column that distinguishes a removal from
+       * every other way a domain stops serving: `isActive` going false is what
+       * an activation failure does too, and an auditor reading "not serving"
+       * needs to know whether somebody decided that or a third party did.
+       */
+      removedAt: { label: "Removed on", kind: TIMESTAMP },
     },
   },
   feature_flag: {
@@ -1250,6 +1261,43 @@ export const AUDIT_ACTION_PRESENTATIONS: {
     entityType: "municipality_domain",
     label: "Activation failed",
     summary: "The domain is verified, but the host is not serving it yet.",
+    creation: false,
+  },
+  /**
+   * A municipality naming its canonical address (#141, criterion 12).
+   *
+   * `creation: false`: the row existed, and what this records is `is_primary`
+   * moving. One entry for the whole decision rather than a pair — a promotion
+   * demotes an incumbent in the same transaction, and a reader asking "which
+   * address is theirs, and since when" should not have to reconstruct it from
+   * two rows. §46's timeline already puts the previous primary's own entry
+   * before this one.
+   */
+  "municipality_domain.made_primary": {
+    action: "municipality_domain.made_primary",
+    entityType: "municipality_domain",
+    label: "Made primary",
+    summary: "This hostname became the municipality's primary address.",
+    creation: false,
+  },
+  /**
+   * An address retired (#141, criteria 10 and 12).
+   *
+   * **The entry an auditor reads a change of address from**, which is why
+   * removal deactivates rather than deletes: the row survives, so this entry
+   * and every earlier one about the same hostname can still be resolved to a
+   * name by `subjects.ts` instead of rendering as a bare uuid.
+   *
+   * `creation: false`, and deliberately not paired with a "restored" action.
+   * Nothing in this phase brings a removed domain back — the lifecycle writes
+   * carry `removed_at IS NULL` in their predicates — so an action for it would
+   * be a label for a state no writer can produce.
+   */
+  "municipality_domain.removed": {
+    action: "municipality_domain.removed",
+    entityType: "municipality_domain",
+    label: "Removed",
+    summary: "The municipality retired this hostname, and it no longer resolves.",
     creation: false,
   },
   "feature_flag.created": {

@@ -1,6 +1,11 @@
 import { serverEnv } from "@/lib/env";
 import { requestLogger } from "@/lib/logging/server";
-import { selectDomainRegistrar, type DomainRegistrar } from "@/modules/domains";
+import {
+  selectDomainReleaser,
+  selectDomainRegistrar,
+  type DomainReleaser,
+  type DomainRegistrar,
+} from "@/modules/domains";
 
 /**
  * This deployment's hosting provider, resolved at the route (PRD §8.3, §12,
@@ -31,6 +36,36 @@ export async function domainRegistrar(): Promise<DomainRegistrar> {
       // `VERCEL_ENV`, not `NODE_ENV`: the latter is `production` for every
       // `next start`, including the e2e workflow's, which holds no secret and
       // must take the no-op path. The argument is on the schema field.
+      isProduction: env.VERCEL_ENV === "production",
+      apiToken: env.VERCEL_API_TOKEN,
+      projectId: env.VERCEL_PROJECT_ID,
+      teamId: env.VERCEL_TEAM_ID,
+    },
+    await requestLogger(),
+  );
+}
+
+/**
+ * The same provider, asked to let a removed hostname go (#141, criterion 9).
+ *
+ * Beside `domainRegistrar` and reading the same four environment values,
+ * because there is one provider and one set of credentials; two files resolving
+ * them would be two chances for a deployment to register domains with one
+ * project and detach them from another.
+ *
+ * It takes no `isProduction`, and that is not an omission —
+ * `selectDomainReleaser` has no production refusal to make. Its docblock argues
+ * why: the refusal exists to stop a hostname being marked active without the
+ * host knowing, and a removal runs in the opposite direction, after the
+ * hostname has already stopped resolving. The field is still supplied because
+ * `ProviderConfiguration` declares it and one shape for "this deployment's
+ * provider credentials" is worth more than a second, narrower type.
+ */
+export async function domainReleaser(): Promise<DomainReleaser> {
+  const env = serverEnv();
+
+  return selectDomainReleaser(
+    {
       isProduction: env.VERCEL_ENV === "production",
       apiToken: env.VERCEL_API_TOKEN,
       projectId: env.VERCEL_PROJECT_ID,

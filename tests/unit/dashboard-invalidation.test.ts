@@ -216,6 +216,17 @@ const OTHER_TENANT_WRITES = [
   // figure, because proving a hostname changes nothing about who is on the
   // register.
   "src/app/api/domains/[id]/verify/route.ts",
+  // #141's promotion. It names no section and moves no §48 figure — which
+  // address a municipality calls theirs changes nothing about who is on the
+  // register — but it changes `isPrimary` on two rows of what
+  // `GET /api/domains` answers, and it changes which hostname `tenantOrigin`
+  // composes the tenant's outward links from. Tenant-wide, like the rest.
+  "src/app/api/domains/[id]/primary/route.ts",
+  // #141's removal, for the same reason and with the same flush. It is the one
+  // write in this phase that takes a hostname *out* of service, so the flush is
+  // also what stops a cached read describing an address that has stopped
+  // resolving.
+  "src/app/api/domains/[id]/route.ts",
   "src/app/api/branding/assets/route.ts",
   "src/app/api/settings/duplicate-scoring/route.ts",
   "src/app/api/users/[id]/route.ts",

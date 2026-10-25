@@ -67,3 +67,31 @@ export function requireDomainRegistrar(context: RequestContext): ScopedRequestCo
 export function requireDomainVerifier(context: RequestContext): ScopedRequestContext {
   return requireDomains(context, "org:domain:verify");
 }
+
+/**
+ * Nominating one of them primary: §21.3's `org:domain:update` (#141,
+ * criterion 1).
+ *
+ * A fourth grant, and the separation earns its keep here more plainly than
+ * anywhere else in the phase: the primary hostname is the address §56.1's
+ * invitation names, so somebody who may register a domain is not thereby
+ * somebody who may redirect where every invitation this municipality sends
+ * points (story 14).
+ */
+export function requireDomainPromoter(context: RequestContext): ScopedRequestContext {
+  return requireDomains(context, "org:domain:update");
+}
+
+/**
+ * Retiring one: §21.3's `org:domain:remove`, which none of the other four
+ * imply (#141, criterion 1).
+ *
+ * The only one of the five that takes an address *away*, and the reason §21.3
+ * spells a fifth key rather than folding removal into `update`: a mistaken
+ * removal makes a municipality unreachable at an address their residents have
+ * bookmarked, and it is the grant a municipality is most likely to want held by
+ * fewer people than hold the rest.
+ */
+export function requireDomainRemover(context: RequestContext): ScopedRequestContext {
+  return requireDomains(context, "org:domain:remove");
+}
