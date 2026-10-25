@@ -31,6 +31,13 @@ export {
   DOMAIN_VERIFICATION_FAILURE_VALUES,
   /** #139's activation failure vocabulary, derived from in the same direction. */
   DOMAIN_ACTIVATION_FAILURE_VALUES,
+  /**
+   * The role §46 records for a transition no session decided (#140). Exported
+   * from the contract for the reason the two vocabularies above are: the module
+   * that writes the column and the map that labels it are one constant rather
+   * than two strings that drift.
+   */
+  SCHEDULED_JOB_ACTOR_ROLE,
   type AuditAction,
   type AuditActionPresentation,
   type AuditAudience,

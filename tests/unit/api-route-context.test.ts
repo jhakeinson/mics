@@ -12,9 +12,10 @@ import { ERROR_MESSAGES } from "@/lib/errors/codes";
  * It is asserted over the directory rather than over a list, so a route added
  * in a later phase is covered the day it lands. A route that legitimately
  * answers without a session — the Clerk webhook, which verifies a Svix
- * signature instead (§16.3) — will fail this test, and that is the intended
- * tripwire: it has to be written with its own deliberately named wrapper and
- * added to `UNAUTHENTICATED_ROUTES` below, in a reviewable diff.
+ * signature instead (§16.3), or #140's scheduled re-check, which compares a
+ * `CRON_SECRET` — will fail this test, and that is the intended tripwire: it has
+ * to be written with its own deliberately named wrapper and added to
+ * `UNAUTHENTICATED_ROUTES` below, in a reviewable diff.
  */
 
 const API_ROOT = join(process.cwd(), "src/app/api");
@@ -22,20 +23,31 @@ const API_ROOT = join(process.cwd(), "src/app/api");
 /**
  * Routes allowed to answer without a session, and adding to it is a decision.
  *
- * One entry, and #58's: Clerk calls the webhook, so there is no session and no
- * hostname to resolve a tenant from, and the Svix signature over the raw body is
- * the whole authorization instead (§16.3). It is written with its own
- * deliberately named wrapper — `clerkWebhookRoute` — which keeps §85's error
- * contract and §86's correlation id and skips only the context resolution it
- * cannot satisfy.
+ * Two entries, and each is a caller that cannot have a session at all:
  *
- * The exemption is not a free pass: `SIGNATURE_GATED_ROUTES` below asserts that
+ * - **#58's webhook.** Clerk calls it, so there is no session and no hostname
+ *   to resolve a tenant from, and the Svix signature over the raw body is the
+ *   whole authorization instead (§16.3). Its wrapper is `clerkWebhookRoute`.
+ * - **#140's scheduled re-check.** Vercel's cron scheduler calls it, on the
+ *   deployment URL rather than a tenant's hostname, so there is neither a
+ *   session nor a tenant; the `CRON_SECRET` Vercel sends on the `Authorization`
+ *   header is the whole authorization, compared in constant time. Its wrapper
+ *   is `cronRoute`, and unlike the webhook's it performs that check *itself* —
+ *   reading a header consumes nothing, whereas verifying a Svix signature
+ *   consumes the body and so cannot be done before the handler.
+ *
+ * Both are written with their own deliberately named wrapper, which keeps §85's
+ * error contract and §86's correlation id and skips only the context resolution
+ * it cannot satisfy.
+ *
+ * The exemption is not a free pass: the second `describe` below asserts that
  * each listed route still refuses a request that proves nothing, so a route
  * added here to make this file pass would have to actually be gated by
  * something (CODING_STANDARDS 8.5).
  */
 const UNAUTHENTICATED_ROUTES: readonly string[] = [
   "src/app/api/webhooks/clerk/route.ts",
+  "src/app/api/cron/domains/recheck/route.ts",
 ];
 
 const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] as const;
@@ -63,16 +75,22 @@ vi.mock("next/headers", () => ({
   headers: () => Promise.resolve(new Headers()),
 }));
 
-// The unit project loads no environment on purpose; this stands in for the two
-// variables the paths below read — the logging one behind a refusal, and the
-// webhook signing secret, without which the signature check could not report an
-// unsigned request as unauthenticated rather than as a misconfiguration.
+// The unit project loads no environment on purpose; this stands in for the
+// variables the paths below read — the logging one behind a refusal, and the two
+// secrets, without which neither gate could report a caller that proves nothing
+// as *unauthenticated* rather than as a misconfiguration of ours.
 vi.mock("@/lib/env", () => ({
   serverEnv: () => ({
     LOG_LEVEL: "silent",
     // Assembled for the reason the integration suite gives: the value is
     // invented here, but a `whsec_`-prefixed literal is what a scanner matches.
     CLERK_WEBHOOK_SIGNING_SECRET: `whsec_${Buffer.from("test-secret-not-a-real-one").toString("base64")}`,
+    // #140's cron secret, present for exactly the same reason the signing
+    // secret is: an *absent* one is an `INTERNAL_ERROR` by design — a
+    // deployment that cannot authorize anything is our fault, not the caller's
+    // — so a route left unconfigured here would answer 500 and the assertion
+    // below would be checking the wrong refusal.
+    CRON_SECRET: "cron-secret-not-a-real-one",
   }),
 }));
 

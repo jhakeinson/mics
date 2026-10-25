@@ -109,6 +109,12 @@ jobs:
       BLOB_READ_WRITE_TOKEN: vercel_blob_rw_placeholder-not-a-real-token
       RESIDENT_MINOR_MAX_AGE: "17"
       RESIDENT_SENIOR_MIN_AGE: "60"
+      # A placeholder, not a secret, and the same one .env.test.example ships:
+      # the scheduled re-check endpoint has to see itself as *configured* so the
+      # suite can prove it refuses a caller that does not present the secret
+      # (#140, criterion 1). An absent one is reported as a misconfiguration of
+      # ours instead, which is a different case and a different test.
+      CRON_SECRET: cron-secret-placeholder-not-a-real-one
       LOG_LEVEL: warn
 
     steps:

@@ -145,6 +145,27 @@ false result:
   membership changes made during the run are lost silently and the *next* run
   reads a stale row.
 
+## Scheduled work
+
+`vercel.json` declares the one cron job this deployment has: the hourly domain
+re-check at `/api/cron/domains/recheck` (#140, §87). It is the second endpoint
+that answers without a session — `CRON_SECRET`, which Vercel sends itself on the
+`Authorization` header, is the whole authorization — and it is the reason
+`tests/unit/api-route-context.test.ts` has two entries in
+`UNAUTHENTICATED_ROUTES` rather than one.
+
+**JSON takes no comments, so the schedule points nowhere.**
+`docs/runbooks/scheduled-domain-rechecks.md` is the interval, the backoff table,
+the give-up bound and what a run's log and report say;
+`src/modules/domains/recheck.ts` exports every parameter with the argument for
+it, and `tests/unit/domain-recheck-schedule.test.ts` fails the gate if the JSON
+and the constants drift apart. Three things in it bite: the hourly expression
+needs a **Pro plan** — Hobby runs a cron job once a day and a more frequent
+expression fails the *deployment* — there is no local cron at all, so a run is
+triggered with `curl` against your own port, and how many domains a run acts on
+is *derived* from the route's `maxDuration` rather than chosen, so changing
+either without the other fails the gate.
+
 ## Continuous integration
 
 `.github/workflows/ci.yml` gates every pull request and every push to `main`:

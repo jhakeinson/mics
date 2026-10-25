@@ -103,6 +103,29 @@ export {
   MUNICIPALITY_DOMAIN_REMOVED,
   type DomainRemovalDependencies,
 } from "./removal";
+export {
+  recheckDomains,
+  recheckDecision,
+  domainRecheckBackoffMs,
+  DOMAIN_RECHECK_SCHEDULE,
+  DOMAIN_RECHECK_PATH,
+  DOMAIN_RECHECK_MAX_DURATION_SECONDS,
+  DOMAIN_RECHECK_WORST_CASE_MS,
+  DOMAIN_RECHECK_ACTION_LIMIT,
+  DOMAIN_RECHECK_CANDIDATE_LIMIT,
+  DOMAIN_RECHECK_MAX_ATTEMPTS,
+  DOMAIN_RECHECK_BACKOFF_BASE_MS,
+  DOMAIN_RECHECK_BACKOFF_FACTOR,
+  DOMAIN_RECHECK_BACKOFF_CEILING_MS,
+  MUNICIPALITY_DOMAIN_VERIFICATION_ABANDONED,
+  MUNICIPALITY_DOMAIN_ACTIVATION_ABANDONED,
+  type DomainRecheckDependencies,
+  type DomainRecheckReport,
+  type RecheckDecision,
+  type RecheckHalf,
+  type RecheckTransition,
+} from "./recheck";
+export { type RecheckCandidate } from "./recheck-repository";
 
 /**
  * `vercelDomainRegistrar` and `vercelDomainReleaser` are deliberately **not**

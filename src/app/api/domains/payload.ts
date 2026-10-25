@@ -50,11 +50,25 @@ export type DomainPayload = {
    *
    * `verificationCheckedAt` is also what tells an administrator that a second
    * press inside the minimum interval returned the stored result: the timestamp
-   * did not move. `verificationGivenUpAt` stays off the wire until #140 can
-   * write one.
+   * did not move.
    */
   verificationCheckedAt: string | null;
   verificationFailureReason: string | null;
+  /**
+   * When the scheduled re-check stopped trying, and null while it is still
+   * trying (#140, criterion 6).
+   *
+   * On the wire now that something writes it. `status` already carries *that*
+   * the schedule gave up — `VERIFICATION_ABANDONED` and `ACTIVATION_ABANDONED`
+   * are two of the five values — and this is *when*, which is the half of the
+   * story a screen needs to say anything useful: "we stopped checking" is a
+   * fact an administrator can only act on once they know whether it was an hour
+   * ago or last month.
+   *
+   * One field for both halves, because the column is one: which half gave up is
+   * `status`'s to say, and why is the matching failure reason's.
+   */
+  verificationGivenUpAt: string | null;
   /**
    * What the *host* said about serving this domain, and when it was asked
    * (#139, criteria 6 and 7).
@@ -151,6 +165,7 @@ export function domainPayload(
     verifiedAt: record.verifiedAt?.toISOString() ?? null,
     createdAt: record.createdAt.toISOString(),
     verificationCheckedAt: record.verificationCheckedAt?.toISOString() ?? null,
+    verificationGivenUpAt: record.verificationGivenUpAt?.toISOString() ?? null,
     verificationFailureReason: record.verificationFailureReason,
     activationAttemptedAt: record.activationAttemptedAt?.toISOString() ?? null,
     activationFailureReason: record.activationFailureReason,

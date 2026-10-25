@@ -157,6 +157,28 @@ const serverSchema = z.object({
     .optional()
     .transform((value) => value || undefined),
 
+  // The shared secret Vercel sends when it invokes a cron job, and the whole
+  // authorization for the scheduled re-check endpoint (§87, #140).
+  //
+  // Vercel sends it *itself*, as `Authorization: Bearer <CRON_SECRET>`, for
+  // every cron invocation of a project that declares the variable
+  // (https://vercel.com/docs/cron-jobs/manage-cron-jobs#securing-cron-jobs) —
+  // so this is not a header we choose but one we have to match, and
+  // `requireCronSecret` matches exactly that shape.
+  //
+  // Optional and blank-tolerant, the idiom `CLERK_WEBHOOK_SIGNING_SECRET` uses
+  // and for the same two reasons: the tracked templates ship it blank
+  // (CODING_STANDARDS 3.2), and making it required would be the wrong loud
+  // failure — `serverEnv()` throws for the whole process, so a deployment
+  // missing it would stop answering requests it can serve perfectly well.
+  // The refusal is scoped to the one endpoint that cannot be authorized
+  // instead, and an *absent* secret is reported there as a fault of ours rather
+  // than as a rejected caller (`requireCronSecret`).
+  CRON_SECRET: z
+    .string()
+    .optional()
+    .transform((value) => value || undefined),
+
   LOG_LEVEL: z.enum(LOG_LEVELS).default("info"),
 });
 

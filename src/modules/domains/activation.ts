@@ -100,13 +100,41 @@ function auditableState(domain: TenantDomainRecord) {
     isVerified: domain.isVerified,
     isActive: domain.isActive,
     activationFailureReason: domain.activationFailureReason,
+    // Carried for the reason #138's `auditableState` carries it: a forced
+    // attempt on a given-up domain *clears* this column, and that is the one
+    // transition here made by an administrator overriding a decision of the
+    // platform's. An entry that did not show it would read as an ordinary
+    // retry (#140, criterion 7).
+    verificationGivenUpAt: domain.verificationGivenUpAt,
   };
 }
 
-/** Whether the last attempt is recent enough to still be the answer. */
-function withinMinimumInterval(attemptedAt: Date | null, at: Date): boolean {
+/**
+ * Whether the last attempt is recent enough to still be the answer.
+ *
+ * **One exception, and it is #140's**, exactly as on the verification side and
+ * for the same reason: an administrator may always force one fresh attempt on a
+ * domain the schedule has given up on (the ticket's second decision). It is
+ * self-limiting — the exception exists only while `verification_given_up_at` is
+ * set, and the attempt that takes it clears the column
+ * (`ActivationAttempt.resumesFromGiveUp`) — so a held-down control gets one
+ * provider call and then the ordinary floor.
+ *
+ * It matters here as well as there because a domain can be given up on in
+ * *either* half: `ACTIVATION_ABANDONED` is a proven domain the host would not
+ * serve, and a press on one of those reaches this function without a DNS lookup
+ * having happened at all (`verifyDomain` hands an already-verified row straight
+ * to the activator). Without the exception that press would answer from a
+ * stored result and the domain could never re-enter the loop.
+ */
+function withinMinimumInterval(domain: TenantDomainRecord, at: Date): boolean {
+  if (domain.verificationGivenUpAt !== null) {
+    return false;
+  }
+
   return (
-    attemptedAt !== null && at.getTime() - attemptedAt.getTime() < MINIMUM_ACTIVATION_INTERVAL_MS
+    domain.activationAttemptedAt !== null &&
+    at.getTime() - domain.activationAttemptedAt.getTime() < MINIMUM_ACTIVATION_INTERVAL_MS
   );
 }
 
@@ -219,6 +247,8 @@ function attemptFrom(
  *    cannot enforce. See the comment on the guard.
  * 1. A domain already serving has nothing to register. Return it **unchanged**.
  * 2. Inside the minimum interval, return the stored result — no provider call.
+ *    Unless the schedule has given up on this domain, which is #140's one
+ *    forced attempt (`withinMinimumInterval`).
  * 3. Ask the provider, outside any transaction: a third party's latency must
  *    never be the length of a database transaction, which on this path would
  *    hold a row lock for up to `REQUEST_TIMEOUT_MS` against every other caller
@@ -278,7 +308,7 @@ export async function activateVerifiedDomain(
 
   const at = now();
 
-  if (withinMinimumInterval(domain.activationAttemptedAt, at)) {
+  if (withinMinimumInterval(domain, at)) {
     return domain;
   }
 
@@ -289,7 +319,16 @@ export async function activateVerifiedDomain(
       context,
       tx,
       domain.id,
-      attemptFrom(domain, outcome, at),
+      {
+        ...attemptFrom(domain, outcome, at),
+        // #140's forced attempt, and the activation half of what
+        // `recordVerificationCheck` does with the same flag: the give-up marker
+        // is cleared and the attempt count restarts, so the next sweep sees a
+        // domain with attempts left rather than one it has abandoned. A forced
+        // attempt that fails therefore lands on `VERIFIED` — back in the queue,
+        // not back in the give-up.
+        resumesFromGiveUp: domain.verificationGivenUpAt !== null,
+      },
     );
 
     if (row === null) {

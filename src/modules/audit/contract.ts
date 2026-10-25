@@ -118,6 +118,8 @@ export const AUDIT_ACTIONS = [
   "municipality_domain.activation_failed",
   "municipality_domain.made_primary",
   "municipality_domain.removed",
+  "municipality_domain.verification_abandoned",
+  "municipality_domain.activation_abandoned",
   "feature_flag.created",
   "feature_flag.updated",
   "feature_flag.enabled",
@@ -426,11 +428,21 @@ const DOMAIN_TYPE_VALUES = {
   CUSTOM_DOMAIN: "Custom domain",
 } as const satisfies Record<string, string>;
 
-/** §87's onboarding lifecycle, as `municipality_domains.status` spells it (#137). */
+/**
+ * §87's onboarding lifecycle, as `municipality_domains.status` spells it
+ * (#137), with #140's two give-up states.
+ *
+ * The give-up labels say who stopped rather than what is wrong, because that is
+ * the fact the status carries that the reason column does not: the domain is
+ * exactly as pending, or exactly as dark, as it was — what changed is that
+ * nothing is going to check it again unless somebody asks.
+ */
 const DOMAIN_STATUS_VALUES = {
   PENDING_VERIFICATION: "Awaiting DNS verification",
   VERIFIED: "Verified, not yet serving",
   ACTIVE: "Serving",
+  VERIFICATION_ABANDONED: "Verification given up on",
+  ACTIVATION_ABANDONED: "Verified; activation given up on",
 } as const satisfies Record<string, string>;
 
 /**
@@ -812,6 +824,20 @@ export const AUDIT_ENTITIES: {
        * by.
        */
       verificationAttempts: { label: "Checks run", kind: NUMBER },
+      /**
+       * When the scheduled re-check stopped trying (#140, criterion 6). On the
+       * trail because it is the one transition in this phase that nobody asked
+       * for: an administrator reading their history has to be able to see that
+       * the platform stopped on its own, and when, or the domain simply appears
+       * to have gone quiet.
+       */
+      verificationGivenUpAt: { label: "Given up on", kind: TIMESTAMP },
+      /**
+       * How many provider registrations have been attempted (#140) — the
+       * activation half of `verificationAttempts`, and the count the activation
+       * give-up is bounded by.
+       */
+      activationAttempts: { label: "Registrations attempted", kind: NUMBER },
       /**
        * Why the host is not serving the domain yet (#139) — the other half of
        * the story `verificationFailureReason` tells, and never the same fact.
@@ -1300,6 +1326,45 @@ export const AUDIT_ACTION_PRESENTATIONS: {
     summary: "The municipality retired this hostname, and it no longer resolves.",
     creation: false,
   },
+  /**
+   * The schedule stopping (#140, criterion 10).
+   *
+   * Its own action rather than a last `verification_failed`, because it answers
+   * a different question. Every `verification_failed` entry says the record was
+   * not there *this time*; this one says nobody will look again — which is the
+   * entry an administrator wondering why their onboarding went silent is
+   * reading the trail for, and the one an operator diagnosing a dead
+   * onboarding filters §46 for.
+   *
+   * Written with a null actor and the recorded role `scheduled_job` (§46): no
+   * session decided it, and the trail says so rather than attributing the
+   * platform's own timeout to whoever happened to press the button last.
+   */
+  "municipality_domain.verification_abandoned": {
+    action: "municipality_domain.verification_abandoned",
+    entityType: "municipality_domain",
+    label: "Verification given up on",
+    summary:
+      "The scheduled re-check stopped trying to prove this domain, and nothing will check it again until somebody asks.",
+    creation: false,
+  },
+  /**
+   * The same, for the half the host owns.
+   *
+   * Two actions rather than one carrying which half it was, for the reason
+   * `activation_failed` is not `verification_failed`: a domain here is
+   * *proven*, and an entry telling its administrator their verification was
+   * given up on would send them back to a TXT record that was never the
+   * problem.
+   */
+  "municipality_domain.activation_abandoned": {
+    action: "municipality_domain.activation_abandoned",
+    entityType: "municipality_domain",
+    label: "Activation given up on",
+    summary:
+      "The scheduled re-check stopped asking the host to serve this verified domain, and nothing will ask again until somebody does.",
+    creation: false,
+  },
   "feature_flag.created": {
     action: "feature_flag.created",
     entityType: "feature_flag",
@@ -1483,6 +1548,29 @@ export function auditActionSummary(action: string): string | null {
 const PLATFORM_ACTOR_ROLE = "super_admin";
 
 /**
+ * `audit_logs.actor_role`'s value for a transition no session decided (§46,
+ * #140).
+ *
+ * §46 asks an entry to name the actor and the role they held, and a background
+ * job has neither: `actor_id` is null — the column has always allowed it, for
+ * exactly this — and this is what stands in the role's place. It is a *role*
+ * rather than a fake actor deliberately, because the honest answer to "who did
+ * this" is "nobody", and inventing a user id to carry the capacity would put a
+ * name on the platform's own timeout.
+ *
+ * Exported, unlike `PLATFORM_ACTOR_ROLE` above, and for the reason
+ * `DOMAIN_VERIFICATION_FAILURE_VALUES` is: the module that writes it imports
+ * from this one already, so the writer and the label can be one constant
+ * instead of two strings that drift. The platform role cannot do the same only
+ * because its home imports Clerk's server SDK.
+ *
+ * `scheduled_job` rather than a per-job name, because what a reader of the
+ * trail needs from this column is the *capacity* — nothing was authorized, and
+ * no person is answerable — and which job it was is already the action.
+ */
+export const SCHEDULED_JOB_ACTOR_ROLE = "scheduled_job";
+
+/**
  * The capacity an entry recorded, in the reader's words (§46, §21.1, §21.2).
  *
  * The column is `text` and holds a snapshot rather than a reference (#103), so
@@ -1498,6 +1586,10 @@ const PLATFORM_ACTOR_ROLE = "super_admin";
  */
 export function auditActorRoleLabel(role: string): string {
   if (role === PLATFORM_ACTOR_ROLE) return "Platform Administrator";
+  // Labelled rather than left to the fallback below: `scheduled_job` shown raw
+  // reads as a username to somebody scanning a column of people's roles, and
+  // the one thing this entry has to say is that there was no person.
+  if (role === SCHEDULED_JOB_ACTOR_ROLE) return "Scheduled job";
 
   return Object.hasOwn(ROLE_VALUES, role) ? ROLE_VALUES[role as OrganizationRole] : role;
 }

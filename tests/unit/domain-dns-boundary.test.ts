@@ -55,10 +55,17 @@ function sourceOf(name: string): string {
   return found[1];
 }
 
-/** The boundary itself, and the two files allowed to name its implementation. */
+/** The boundary itself, and the three files allowed to name its implementation. */
 const BOUNDARY = "modules/domains/dns.ts";
 const MODULE_BARREL = "modules/domains/index.ts";
 const VERIFY_ROUTE = "app/api/domains/[id]/verify/route.ts";
+/**
+ * #140's scheduled sweep, wired at its own route for the same reason the verify
+ * route wires it: the layer that decides what talks to the outside world is the
+ * route (ADR-0002), and the run takes the lookup as an argument so a test can
+ * drive it and assert the backoff by the boundary *not* being called.
+ */
+const CRON_ROUTE = "app/api/cron/domains/recheck/route.ts";
 
 describe("every DNS lookup in the application goes through the one boundary", () => {
   it("has source files to check, so a broken scan cannot pass silently", () => {
@@ -93,8 +100,10 @@ describe("every DNS lookup in the application goes through the one boundary", ()
    * boundary not being called, which a test can only assert about a boundary it
    * supplied.
    */
-  it("names the production lookup only at the route that injects it", () => {
+  it("names the production lookup only at the routes that inject it", () => {
+    // Sorted by path, which is what `files` is ordered by.
     expect(named((source) => /\bresolveTxtRecords\b/.test(source))).toEqual([
+      CRON_ROUTE,
       VERIFY_ROUTE,
       BOUNDARY,
       MODULE_BARREL,

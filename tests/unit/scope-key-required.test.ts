@@ -18,8 +18,26 @@ import { SCOPE_KEY_PARAM, computeScopeKey } from "@/lib/api/scope-key";
 
 const API_ROOT = join(process.cwd(), "src/app/api");
 
-/** Read routes allowed to answer without a scope key. Empty, and adding to it is a decision. */
-const UNKEYED_READS: readonly string[] = [];
+/**
+ * Read routes allowed to answer without a scope key, and adding to it is a
+ * decision.
+ *
+ * One entry, and it is a `GET` that is not a read (#140). Vercel triggers a
+ * cron job with an HTTP `GET`
+ * (https://vercel.com/docs/cron-jobs#how-cron-jobs-work), so the scheduled
+ * domain re-check answers on the method this file scans for — but ADR-0004's
+ * key is a *cache* key for a tenant-scoped read, and the sweep is none of
+ * those things: it mutates, it runs across every tenant at once, and its caller
+ * has no session and therefore no scope to compute a key from. Requiring one
+ * would be requiring the scheduler to prove a scope nobody granted it.
+ *
+ * It is gated instead by the `CRON_SECRET` Vercel sends, which
+ * `tests/unit/api-route-context.test.ts` asserts — so the exemption here is not
+ * a route answering to nothing.
+ */
+const UNKEYED_READS: readonly string[] = [
+  "src/app/api/cron/domains/recheck/route.ts",
+];
 
 const READ_METHODS = ["GET", "HEAD"] as const;
 
