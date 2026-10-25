@@ -21,6 +21,16 @@ const LOCAL_HOSTNAMES = new Set(["localhost", "127.0.0.1", "[::1]", "0.0.0.0"]);
  */
 const LOCAL_SUFFIX = ".localhost";
 
+/**
+ * RFC 2606's reserved testing TLD, which no registry delegates — so a name
+ * under it can only ever be reached through a resolver rule this machine
+ * declared. The seeded custom domain lives here (`DEMO_CUSTOM_DOMAIN`, #142),
+ * because a `.localhost` name can never be a `CUSTOM_DOMAIN`; and it is served
+ * by the same local server as everything else, so it is plain http like
+ * `.localhost` rather than the https a real tenant domain gets.
+ */
+const TEST_SUFFIX = ".test";
+
 /** Rejects anything that is an origin, a path or a credential, not a hostname. */
 const HOSTNAME_SHAPE = /^[a-z0-9.[\]:-]+$/;
 
@@ -46,7 +56,8 @@ export function tenantBaseUrl(hostname: string): string {
   }
 
   const host = normalized.split(":")[0];
-  const isLocal = LOCAL_HOSTNAMES.has(host) || host.endsWith(LOCAL_SUFFIX);
+  const isLocal =
+    LOCAL_HOSTNAMES.has(host) || host.endsWith(LOCAL_SUFFIX) || host.endsWith(TEST_SUFFIX);
   const scheme = isLocal ? "http" : "https";
 
   return `${scheme}://${normalized}`;
