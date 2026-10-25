@@ -29,7 +29,15 @@ import type { TxtAnswer } from "@/modules/domains/dns";
  * recorded reason and the operator's log line are built from.
  */
 
-const TOKEN = "3PqL_0xa-Z9vT2sYb1cD4eF5gH6iJ7kL8mN9oP0qRs";
+/**
+ * Readable rather than random, on purpose. A real token is 32 random bytes in
+ * `base64url`, and a literal of that shape is exactly what a credential scanner
+ * flags as a high-entropy secret — it did, on this file, in #144. Nothing here
+ * depends on the token being random: `evaluateTxtAnswer` compares strings, and
+ * this one stays inside `VERIFICATION_TOKEN_PATTERN` and keeps lowercase
+ * letters, which the wrong-case case below needs.
+ */
+const TOKEN = "fixture-verification-token-not-a-real-secret";
 
 const answer = (values: string[]): TxtAnswer => ({ kind: "RECORDS", values });
 
