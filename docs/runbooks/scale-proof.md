@@ -1,5 +1,190 @@
 # Runbook: the registry's scale proof
 
+## Phase 12: production-size proof (#13)
+
+The sections below this one are the **historical 10,000 + 5,000 baselines**,
+not evidence for hundreds of thousands. The additive production-size harness
+uses the same seeded registry generator at **300,000 + 150,000 residents**, with
+**40 barangays per tenant** and **30,000 + 15,000 duplicate pairs**. The logical
+fields and seed are repeatable; UUIDv7 identities are freshly allocated.
+
+### Safe, repeatable invocation
+
+**Never run this concurrently with a suite truncating the same database.** The
+production harness refuses the shared `mics_test` database and every hosted
+endpoint **before migration or seeding**. It only accepts the explicitly named,
+isolated local database below, on the existing local test container. Get the
+lead's approval before creating it. Do not point a scale test at Neon.
+
+```bash
+# Once, after confirming this exact database does not already exist:
+docker exec mics-postgres-test createdb -U mics mics_test_phase12_scale
+
+DATABASE_URL=postgresql://mics:mics@localhost:5434/mics_test_phase12_scale \
+DATABASE_URL_UNPOOLED=postgresql://mics:mics@localhost:5434/mics_test_phase12_scale \
+TEST_DATABASE_URL=postgresql://mics:mics@localhost:5434/mics_test_phase12_scale \
+pnpm test:scale:production
+```
+
+For a **seed-only command**, use the same three explicit URLs and append
+`-t "seeds the repeatable production population"` to `pnpm test:scale:production`.
+It still migrates, truncates, generates and validates the complete population,
+but leaves an existing full measurement artifact untouched.
+
+The three URLs must be explicit and identical. The production setup preserves
+these URLs across the ordinary test dotenv loader (which otherwise overrides
+shell values with `.env.test`). It enables the real process cache with its
+30-second TTL rather than `.env.test`'s zero TTL. Migrations use the same
+isolated local endpoint. Each run **truncates and reseeds that database** and
+vacuum-analyzes after bulk loading. It never changes the shared environment
+files. This config is separate from both `pnpm test:run` and `pnpm test:scale`.
+
+### Coverage and measurement boundaries
+
+[The production suite](<../../tests/scale/production-scale.test.ts>) captures
+SQL at the real driver's entry point and passes the captured parameters to
+`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)`. It retains raw plans (including
+buffer reads, actual row counts, residual filters and index conditions),
+indexes, database execution time, and seven warm whole-call samples per read.
+
+- Registry page **and total** for list, trigram search, active, archived,
+  senior, registration date, modification date and barangay scope.
+- Every municipal and barangay dashboard aggregate, including duplicates,
+  distributions and puroks.
+- **All ten report keys**, under both municipal and barangay scope, enforced
+  against the production closed report-key tuple. This includes both
+  age-by-barangay reports whose covering-index gap Phase 10 identified.
+- Export **count and CSV stream**, for the whole tenant, a large filtered set
+  and a term search. The stream records first/middle/last page plans,
+  row-count agreement, bytes, first byte and last byte, and sampled process RSS.
+  RSS includes retained V8/driver state and is not a bounded-memory proof. The
+  first byte is the CSV header, before resident SQL, not first-resident latency.
+- Closed-loop read workers at concurrency 1, 10 and 25, twenty iterations each,
+  alternating two tenants and mixing list/search/dashboard/report reads.
+  Each simulated request uses a **fresh context object**, evaluates the real
+  accessor through OpenFeature's PostgreSQL provider, and checks opposite
+  tenant flag values. Cache stats and actual feature-store SQL must agree;
+  a cached safe-default failure cannot silently count as success. Reports
+  include request/flag p50/p95/p99, throughput, failures, cache hit rate and
+  sampled pool connection/queue peaks.
+
+These are **local pooled repository + CSV-composition measurements**, not
+HTTP/API/SSR, authenticated browser, hosted Neon HTTP/PgBouncer or Vercel
+measurements. Pool queue peaks are sampled at dispatch/completion and can miss
+shorter transients. Single-process warm-cache figures cannot predict hit rates
+across serverless instances. §82 specifies scale, not a numeric latency SLA;
+this harness does **not invent one** or reuse 10k timing thresholds for 300k.
+The legacy suites retain their own measured timing and plan assertions.
+
+The complete evidence is written to
+[the scale results](<phase12-scale-results.json>) on every run, including a
+partial run that reaches teardown. Its measured timestamp, machine and
+PostgreSQL settings are part of the evidence. Inspect test failures as well as
+the artifact: an artifact's presence alone does not mean every test passed.
+
+### Measurements and findings
+
+The approved pre-index run completed successfully on **2026-10-26 UTC**, and the
+post-migration full suite (`0027_dizzy_sentinel.sql`) completed on **2026-10-26T19:44:53Z**
+([phase12-scale-results.json](<phase12-scale-results.json>)):
+PostgreSQL 16.13, Node 24.5, Ryzen 7 8845HS (16 logical CPUs), 24.9 GB host RAM,
+128 MB PostgreSQL shared buffers, default `random_page_cost=4`. Bulk population
+took **79.4–83.5 s**. The full before-index run and controlled candidate comparison
+are retained in [the before-index evidence](<phase12-scale-before-index.json>).
+Host contention and cache warmth affect timings; these are local observations,
+not production capacity promises.
+
+| Operation (post-migration 0027) | Whole-call median (ms), seven warm calls |
+| --- | ---: |
+| Registry first page + exact total | 8.26 |
+| Trigram search + exact total (`santos`) | 177.71 |
+| Active / archived page + total | 13.93 / 5.10 |
+| Seniors / registration / update filter page + total | 6.19 / 4.86 / 4.68 |
+| Municipal total / age groups / sex / civil status | 7.84 / 10.69 / 10.56 / 12.30 |
+| Population by barangay | 40.89 |
+| Minors / senior citizens by barangay (municipal) | 39.80 / 39.81 |
+| Minors / senior citizens by barangay (barangay-scoped) | 1.24 / 1.23 |
+
+| Export (post-migration 0027) | Residents | Bytes | Statements | CSV completion |
+| --- | ---: | ---: | ---: | ---: |
+| Whole circulating tenant | 288,214 | 25,964,222 | 289 | 4.76 s |
+| Active female residents | 143,941 | 13,120,115 | 144 | 2.37 s |
+| Term search (`santos`) | 11,709 | 1,026,534 | 12 | 2.36 s |
+
+The export's pre-byte **count is measured separately**: whole-tenant count
+uses the existing partial index, filtered count the sex covering index, and
+term count both trigram GIN indexes. The term export repeatedly pays for a
+trigram candidate scan and sort on each keyset page (sampled page database
+execution 169–201 ms); it is not the same throughput as an unsearched export.
+No claim is made about a universal maximum export or function deadline.
+
+| Concurrent workers (post-migration 0027) | Requests | req/s | Request p95 / p99 ms | Flag p95 ms | TTL hit rate | Store SQL | Sampled pool queue peak |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 20 | 33.83 | 75.63 / 87.74 | 2.58 | 90% | 2 | 0 |
+| 10 | 200 | 95.16 | 270.72 / 319.57 | 0.37 | 99% | 2 | 8 |
+| 25 | 500 | 102.02 | 512.62 / 675.23 | 0.55 | 99.6% | 2 | 38 |
+
+All three had **zero failures**, two cold tenant misses, no TTL expiry or
+entry eviction, and at most ten pool connections. This short, warm-process
+run demonstrates pooling contention: throughput nearly plateaus at 25 workers
+while tail latency and queue length rise. A larger connection pool is **not**
+a demonstrated fix. These requests alternate tenants and perform real flag
+checks with opposite expected values; they are not mock-provider timings.
+
+#### Measured index decision: age group crossed with barangay
+
+Phase 10's suspected coverage gap is real. Municipal minors/seniors-by-barangay
+used a sequential scan of **all 450,000 resident rows** before grouping the
+tenant's 288,214 circulating records. The controlled comparison on identical
+rows measured the minors aggregate at **179.97 ms / 13,225 root buffers**.
+A partial `(municipality_id, barangay_id, date_of_birth)` index changed it to
+an **Index Only Scan, zero heap fetches**, **59.70 ms / 2,043 buffers** on its
+first new-index read (including 1,939 physical shared-buffer reads; the
+separately executed warm text plan was 50.79 ms). The barangay-scoped
+aggregate changed **4.11 → 1.26 ms**, **4,999 → 54 buffers**.
+
+The index costs **23 MB** on this fixture. Existing list/count and
+population-by-barangay plans retained their narrower indexes. The schema and
+[migration](<../../src/db/migrations/0027_dizzy_sentinel.sql>) now declare it;
+production tests pin its name and zero heap fetches for both demographic
+reports under both scopes. Timing is recorded, not asserted. To repeat the
+controlled comparison on an already populated isolated database, run
+`pnpm exec tsx tests/scale/compare-age-index.mts` with the same three explicit
+URLs. That script temporarily drops/recreates **only this secondary index**;
+reserve the database against all other use first. It requires the recorded
+population still to exist, since it replays its captured UUID parameters.
+
+#### Remaining costs, not hidden behind a blanket scan ban
+
+- **Data quality:** 290.45 ms database execution, scanning the resident heap
+  (13,217 resident buffers) to inspect address/date/id values for the tenant's
+  288,214 circulating rows. The non-sargable rules require those values; the
+  tenant is two thirds of the table, so visiting most heap pages through a
+  bitmap need not be cheaper. No simple date index covers the address rules,
+  and a wide, rule-specific covering index was **not** justified here.
+- **Potential duplicates:** the count is index-served (17.13 ms); its wide
+  row projection uses a parallel resident scan (52.99 ms). Three workers each
+  kept about 96,071 and rejected 53,929 rows. The active-pair index covers
+  ids/scope, not the names/date projection. This is an honest O(table) read at
+  this population and selectivity, not a claim that the indexed count fixes
+  the report's row statement. Rework would need measured alternatives, not an
+  arbitrary ban on sequential scans or a wide PII index added speculatively.
+- **Ordering index:** the list's 20 rows still require thousands of surname
+  entries plus an incremental sort because only the first ordering column is
+  indexed. The full plans expose actual rows and filtering; an index's mere
+  presence is not proof of O(page-size) work.
+- Scanning the tiny `barangays` table is expected and is not treated as a
+  resident-registry regression. Existing DOB, created-at and updated-at
+  composites are exercised separately rather than declared redundant from an
+  unfiltered page's plan.
+
+The post-migration full-run evidence is linked above; compare its timestamp
+and plans with the preserved pre-index run. Hosted HTTP/SSR load remains a
+separate proof owned by the lead, not something these repository figures
+pretend to measure.
+
+---
+
 Phase 6 pushed §50's paging, §50.1's sorting, §51's search and §52's filters
 into SQL behind §83's indexes. This is the check that the planner agrees
 (#80) — ten thousand residents, `EXPLAIN (ANALYZE)` over the queries the

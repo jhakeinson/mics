@@ -186,7 +186,18 @@ const RECONCILABLE_INSTANCES: readonly string[] = ["dev"];
 
 const PRODUCTION_ALIASES: readonly string[] = ["prod", "production", "live"];
 
-export function resolveInstanceTarget(instance: string | undefined): InstanceTarget {
+export function resolveInstanceTarget(
+  instance: string | undefined,
+  options: { allowProduction?: boolean; apply?: boolean; confirmProduction?: string } = {},
+): InstanceTarget {
+  // #13: production is opt-in even for reads, and writes need a second,
+  // verb-specific acknowledgement. Aliases and instance ids never opt in.
+  if (instance === "prod" && options.allowProduction === true) {
+    if (options.apply === true && options.confirmProduction !== "prod") {
+      return { kind: "REFUSED", reason: "production writes require --confirm-production prod" };
+    }
+    return { kind: "ALLOWED", instance: "prod" };
+  }
   if (instance === undefined || instance.trim() === "") {
     // No default: `clerk`'s own default is the linked application's resolved
     // instance, which is the one thing a reconciliation must not inherit.
@@ -198,7 +209,7 @@ export function resolveInstanceTarget(instance: string | undefined): InstanceTar
   if (PRODUCTION_ALIASES.includes(named.toLowerCase())) {
     return {
       kind: "REFUSED",
-      reason: "the production instance is provisioned by Phase 12 (#13), not by this reconciliation",
+      reason: "production requires exact --instance prod --allow-production; writes also require --confirm-production prod (#13)",
     };
   }
 

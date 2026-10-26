@@ -91,7 +91,8 @@ export async function verifyClerkWebhook(request: Request): Promise<VerifiedWebh
   } catch (cause) {
     throw new AppError("UNAUTHENTICATED", {
       detail: "A webhook's Svix signature did not verify",
-      logFields: { refusalReason: "WEBHOOK_SIGNATURE_INVALID", messageId },
+      // An unverified delivery id is arbitrary client text, not diagnostic data.
+      logFields: { refusalReason: "WEBHOOK_SIGNATURE_INVALID" },
       cause,
     });
   }

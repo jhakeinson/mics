@@ -1,4 +1,4 @@
-import { reportFailure } from "./failure";
+import { observeApiRoute } from "./telemetry";
 
 /**
  * The wrapper the Clerk webhook is written with, and the one route wrapper that
@@ -27,11 +27,5 @@ import { reportFailure } from "./failure";
 export function clerkWebhookRoute(
   handler: (request: Request) => Response | Promise<Response>,
 ): (request: Request) => Promise<Response> {
-  return async (request) => {
-    try {
-      return await handler(request);
-    } catch (thrown) {
-      return reportFailure(thrown, request);
-    }
-  };
+  return async (request) => observeApiRoute(request, "webhook", () => handler(request));
 }

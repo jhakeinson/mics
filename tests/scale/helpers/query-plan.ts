@@ -123,6 +123,8 @@ export type QueryPlan = {
    * of the page, with the driver, the network and drizzle excluded. */
   readonly executionMs: number;
   readonly planningMs: number;
+  /** Full JSON preserves buffers, row removals and cursor index conditions for review. */
+  readonly raw: unknown;
   /** The plan as `EXPLAIN` prints it, kept so a failure can show it rather
    * than asserting against something the reader cannot see. */
   readonly text: string;
@@ -189,6 +191,7 @@ export async function explain(
     nodes: flatten(plan),
     executionMs: timings["Execution Time"],
     planningMs: timings["Planning Time"],
+    raw: plan,
     text: (printed.rows as { "QUERY PLAN": string }[])
       .map((row) => row["QUERY PLAN"])
       .join("\n"),

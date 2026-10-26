@@ -219,6 +219,18 @@ describe("the instance a reconciliation may target", () => {
     expect(resolveInstanceTarget(instance).kind).toBe("REFUSED");
   });
 
+  it("allows an explicitly opted-in production check but not implicit production writes", () => {
+    expect(resolveInstanceTarget("prod", { allowProduction: true })).toEqual({ kind: "ALLOWED", instance: "prod" });
+    expect(resolveInstanceTarget("prod", { allowProduction: true, apply: true }).kind).toBe("REFUSED");
+    expect(resolveInstanceTarget("prod", { allowProduction: true, apply: true, confirmProduction: "dev" }).kind).toBe("REFUSED");
+    expect(resolveInstanceTarget("prod", { allowProduction: true, apply: true, confirmProduction: "prod" })).toEqual({ kind: "ALLOWED", instance: "prod" });
+    expect(resolveInstanceTarget("prod", { apply: true, confirmProduction: "prod" }).kind).toBe("REFUSED");
+  });
+
+  it.each(["production", "live", "PROD", " prod", "ins_123"])("refuses opted-in alias %s", (instance) => {
+    expect(resolveInstanceTarget(instance, { allowProduction: true, apply: true, confirmProduction: "prod" }).kind).toBe("REFUSED");
+  });
+
   it("refuses an instance id, which could be production's", () => {
     expect(resolveInstanceTarget("ins_3J0XCw76RcXBw5SW1oI1q5IAXcu").kind).toBe("REFUSED");
   });

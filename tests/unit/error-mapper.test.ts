@@ -82,12 +82,12 @@ describe("mapErrorToContract", () => {
     );
   });
 
-  it("keeps an Error cause legible in the log rather than rendering it as {}", () => {
-    const mapped = map(
-      new AppError("CONFLICT", { cause: new Error("deadlock detected") }),
-    );
-
-    expect(mapped.log.fields.cause).toBe("Error: deadlock detected");
+  it("keeps an allowlisted cause code without its potentially sensitive message", () => {
+    const mapped = map(new AppError("CONFLICT", {
+      cause: Object.assign(new Error("deadlock with resident parameters"), { code: "40P01" }),
+    }));
+    expect(mapped.log.fields).toMatchObject({ errorCategory: "database", diagnosticCode: "40P01" });
+    expect(JSON.stringify(mapped.log)).not.toContain("resident parameters");
   });
 
   it("carries the correlation id the request arrived with", () => {
@@ -123,15 +123,17 @@ describe("mapErrorToContract", () => {
 
     expect(mapped.log.level).toBe("error");
     expect(mapped.log.fields.errorName).toBe("Error");
-    expect(mapped.log.fields.errorMessage).toBe('relation "residents" does not exist');
-    expect(mapped.log.fields.stack).toBe(thrown.stack);
+    expect(mapped.log.fields.errorMessage).toBe("An unexpected operation failed");
+    expect(mapped.log.fields.errorCategory).toBe("unexpected");
+    expect(mapped.log.fields).not.toHaveProperty("stack");
+    expect(JSON.stringify(mapped.log)).not.toContain("residents");
   });
 
   it("logs an intended 4xx failure as a warning, not an error", () => {
     const mapped = map(new AppError("NOT_FOUND", { detail: "resident 7", logFields: { id: 7 } }));
 
     expect(mapped.log.level).toBe("warn");
-    expect(mapped.log.fields.errorMessage).toBe("resident 7");
+    expect(mapped.log.fields.errorMessage).toBe("An application operation was refused or failed");
     expect(mapped.log.fields.id).toBe(7);
   });
 
@@ -159,7 +161,7 @@ describe("mapErrorToContract", () => {
     expect(mapped.status).toBe(500);
     expect(mapped.body.error.code).toBe("INTERNAL_ERROR");
     expect(mapped.body.error.message).toBe(ERROR_MESSAGES.INTERNAL_ERROR);
-    expect(mapped.log.fields.unknownErrorCode).toBe("RESIDENT_ON_FIRE");
+    expect(mapped.log.fields.unknownErrorCode).toBe(true);
   });
 
   it("handles a thrown non-error without letting its content escape", () => {
@@ -173,6 +175,7 @@ describe("mapErrorToContract", () => {
   it("truncates a hostile log payload rather than writing it whole", () => {
     const mapped = map("x".repeat(5_000));
 
-    expect(String(mapped.log.fields.thrownValue).length).toBeLessThanOrEqual(512);
+    expect(mapped.log.fields).not.toHaveProperty("thrownValue");
+    expect(JSON.stringify(mapped.log).length).toBeLessThan(512);
   });
 });

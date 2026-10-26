@@ -4,6 +4,7 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { auditLogs, barangays, municipalities, systemSettings, users } from "@/db/schema";
 import { CORRELATION_HEADER } from "@/lib/logging/correlation";
+import * as environment from "@/lib/env";
 import type { AuditActor, RenderedAuditDiff } from "@/modules/audit";
 import type { ScopedRequestContext } from "@/lib/auth/tenant-request-context";
 
@@ -318,13 +319,31 @@ describe("an entry a signed-in administrator wrote", () => {
   it("names them, and carries the correlation id their own mutation answered with", async () => {
     await signIn();
 
-    const mutation = await PATCH_BRANDING(
-      new Request(await urlFor("/api/branding"), {
-        method: "PATCH",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ appName: "San Roque Portal" }),
-      }),
-    );
+    // Exercise the production INFO stream without editing the shared test env.
+    const configured = environment.serverEnv();
+    const configuredLevel = vi.spyOn(environment, "serverEnv").mockReturnValue({
+      ...configured,
+      LOG_LEVEL: "info",
+    });
+    const logged = vi.spyOn(console, "log").mockImplementation(() => {});
+    let mutation: Response;
+    let completion: Record<string, unknown> | undefined;
+
+    try {
+      mutation = await PATCH_BRANDING(
+        new Request(await urlFor("/api/branding"), {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ appName: "San Roque Portal" }),
+        }),
+      );
+      completion = logged.mock.calls
+        .map(([line]) => JSON.parse(String(line)) as Record<string, unknown>)
+        .find((line) => line.event === "api.request.completed");
+    } finally {
+      configuredLevel.mockRestore();
+      logged.mockRestore();
+    }
 
     expect(mutation.status).toBe(200);
 
@@ -347,6 +366,13 @@ describe("an entry a signed-in administrator wrote", () => {
     });
     expect(entry!.actorRole).toBe(MUNICIPAL_ADMIN);
     expect(entry!.correlationId).toBe(correlationId);
+    expect(completion).toMatchObject({
+      level: "info",
+      correlationId,
+      status: 200,
+      method: "PATCH",
+      durationMs: expect.any(Number),
+    });
   });
 
   it("says what changed, in the reader's words and with no column name (#104)", async () => {

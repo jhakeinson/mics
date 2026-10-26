@@ -585,7 +585,7 @@ describe("a check that does not (criterion 4)", () => {
     expect(record).toMatchObject({
       hostname: CUSTOM_HOSTNAME,
       reason: "LOOKUP_FAILED",
-      detail: "ESERVFAIL",
+      errorCategory: "dns",
     });
   });
 

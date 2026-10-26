@@ -3,6 +3,7 @@ import type { Logger } from "@/lib/logging/logger";
 import { correlationId, requestLogger } from "@/lib/logging/server";
 import { type ApiSuccessBody } from "@/lib/errors/contract";
 import { type MappedError } from "@/lib/errors/map";
+import { safeErrorSummary } from "@/lib/errors/diagnostic";
 
 /**
  * The correlation id travels back on the response as well as in an error
@@ -136,10 +137,8 @@ function reported(
   void body.pipeTo(relay.writable).catch((thrown: unknown) => {
     logger.error("a download failed after its response had begun", {
       correlationId: id,
-      // The message only, as `mapErrorToContract` would: a stack belongs in a
-      // log line with a stack field, and a download's failure is a database or
-      // a network fault whose message is the diagnosis.
-      reason: thrown instanceof Error ? thrown.message : String(thrown),
+      event: "api.download.failed",
+      ...safeErrorSummary(thrown),
     });
   });
 

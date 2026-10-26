@@ -588,10 +588,11 @@ describe("the provider is asked to release it, and may fail (criterion 9)", () =
         message: "Domain removed, but the hosting provider still holds it",
         hostname: CUSTOM_HOSTNAME,
         municipalityId: sanRoqueId,
-        detail: "403 forbidden",
+        errorCategory: "provider",
         remediation: "Detach the hostname from the hosting project by hand",
       }),
     );
+    expect(JSON.stringify(logRecords())).not.toContain("403 forbidden");
   });
 
   /**

@@ -426,7 +426,7 @@ async function reportOutcome(
     logger.error("Domain activation could not be performed", {
       ...fields,
       reason: "PROVIDER_UNAVAILABLE",
-      detail: outcome.detail,
+      errorCategory: "provider",
     });
 
     return;
@@ -435,6 +435,6 @@ async function reportOutcome(
   logger.warn("The hosting provider refused to serve a verified domain", {
     ...fields,
     reason: outcome.reason,
-    detail: outcome.detail,
+    errorCategory: "provider",
   });
 }

@@ -11,6 +11,7 @@ import { platformHostname, tenantBaseUrl, withPlatformPort } from "./fixtures/ba
 import {
   clerkSessionConfig,
   platformReadUrl,
+  sessionScopeKey,
   signIn,
   writeMunicipalityFlag,
 } from "./fixtures/clerk-session";
@@ -291,12 +292,13 @@ test.describe("a capability behind a flag", () => {
       // A public page first, so there is an origin whose local storage can be
       // written at all.
       await page.goto("/");
-      await page.evaluate(
-        ([key]) => window.localStorage.setItem(key!, "true"),
-        [LOCAL_STORAGE_KEY],
-      );
+      await page.evaluate(([key]) => {
+        window.localStorage.setItem(key!, "true");
+        window.sessionStorage.setItem(key!, "true");
+        document.cookie = `${key}=true; path=/; SameSite=Lax`;
+      }, [LOCAL_STORAGE_KEY]);
 
-      const response = await page.goto(SURFACE);
+      const response = await page.goto(`${SURFACE}?${CAPABILITY}=true`);
 
       // The server decides. Browser state is not an input to the evaluation —
       // there is no code path that reads one — so the capability is exactly as
@@ -304,6 +306,17 @@ test.describe("a capability behind a flag", () => {
       // no more present than before the key was written.
       expect(response?.status()).toBe(200);
       await expect(page.getByText(PANEL)).toHaveCount(0);
+      // §81 also needs a direct API denial: hiding the panel alone cannot prove
+      // that browser state failed to self-grant the advanced report capability.
+      const scopeKey = await sessionScopeKey(disabled);
+      expect(scopeKey, "the configured member must resolve before testing the flag gate").not.toBeNull();
+      const denied = await disabled.request.get("/api/reports/recently-modified", {
+        params: { scopeKey: scopeKey!, [CAPABILITY]: "true" },
+        headers: { "x-feature-flags": JSON.stringify({ [CAPABILITY]: true }) },
+      });
+      expect(denied.status()).toBe(404);
+      const deniedBody: unknown = await denied.json();
+      expect(deniedBody).toMatchObject({ error: { code: "FEATURE_DISABLED" } });
       // And the attempt is still sitting there, having done nothing.
       expect(await page.evaluate((key) => window.localStorage.getItem(key), LOCAL_STORAGE_KEY)).toBe(
         "true",

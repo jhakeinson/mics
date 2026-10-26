@@ -9,7 +9,10 @@ import {
 } from "@/lib/feature-flags/registry";
 import type { TenantRequestContext } from "@/lib/auth/tenant-request-context";
 
-import { withFeatureFlagEvaluationScope } from "./evaluation-scope";
+import {
+  currentFeatureFlagEvaluationScope,
+  withFeatureFlagEvaluationScope,
+} from "./evaluation-scope";
 import { MicsFeatureFlagProvider, type FeatureFlagSource } from "./provider";
 import { databaseFeatureFlags } from "./source";
 
@@ -104,7 +107,7 @@ export type FeatureFlagEvaluation = {
  * with what configuration?
  *
  * Both halves go through the OpenFeature client — the boolean through
- * `getBooleanValue` and §28's config through `getObjectValue` — rather
+ * `getBooleanDetails` and §28's config through `getObjectDetails` — rather
  * than through a second path into the provider, so replacing the provider
  * replaces both (§24).
  *
@@ -133,13 +136,20 @@ export async function evaluateFeatureFlag(
   const flags = registerFeatureFlagProvider();
 
   return withFeatureFlagEvaluationScope(context, environment, async () => {
-    const enabled = await flags.getBooleanValue(key, safeDefault(key), evaluationContext);
+    const enabled = await flags.getBooleanDetails(key, safeDefault(key), evaluationContext);
     // `null` is the default, and it is what an applicable row with no `config`
     // resolves to: absent configuration, for the feature's own defaults to
     // stand in for.
-    const config = await flags.getObjectValue(key, null, evaluationContext);
+    const config = await flags.getObjectDetails(key, null, evaluationContext);
+    const scope = currentFeatureFlagEvaluationScope();
 
-    return { key, enabled, config };
+    if (scope !== null) {
+      scope.evaluations.total += 2;
+      scope.evaluations.failures +=
+        Number(enabled.errorCode !== undefined) + Number(config.errorCode !== undefined);
+    }
+
+    return { key, enabled: enabled.value, config: config.value };
   });
 }
 

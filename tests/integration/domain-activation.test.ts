@@ -571,7 +571,7 @@ describe("the provider could not be reached (criterion 6)", () => {
    * the log (CODING_STANDARDS 7.1). The administrator is told which of the
    * three outcomes it was and nothing about our socket.
    */
-  it("keeps the outage's detail out of the payload and in the log", async () => {
+  it("keeps raw outage detail out of the payload and logs a safe category", async () => {
     await signInAtSanRoque();
     const id = await provenDomain();
 
@@ -583,7 +583,7 @@ describe("the provider could not be reached (criterion 6)", () => {
       expect.objectContaining({
         level: "error",
         message: "Domain activation could not be performed",
-        detail: "TimeoutError: signal timed out",
+        errorCategory: "provider",
         hostname: CUSTOM_HOSTNAME,
       }),
     );

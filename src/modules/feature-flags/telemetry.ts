@@ -1,7 +1,8 @@
 import type { TenantRequestContext } from "@/lib/auth/tenant-request-context";
 import { serverEnv } from "@/lib/env";
+import { safeErrorSummary } from "@/lib/errors/diagnostic";
 import type { FeatureFlagEnvironment } from "@/lib/feature-flags/environment";
-import { createLogger, type LogFields, type Logger } from "@/lib/logging/logger";
+import { createLogger, type Logger } from "@/lib/logging/logger";
 
 import type { FeatureFlagEvaluationScope } from "./evaluation-scope";
 
@@ -27,19 +28,6 @@ function loggerFor(context: TenantRequestContext): Logger {
 }
 
 /**
- * The technical detail §85 and CODING_STANDARDS 7.1 keep server-side. The
- * field names are `src/lib/errors/map.ts`'s, so an unreachable store reads the
- * same in a log search whether it surfaced here or as a request failure.
- */
-function failureFields(cause: unknown): LogFields {
-  if (cause instanceof Error) {
-    return { errorName: cause.name, errorMessage: cause.message, stack: cause.stack };
-  }
-
-  return { thrownType: typeof cause, thrownValue: String(cause) };
-}
-
-/**
  * The store could not be read, so every flag in this request answers with its
  * safe default (§35).
  *
@@ -60,9 +48,14 @@ export function logFeatureFlagStoreUnavailable(
   loggerFor(context).error(
     "Feature flag store unreachable; evaluation degrades to the safe default",
     {
+      event: "feature_flags.store_unavailable",
       environment,
       municipalityId: context.municipalityId,
-      ...failureFields(cause),
+      failureReason: "STORE_UNAVAILABLE",
+      // Database errors may quote a connection URL, SQL parameters or rows.
+      // An outage signal needs no arbitrary driver message or stack (§73).
+      thrownType: cause instanceof Error ? "Error" : typeof cause,
+      ...safeErrorSummary(cause),
     },
   );
 }
@@ -86,12 +79,15 @@ export function logFeatureFlagStoreUnavailable(
 export function reportFeatureFlagEvaluationCost(scope: FeatureFlagEvaluationScope): void {
   const { memoHits, cacheHits, cacheMisses, lastCacheRead } = scope.reads;
 
-  if (memoHits === 0 && cacheHits === 0 && cacheMisses === 0) {
+  if (scope.evaluations.total === 0 && memoHits === 0 && cacheHits === 0 && cacheMisses === 0) {
     return;
   }
 
   try {
     loggerFor(scope.context).info("Feature flag evaluation cost", {
+      event: "feature_flags.evaluation",
+      durationMs: Math.max(0, performance.now() - scope.startedAt),
+      evaluations: { ...scope.evaluations },
       environment: scope.environment,
       municipalityId: scope.context.municipalityId,
       reads: { memoHits, cacheHits, cacheMisses },
