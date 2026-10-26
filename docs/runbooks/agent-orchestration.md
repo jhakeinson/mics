@@ -223,15 +223,85 @@ Workers that were not told blocked on `ask` over it.
 - **`setup: running`** — the repository uses `wait-for-setup`, and the readiness
   window closed while `setup-worktree.sh` was still working. Read the setup
   terminal before doing anything; a failure in setup is the usual real cause
-  (next section).
+  (see "Setup stops before it allocates anything" below).
 - **`setup: not_applicable`** (a reused worktree) — the agent itself did not
-  start. Orca typed the launch command into the terminal and never submitted
-  it: the terminal sits at `❯ claude '--dangerously-skip-permissions'` with no
-  process behind it. This reproduced on fresh terminals and survived an app
-  restart, while a plain terminal executed commands normally.
+  start. The terminal sits at `❯ claude '--dangerously-skip-permissions'` with
+  no process behind it, and a status line under the prompt names the cause:
 
-The workaround is to start the agent in a plain terminal yourself and attach the
-task to it:
+  ```
+  -- MULTILINE -- (RET or C-m: insert a newline, C-j: run)
+  ```
+
+  That is a shell-configuration problem, not an Orca one, and the next
+  section is the cause, the fix and the workaround.
+
+**Mind the circuit breaker.** Three failed dispatches on one task mark it failed
+for good, and every `worker-start` that dies at readiness counts. Prove the
+launch path works before spending an attempt — with the `--command` probe in the
+next section, **not** with `terminal send --text … --enter`, which succeeds in
+exactly the shells where an agent launch fails.
+
+A failed dispatch leaves the task `failed`, and an abandoned one leaves it
+`blocked`; neither is startable. `orchestration task-update --id <task> --status
+ready` puts it back, which is the explicit-recovery use the command exists for.
+
+### An agent's launch command is typed and never runs
+
+**Check:** the `-- MULTILINE --` line above, in `terminal read` output or on
+screen. It comes from **ble.sh**, the Bash line editor, and it means the edit
+buffer holds a newline that should have been an Enter.
+
+**Orca is not at fault, though it looks exactly as if it were.** Orca delivers a
+startup command as a bracketed paste followed by a separate carriage return —
+`ESC[200~<command>ESC[201~` then `\r` — which is correct. It writes all of that
+in one burst. ble.sh's emacs keymap binds Enter to
+`accept-single-line-or-newline`, and that widget declines to run a line when
+input is still arriving faster than a person types: if the burst still holds
+`bleopt accept_line_threshold` characters or more when the Enter is processed
+(default `5`), ble.sh assumes the Enter is part of a paste and inserts a newline
+instead (`ble-edit/is-single-complete-line`). The buffer is now two lines, so
+every later Enter — Orca's, or one sent by hand — adds another line and runs
+nothing.
+
+It survives an app restart and reproduces on fresh terminals because the shell
+configuration does. It also stops Orca resuming an agent session after a restart,
+which is the same launch path. A plain terminal driven with `terminal send --text
+… --enter` is unaffected because there the Enter arrives on its own.
+
+**The fix is one line in `~/.blerc`**, scoped to the shells Orca types into:
+
+```bash
+[[ ${__orca_ready_marker-} ]] && bleopt accept_line_threshold=-1
+```
+
+Two details make that the right switch, and both were found the hard way:
+
+- Orca marks those shells with `ORCA_SHELL_FEATURES=markers,ready,identity` in
+  the environment, **but its own `--rcfile` wrapper unsets that variable in its
+  first lines, before `~/.bashrc` runs** — so gating on it never matches. The
+  same wrapper sets the plain shell variable `__orca_ready_marker=1` beforehand,
+  and that one *is* visible to `~/.bashrc` and `~/.blerc`. A terminal opened by
+  hand never has it. It is an Orca internal: if an Orca release renames it, the
+  symptom returns and nothing else breaks.
+- A negative threshold disables the check without unloading ble.sh, so the
+  terminal a person opens keeps the editor exactly as configured.
+
+Prove it on the launch path itself, because nothing else exercises it:
+
+```bash
+rm -f /tmp/orca-launch-ok
+orca-ide terminal create --worktree "<repoId>::<worktree path>" --command 'touch /tmp/orca-launch-ok'
+# the file appears within seconds with the fix; never without it
+```
+
+On this machine that probe failed without the line, ran with it, failed again
+with the line removed, and ran when it was restored. Two fixes that look right
+and are not: rebinding Enter to `accept-line` does not reach this check, and
+turning bracketed paste off (`bleopt term_bracketed_paste_mode=`) would make
+every multi-line paste a person makes run line by line.
+
+Until the shell is fixed, start the agent in a plain terminal yourself and
+attach the task to it:
 
 ```bash
 H=$(orca-ide terminal create --worktree "<repoId>::<worktree path>" --json | jq -r '.result.terminal.handle')
@@ -242,15 +312,6 @@ orca-ide orchestration worker-start --task <id> --worktree "<repoId>::<worktree 
 
 Both `--worktree` and `--terminal` are needed: `--terminal` alone resolves the
 worktree to the *caller's*, and fails `terminal_worktree_mismatch`.
-
-**Mind the circuit breaker.** Three failed dispatches on one task mark it failed
-for good, and every `worker-start` that dies at readiness counts. Prove a
-terminal can execute a command — `terminal send --text "echo ok" --enter`, then
-`terminal read` — before spending an attempt.
-
-A failed dispatch leaves the task `failed`, and an abandoned one leaves it
-`blocked`; neither is startable. `orchestration task-update --id <task> --status
-ready` puts it back, which is the explicit-recovery use the command exists for.
 
 ### Setup stops before it allocates anything, and the worktree is on Neon
 
