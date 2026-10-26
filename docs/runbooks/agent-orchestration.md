@@ -367,8 +367,20 @@ but the host could not reach the container subnet. `node-postgres` then times
 out on every connection, which surfaces as `pnpm db:migrate` hanging with no
 output, an integration suite failing in `global-setup` with `ECONNRESET`, and
 `docker exec … psql` working perfectly — the last of which is what makes it
-look like an application problem. `sudo systemctl restart docker` did not clear
-it; it is a host firewall state.
+look like an application problem.
+
+The cause was a fail-closed VPN, not Docker. A WireGuard kill switch whose
+`output` chain drops everything but the tunnel drops the host's packets to
+`docker0` too, and `docker-proxy` is the host talking to the container — so the
+port accepts and nothing comes back. `ip route get 172.17.0.2` naming the tunnel
+device instead of `docker0` is the giveaway; restarting Docker does not help.
+Exempt `docker0` / `172.17.0.0/16` in the VPN (as a local or guest network),
+not with a hand-added `ip rule`, which a kill switch may treat as a conflict.
+
+That exemption covers the shared database because `docker-compose.yml` puts it
+on the default bridge (`network_mode: bridge`) rather than a per-project network:
+`docker0` is one fixed interface, where a project network is a `br-<id>` that is
+renamed whenever it is recreated.
 
 Until it is fixed, the shared database can run on the host network instead,
 keeping the same name, volume and `localhost:5434` endpoint so that nothing
