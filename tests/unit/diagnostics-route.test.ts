@@ -112,11 +112,15 @@ describe("GET /api/diagnostics", () => {
     expect(JSON.stringify(body)).not.toContain("residents");
 
     // The detail the caller was not given is in the log, under the same id.
-    const line = JSON.parse(String(logged.mock.calls.at(-1)?.[0])) as Record<string, unknown>;
+    const line = logged.mock.calls
+      .map(([value]) => JSON.parse(String(value)) as Record<string, unknown>)
+      .find((record) => record.level !== "info")!;
     expect(line.correlationId).toBe(CORRELATION_ID);
     expect(line.level).toBe("error");
-    expect(line.errorMessage).toBe('relation "residents" does not exist');
-    expect(line.stack).toContain("route.ts");
+    expect(line.errorCategory).toBe("unexpected");
+    expect(line.errorMessage).toBe("An unexpected operation failed");
+    expect(line).not.toHaveProperty("stack");
+    expect(JSON.stringify(line)).not.toContain('relation "residents"');
     expect(line.path).toBe("/api/diagnostics");
     // The render that provoked the read, so the hop reads as one story (§86).
     expect(line.parentCorrelationId).toBe(PARENT_ID);
@@ -197,7 +201,9 @@ describe("GET /api/diagnostics without this request's scope key", () => {
 
     await GET(new Request(url("", null)));
 
-    const line = JSON.parse(String(logged.mock.calls.at(-1)?.[0])) as Record<string, unknown>;
+    const line = logged.mock.calls
+      .map(([value]) => JSON.parse(String(value)) as Record<string, unknown>)
+      .find((record) => record.level !== "info")!;
     expect(line.refusalReason).toBe("SCOPE_KEY_ABSENT");
   });
 

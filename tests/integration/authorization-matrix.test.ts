@@ -6,6 +6,9 @@ import {
   auditLogs,
   barangays,
   municipalities,
+  municipalityDomains,
+  residents,
+  featureFlags,
   systemSettings,
   users,
 } from "@/db/schema";
@@ -204,6 +207,10 @@ const { PUT: BARANGAY_STATUS } = await import("@/app/api/barangays/[id]/status/r
 const { GET: BRANDING_READ } = await import("@/app/api/branding/route");
 const { GET: PLATFORM_MUNICIPALITIES } = await import("@/app/api/municipalities/route");
 const { mirrorMembership } = await import("../helpers/mirror");
+const { assembledSecurityRoutes, SECURITY_ROUTE_MATRIX } = await import("./security-route-inventory");
+const { featureFlagRowCache } = await import("@/modules/feature-flags/source");
+const { serverEnv } = await import("@/lib/env");
+const ASSEMBLED_ROUTES = await assembledSecurityRoutes();
 
 const CORRELATION_ID = "8d4b1f77-0c2e-4f16-9c8a-2a5f3e0b71c4";
 
@@ -778,6 +785,7 @@ const CELLS: readonly Cell[] = SURFACES.flatMap((surface) =>
 
 /** San Roque's barangays, rebuilt so ids are known and statuses are fresh. */
 async function rebuildBarangays(): Promise<void> {
+  await db.execute(sql`truncate table ${residents} cascade`);
   await db.delete(users);
   await db.delete(barangays);
 
@@ -1469,5 +1477,285 @@ describe("§60's tenant-aware uniqueness, at the route seam", () => {
     expect(new Set(named.map((row) => row.municipalityId))).toEqual(
       new Set([sanRoqueId, exampleCityId]),
     );
+  });
+});
+
+/** Phase 12 extends the earlier success grid to EVERY exported API method. */
+describe("assembled application attack matrix (#13, §78–§81)", () => {
+  beforeEach(async () => {
+    featureFlagRowCache.clear();
+    for (const key of ["resident_registry", "duplicate_detection", "dashboard", "advanced_reports"]) {
+      await db.insert(featureFlags).values({
+        key, municipalityId: sanRoqueId, environment: serverEnv().FEATURE_FLAG_ENVIRONMENT, enabled: true,
+      }).onConflictDoUpdate({
+        target: [featureFlags.key, featureFlags.municipalityId, featureFlags.environment],
+        set: { enabled: true },
+      });
+    }
+  });
+
+  function routePath(route: (typeof ASSEMBLED_ROUTES)[number], id = NOWHERE_ID) {
+    return route.path.replaceAll("[id]", id).replaceAll("[key]", "advanced_reports")
+      .replaceAll("[municipalityId]", exampleCityId);
+  }
+
+  async function invoke(route: (typeof ASSEMBLED_ROUTES)[number], options: {
+    key?: string | null;
+    query?: Record<string, string>;
+    body?: unknown;
+    id?: string;
+  } = {}) {
+    const path = routePath(route, options.id);
+    const url = new URL(`http://${request.headers.get("host") ?? SAN_ROQUE_HOST}${path}`);
+    for (const [key, value] of Object.entries(options.query ?? {})) url.searchParams.set(key, value);
+    const scopeKey = options.key === undefined ? await currentScopeKey() : options.key;
+    if (scopeKey !== null) url.searchParams.set(SCOPE_KEY_PARAM, scopeKey);
+    const req = new Request(url, {
+      method: route.method,
+      headers: { "content-type": "application/json" },
+      ...(route.method === "GET" || route.method === "HEAD" ? {} : { body: JSON.stringify(options.body ?? {}) }),
+    });
+    return route.call(req, { params: Promise.resolve({
+      id: options.id ?? NOWHERE_ID, key: "advanced_reports", municipalityId: exampleCityId,
+    }) });
+  }
+
+  function hostileHeaders(host: string, route: (typeof ASSEMBLED_ROUTES)[number], inbound: Record<string, string>) {
+    request.scope = {};
+    request.headers = trustedRequestHeaders(new NextRequest(`http://${SAN_ROQUE_HOST}${routePath(route)}`, {
+      headers: {
+        host, "x-mics-tenant-slug": "examplecity", "x-mics-hostname": EXAMPLE_CITY_HOST,
+        "x-mics-domain-kind": "PLATFORM_SUBDOMAIN", "x-mics-municipality-id": exampleCityId,
+        ...inbound,
+      },
+    }));
+    request.headers.set(CORRELATION_HEADER, CORRELATION_ID);
+  }
+
+  it("has a literal authorization row for every exported method, without stale or duplicate entries", () => {
+    expect(ASSEMBLED_ROUTES.length).toBeGreaterThan(70);
+    expect(ASSEMBLED_ROUTES.map((route) => route.name).sort()).toEqual(
+      SECURITY_ROUTE_MATRIX.map(([name]) => name).sort(),
+    );
+    expect(new Set(SECURITY_ROUTE_MATRIX.map(([name]) => name)).size).toBe(SECURITY_ROUTE_MATRIX.length);
+    expect(ASSEMBLED_ROUTES.every((route) => route.expected.length === ACTORS.length)).toBe(true);
+  });
+
+  it.each(ASSEMBLED_ROUTES)("$name checks all six role/scope pairings independently of UI", async (route) => {
+    for (const [index, actor] of ACTORS.entries()) {
+      await signInAs(actor, route.path);
+      const response = await invoke(route);
+      expect(response.status, `${route.name}: ${actor.key}`).toBe(route.expected[index]);
+      // Consume export streams too: success must not hide a deferred failure.
+      await response.text();
+    }
+  });
+
+  it.each(ASSEMBLED_ROUTES)("$name refuses hostname/header/context attacks before touching a target", async (route) => {
+    await signInAs(actorNamed("municipalAdmin"), route.path);
+    const controlKey = await currentScopeKey();
+    for (const [host, inbound] of [
+      [EXAMPLE_CITY_HOST, {}],
+      [SAN_ROQUE_HOST, { "x-forwarded-host": EXAMPLE_CITY_HOST }],
+      [SAN_ROQUE_HOST, { "x-forwarded-host": "examplecity.localhost, sanroque.localhost" }],
+      ["unknown-security.localhost:3000", {}],
+      [SAN_ROQUE_HOST, { "x-forwarded-host": "https://sanroque.localhost" }],
+    ] as const) {
+      hostileHeaders(host, route, inbound);
+      const response = await invoke(route, {
+        key: controlKey,
+        query: { municipalityId: sanRoqueId, barangayId: fixture.barangayOne },
+        body: { municipalityId: sanRoqueId, barangayId: fixture.barangayOne },
+      });
+      expect(response.status, `${route.name}: ${host} ${JSON.stringify(inbound)}`).toBe(404);
+      const body = await response.text();
+      expect(body).not.toContain(exampleCityId);
+      expect(body).not.toContain(SAN_ROQUE_ORG);
+      expect(body).not.toContain("stack");
+    }
+  });
+
+  it.each(ASSEMBLED_ROUTES.filter((route) => route.method === "GET"))(
+    "$name rejects absent, forged and replayed scope keys", async (route) => {
+      await signInAs(actorNamed("municipalAdmin"), route.path);
+      const adminKey = await currentScopeKey();
+      for (const key of [null, "forged", `${adminKey}x`]) {
+        expect((await invoke(route, { key })).status, `${route.name}: ${key}`).toBe(422);
+      }
+      await signInAs(actorNamed("barangayEmployee"), route.path);
+      expect((await invoke(route, { key: adminKey })).status).toBe(422);
+    },
+  );
+
+  it.each(ASSEMBLED_ROUTES)("$name refuses a deactivated actor under an unchanged token", async (route) => {
+    await signInAs(actorNamed("municipalAdmin"), route.path);
+    const key = await currentScopeKey();
+    await db.update(users).set({ status: "INACTIVE" }).where(eq(users.clerkUserId, ACTOR_USER));
+    beginRequest(SAN_ROQUE_HOST, route.path);
+    expect((await invoke(route, { key })).status).toBe(403);
+  });
+
+  it("refuses anonymous calls to every assembled method", async () => {
+    for (const route of ASSEMBLED_ROUTES) {
+      beginRequest(SAN_ROQUE_HOST, route.path);
+      expect((await invoke(route)).status, route.name).toBe(401);
+    }
+  });
+
+  it("serves super_admin platform reads and re-reads the metadata grant on the next call", async () => {
+    clerk.session.userId = ACTOR_USER;
+    clerk.publicMetadata = { micsPlatformRole: "super_admin" };
+    for (const name of [
+      "GET /api/municipalities", "GET /api/platform/audit", "GET /api/platform/domains",
+      "GET /api/platform/feature-flags", "GET /api/platform/feature-flags/[key]",
+    ]) {
+      const route = ASSEMBLED_ROUTES.find((candidate) => candidate.name === name)!;
+      beginRequest("localhost:3000", route.path);
+      expect((await invoke(route)).status, name).toBe(200);
+    }
+    clerk.publicMetadata = {};
+    beginRequest("localhost:3000", "/api/municipalities");
+    expect((await invoke(ASSEMBLED_ROUTES.find((route) => route.name === "GET /api/municipalities")!)).status).toBe(403);
+  });
+
+  it("an unverified registered hostname is byte-identical to an unknown hostname on every method", async () => {
+    const hostname = `pending-${uuidV7()}.example.gov.ph`;
+    await db.insert(municipalityDomains).values({
+      municipalityId: sanRoqueId, hostname, domainType: "CUSTOM_DOMAIN",
+      status: "PENDING_VERIFICATION", isVerified: false, isActive: false,
+    });
+    await signInAs(actorNamed("municipalAdmin"), "/api/domains");
+    for (const route of ASSEMBLED_ROUTES) {
+      hostileHeaders(hostname, route, {});
+      const pending = await answer(await invoke(route));
+      hostileHeaders("unregistered-security.example.gov.ph", route, {});
+      expect(pending, route.name).toEqual(await answer(await invoke(route)));
+      expect(pending.status).toBe(404);
+    }
+  }, 20_000);
+
+  it("foreign domain ids are byte-identical to absent ids for verify, promote and remove", async () => {
+    const [foreign] = await db.select().from(municipalityDomains)
+      .where(eq(municipalityDomains.municipalityId, exampleCityId)).limit(1);
+    expect(foreign).toBeDefined();
+    await signInAs(actorNamed("municipalAdmin"), "/api/domains");
+    for (const name of ["POST /api/domains/[id]/verify", "POST /api/domains/[id]/primary", "DELETE /api/domains/[id]"]) {
+      const route = ASSEMBLED_ROUTES.find((candidate) => candidate.name === name)!;
+      const absent = await answer(await invoke(route));
+      expect(absent.status).toBe(404);
+      expect(await answer(await invoke(route, { id: foreign!.id }))).toEqual(absent);
+    }
+  });
+
+  it.each(ASSEMBLED_ROUTES)("$name rejects a forged organization claim", async (route) => {
+    await signInAs(actorNamed("municipalAdmin"), route.path);
+    clerk.session.orgId = "org_forged_security";
+    clerk.memberships = [];
+    beginRequest(SAN_ROQUE_HOST, route.path);
+    expect((await invoke(route)).status).toBe(404);
+  });
+
+  describe("real resident rows, not just authorization probes", () => {
+    const rows = { own: "", neighbour: "", foreign: "" };
+    const input = {
+      firstName: "Security", lastName: "Fixture", dateOfBirth: "1990-01-15",
+      sex: "MALE", civilStatus: "SINGLE",
+    } as const;
+    const namedRoute = (name: string) => ASSEMBLED_ROUTES.find((route) => route.name === name)!;
+
+    beforeEach(async () => {
+      for (const [key, municipalityId, barangayId, code] of [
+        ["own", sanRoqueId, fixture.barangayOne, "RES-900001"],
+        ["neighbour", sanRoqueId, fixture.barangayTwo, "RES-900002"],
+        ["foreign", exampleCityId, fixture.exampleCityBarangay, "RES-900001"],
+      ] as const) {
+        const [row] = await db.insert(residents).values({
+          ...input, municipalityId, barangayId, residentCode: code,
+          normalizedName: "fixture security", mobileNumber: "09171234567", normalizedPhone: "09171234567",
+        }).returning();
+        rows[key] = row!.id;
+      }
+    });
+
+    it.each([
+      ["GET /api/residents/[id]", {}],
+      ["PATCH /api/residents/[id]", { firstName: "Corrected" }],
+      ["POST /api/residents/[id]/archive", { reason: "Security test" }],
+      ["POST /api/residents/[id]/restore", {}],
+      ["GET /api/residents/[id]/history", {}],
+    ] as const)("%s gives byte-identical foreign, other-barangay and absent responses", async (name, body) => {
+      await signInAs(actorNamed("barangayAdmin"), "/api/residents");
+      const route = namedRoute(name);
+      const absent = await answer(await invoke(route, { id: NOWHERE_ID, body }));
+      expect(absent.status).toBe(404);
+      for (const id of [rows.neighbour, rows.foreign]) {
+        expect(await answer(await invoke(route, { id, body }))).toEqual(absent);
+      }
+      expect((await db.select().from(residents).where(eq(residents.id, rows.foreign)))[0]?.firstName).toBe(input.firstName);
+    });
+
+    it("serves the own-barangay read/edit and administrator archive/restore, but refuses municipal employee writes", async () => {
+      await signInAs(actorNamed("barangayEmployee"), "/api/residents");
+      expect((await invoke(namedRoute("GET /api/residents/[id]"), { id: rows.own })).status).toBe(200);
+      expect((await invoke(namedRoute("PATCH /api/residents/[id]"), {
+        id: rows.own, body: { firstName: "Corrected", municipalityId: exampleCityId, barangayId: fixture.exampleCityBarangay },
+      })).status).toBe(200);
+      const [updated] = await db.select().from(residents).where(eq(residents.id, rows.own));
+      expect(updated).toMatchObject({ firstName: "Corrected", municipalityId: sanRoqueId, barangayId: fixture.barangayOne });
+
+      await signInAs(actorNamed("barangayAdmin"), "/api/residents");
+      expect((await invoke(namedRoute("POST /api/residents/[id]/archive"), { id: rows.own, body: { reason: "Security test" } })).status).toBe(200);
+      expect((await invoke(namedRoute("POST /api/residents/[id]/restore"), { id: rows.own })).status).toBe(200);
+
+      await signInAs(actorNamed("municipalEmployee"), "/api/residents");
+      for (const id of [rows.own, rows.neighbour]) {
+        expect((await invoke(namedRoute("GET /api/residents/[id]"), { id })).status).toBe(200);
+        for (const name of ["PATCH /api/residents/[id]", "POST /api/residents/[id]/archive", "POST /api/residents/[id]/restore"]) {
+          expect((await invoke(namedRoute(name), { id, body: { firstName: "Forbidden", reason: "Forbidden" } })).status).toBe(403);
+        }
+      }
+    });
+
+    it("inbound tenant hints and query/body municipality ids cannot refile a registration", async () => {
+      await signInAs(actorNamed("barangayEmployee"), "/api/residents");
+      const route = namedRoute("POST /api/residents");
+      hostileHeaders(SAN_ROQUE_HOST, route, {});
+      const response = await invoke(route, {
+        query: { municipalityId: exampleCityId, barangayId: fixture.exampleCityBarangay },
+        body: { ...input, firstName: "UniqueRegistration", municipalityId: exampleCityId, barangayId: fixture.exampleCityBarangay },
+      });
+      expect(response.status).toBe(201);
+      const [created] = await db.select().from(residents).where(eq(residents.firstName, "UniqueRegistration"));
+      expect(created).toMatchObject({ municipalityId: sanRoqueId, barangayId: fixture.barangayOne });
+    });
+
+    it("query scope manipulation cannot widen a barangay list or a municipal tenant", async () => {
+      for (const actor of [actorNamed("barangayEmployee"), actorNamed("municipalEmployee")]) {
+        await signInAs(actor, "/api/residents");
+        const response = await invoke(namedRoute("GET /api/residents"), {
+          query: { municipalityId: exampleCityId, barangayId: fixture.exampleCityBarangay },
+        });
+        expect(response.status).toBe(200);
+        const body = await response.text();
+        expect(body).not.toContain(rows.foreign);
+        if (actor.key === "barangayEmployee") {
+          expect(body).toContain(rows.own);
+          expect(body).not.toContain(rows.neighbour);
+        }
+      }
+    });
+
+    it("client flag cookies, headers and query state cannot enable the registry", async () => {
+      await db.update(featureFlags).set({ enabled: false }).where(eq(featureFlags.key, "resident_registry"));
+      featureFlagRowCache.clear();
+      await signInAs(actorNamed("barangayEmployee"), "/api/residents");
+      request.headers.set("cookie", 'resident_registry=true; feature_flags={"resident_registry":true}');
+      request.headers.set("x-feature-flags", '{"resident_registry":true}');
+      const response = await invoke(namedRoute("GET /api/residents"), {
+        query: { resident_registry: "true", enabled: "true", environment: "production" },
+      });
+      expect(response.status).toBe(404);
+      expect(await response.text()).not.toContain(rows.own);
+    });
   });
 });

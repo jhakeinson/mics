@@ -630,6 +630,20 @@ export const residents = pgTable(
         sql`${table.deletedAt} is null and ${residentInCirculation(table.status)}`,
       ),
     /**
+     * §53's minors/seniors-by-barangay reports need scope and birth date together.
+     * At 300k + 150k residents (#13), neither existing partial index covers all
+     * three: PostgreSQL read every tenant's heap. This measured covering index
+     * reduces the municipal plan from 13,225 buffers to 2,043 and makes both
+     * scopes index-only with zero heap fetches. It costs 23 MB at that size;
+     * the narrower count and population indexes remain cheaper for their reads.
+     * Full before/after evidence is in docs/runbooks/scale-proof.md.
+     */
+    index("residents_scoped_birth_date_in_circulation_idx")
+      .on(table.municipalityId, table.barangayId, table.dateOfBirth)
+      .where(
+        sql`${table.deletedAt} is null and ${residentInCirculation(table.status)}`,
+      ),
+    /**
      * **The two indexes §49's closed-set distributions are answered from** —
      * #124's first finding, measured there and fixed here (PRD §39, §48, §49,
      * §82, §83).

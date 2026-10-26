@@ -12,9 +12,9 @@
  * It goes through the `clerk` CLI rather than the Backend SDK, and reads no
  * environment: the CLI is authenticated on the machine and resolves the
  * instance's secret key itself (AGENTS.md), so nothing here holds a credential
- * and CODING_STANDARDS 3.2 has nothing to catch. Every mutating call names an
- * instance explicitly, and `resolveInstanceTarget` refuses production before
- * the first read.
+ * and CODING_STANDARDS 3.2 has nothing to catch. Every call names an instance.
+ * Production reads need --instance prod --allow-production; writes additionally
+ * require --apply --confirm-production prod (#13). No implicit CLI default.
  */
 import { spawn } from "node:child_process";
 
@@ -30,9 +30,26 @@ import {
 /** Clerk paginates at ten by default, and §21.3 alone declares twenty-seven. */
 const PAGE_LIMIT = 200;
 
-type Argv = { readonly instance: string | undefined; readonly apply: boolean };
+type Argv = {
+  readonly instance: string | undefined;
+  readonly apply: boolean;
+  readonly allowProduction: boolean;
+  readonly confirmProduction: string | undefined;
+};
 
-function parseArgv(argv: readonly string[]): Argv {
+export function parseArgv(argv: readonly string[]): Argv | null {
+  const values = new Set(["--instance", "--confirm-production"]);
+  const flags = new Set(["--apply", "--allow-production"]);
+  const seen = new Set<string>();
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (seen.has(arg) || (!values.has(arg) && !flags.has(arg))) return null;
+    seen.add(arg);
+    if (values.has(arg)) {
+      if (!argv[i + 1] || argv[i + 1].startsWith("--")) return null;
+      i++;
+    }
+  }
   const instanceFlag = argv.indexOf("--instance");
   const named = instanceFlag === -1 ? undefined : argv[instanceFlag + 1];
 
@@ -41,6 +58,10 @@ function parseArgv(argv: readonly string[]): Argv {
     // would read the flag as one and refuse for the wrong reason.
     instance: named?.startsWith("--") === true ? undefined : named,
     apply: argv.includes("--apply"),
+    allowProduction: argv.includes("--allow-production"),
+    confirmProduction: argv.includes("--confirm-production")
+      ? argv[argv.indexOf("--confirm-production") + 1]
+      : undefined,
   };
 }
 
@@ -64,16 +85,16 @@ async function clerkApi(instance: string, path: string, method?: "POST" | "DELET
     const child = spawn("clerk", args, { stdio: ["ignore", "pipe", "pipe"] });
 
     let out = "";
-    let err = "";
 
     child.stdout.setEncoding("utf8").on("data", (chunk: string) => (out += chunk));
-    child.stderr.setEncoding("utf8").on("data", (chunk: string) => (err += chunk));
+    // CLI diagnostics may include credentials or response bodies. Never echo them.
+    child.stderr.resume();
 
     child.on("error", reject);
     child.on("close", (code) =>
       code === 0
         ? resolve(out)
-        : reject(new Error(`clerk ${args.join(" ")} exited ${code}: ${err.trim()}`)),
+        : reject(new Error(`Clerk request failed (exit ${code}); inspect provider logs securely`)),
     );
   });
 
@@ -151,8 +172,14 @@ function report(plan: ReconciliationPlan): void {
   }
 }
 
-const { instance: named, apply } = parseArgv(process.argv.slice(2));
-const target = resolveInstanceTarget(named);
+async function main() {
+const args = parseArgv(process.argv.slice(2));
+if (args === null) {
+  console.error("refusing invalid, unknown, repeated or incomplete arguments");
+  process.exit(2);
+}
+const { instance: named, apply } = args;
+const target = resolveInstanceTarget(named, args);
 
 if (target.kind === "REFUSED") {
   console.error(`refusing to reconcile: ${target.reason}`);
@@ -190,4 +217,15 @@ for (const step of plan.steps) {
   console.log(`applied${describe(step)}`);
 }
 
-console.log(`${instance}: reconciled`);
+const verified = planRoleReconciliation(await readInstance(instance));
+if (verified.steps.length > 0 || verified.blockers.length > 0) {
+  console.error("post-apply verification failed; re-run check before proceeding");
+  process.exit(1);
+}
+console.log(`${instance}: reconciled and verified`);
+}
+
+main().catch(() => {
+  console.error("Clerk reconciliation failed; provider output withheld to protect credentials");
+  process.exitCode = 2;
+});

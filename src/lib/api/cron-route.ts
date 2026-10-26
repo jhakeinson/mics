@@ -3,7 +3,7 @@ import { timingSafeEqual } from "node:crypto";
 import { serverEnv } from "@/lib/env";
 import { AppError } from "@/lib/errors/app-error";
 
-import { reportFailure } from "./failure";
+import { observeApiRoute } from "./telemetry";
 
 /**
  * The wrapper a scheduled endpoint is written with, and the second route
@@ -37,15 +37,12 @@ import { reportFailure } from "./failure";
 export function cronRoute(
   handler: (request: Request) => Response | Promise<Response>,
 ): (request: Request) => Promise<Response> {
-  return async (request) => {
-    try {
+  return async (request) =>
+    observeApiRoute(request, "cron", () => {
       requireCronSecret(request);
 
-      return await handler(request);
-    } catch (thrown) {
-      return reportFailure(thrown, request);
-    }
-  };
+      return handler(request);
+    });
 }
 
 /**

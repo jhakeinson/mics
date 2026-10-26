@@ -1,7 +1,7 @@
 import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
 import { NextResponse, type NextRequest } from "next/server";
 
-import { applyCorrelationId } from "@/lib/logging/correlation";
+import { applyCorrelationId, CORRELATION_HEADER } from "@/lib/logging/correlation";
 import {
   TENANT_HEADERS,
   TENANT_HEADER_NAMES,
@@ -118,7 +118,11 @@ const proxy = clerkMiddleware(async (auth, request) => {
   // runs server-side, where the database and the full Clerk session are
   // available, and the proxy stays an optimistic gate: Next's own guidance is
   // that a proxy is not a session-management or authorization solution.
-  return NextResponse.next({ request: { headers } });
+  const response = NextResponse.next({ request: { headers } });
+  // Pages need the same incident handle as API responses (§86); forwarding
+  // only the request header left a browser's page response untraceable.
+  response.headers.set(CORRELATION_HEADER, headers.get(CORRELATION_HEADER)!);
+  return response;
 });
 
 export default proxy;

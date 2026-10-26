@@ -38,7 +38,9 @@ function digestOf(thrown: unknown): string | undefined {
 
   const { digest } = thrown as { digest?: unknown };
 
-  return typeof digest === "string" ? digest : undefined;
+  return typeof digest === "string" && (digest.startsWith(FRAMEWORK_DIGEST_PREFIX) || /^\d{1,32}$/.test(digest))
+    ? digest
+    : undefined;
 }
 
 /**
@@ -75,8 +77,8 @@ function pathnameOf(path: string): string {
  * throw was routing rather than a fault.
  *
  * The technical detail comes from `mapErrorToContract`, so a render failure and
- * an API failure are logged by the same rules — one place decides what a stack
- * or a driver string is allowed to be used for (CODING_STANDARDS 7.1). Its
+ * an API failure are logged by the same rules — one place excludes raw stacks
+ * and driver strings in favour of safe diagnostic categories/codes (§73). Its
  * response half is discarded: nothing is being answered here. What the user
  * sees is `src/app/error.tsx`, which shows §85's message and the correlation
  * id from this line.

@@ -2,6 +2,7 @@
 .env*
 !.env.example
 !.env.test.example
+docs/runbooks/dev-test-users.md
 
 # node
 node_modules/

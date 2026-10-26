@@ -562,7 +562,7 @@ async function reportOutcome(
     logger.error("Domain verification could not be performed", {
       ...fields,
       reason: outcome.reason,
-      detail: answer.detail,
+      errorCategory: "dns",
     });
 
     return;

@@ -2,8 +2,9 @@ import { type ErrorCode } from "./codes";
 
 export type AppErrorOptions = {
   /**
-   * Technical detail for the server log — the query that failed, the id that
-   * did not resolve. Never reaches the caller (CODING_STANDARDS 7.1).
+   * Internal diagnostic context, never a user message. The logger deliberately
+   * emits only a safe category/code summary, not this potentially sensitive
+   * text or a driver's SQL parameters (#13, §73, CODING_STANDARDS 7.1).
    */
   detail?: string;
   /** Extra structured fields for the log line (PRD §86). */

@@ -1,3 +1,10 @@
+# Phase 12: upstream toolchains pin vulnerable transitive versions. Keep these
+# scoped to their current major/API and re-audit before removing (issue #13).
+overrides:
+  '@esbuild-kit/core-utils>esbuild': '0.25.12'
+  'vite@>=8.0.0 <8.2.4': '8.2.4'
+  '@vercel/cli-config>zod': '4.6.7'
+
 allowBuilds:
   esbuild: true
   sharp: false

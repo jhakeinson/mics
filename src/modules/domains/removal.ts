@@ -217,7 +217,7 @@ async function releaseFromProvider(
 
   logger.error("Domain removed, but the hosting provider still holds it", {
     ...fields,
-    detail: outcome.detail,
+    errorCategory: "provider",
     // Named so the line says what to do rather than only what happened: the
     // row is correct and the reconciliation is at the provider.
     remediation: "Detach the hostname from the hosting project by hand",

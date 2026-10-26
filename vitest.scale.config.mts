@@ -31,6 +31,8 @@ export default defineConfig({
     name: "scale",
     environment: "node",
     include: ["tests/scale/**/*.test.ts"],
+    // The destructive 450k proof requires its explicit isolated endpoint guard.
+    exclude: ["tests/scale/production-scale.test.ts"],
     setupFiles: ["./tests/setup.ts"],
     globalSetup: ["./tests/global-setup.ts"],
     fileParallelism: false,

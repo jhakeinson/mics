@@ -35,8 +35,9 @@ describe("requestErrorLogEntry", () => {
     expect(entry).not.toBeNull();
     expect(entry?.correlationId).toBe(CORRELATION_ID);
     expect(entry?.level).toBe("error");
-    expect(entry?.fields.errorMessage).toBe('relation "residents" does not exist');
-    expect(entry?.fields.stack).toContain("request-error.test.ts");
+    expect(entry?.fields.errorMessage).toBe("An unexpected operation failed");
+    expect(entry?.fields.errorCategory).toBe("unexpected");
+    expect(entry?.fields).not.toHaveProperty("stack");
     expect(entry?.fields.routePath).toBe("/diagnostics");
     expect(entry?.fields.routeType).toBe("render");
     // PRD §73: the query is where a search term rides, so only the path is
@@ -48,6 +49,11 @@ describe("requestErrorLogEntry", () => {
     const error = Object.assign(new Error("boom"), { digest: "1234567890" });
 
     expect(requestErrorLogEntry(error, request(), context)?.fields.digest).toBe("1234567890");
+  });
+
+  it("omits arbitrary error digest text", () => {
+    const error = Object.assign(new Error("failure"), { digest: "postgres://staff:secret@db" });
+    expect(requestErrorLogEntry(error, request(), context)?.fields).not.toHaveProperty("digest");
   });
 
   it("falls back to the sentinel id rather than a client-supplied one", () => {
@@ -107,6 +113,7 @@ describe("requestErrorLogEntry", () => {
     const entry = requestErrorLogEntry("just a string", request(), context);
 
     expect(entry?.message).toBe("Unhandled non-error throw");
-    expect(entry?.fields.thrownValue).toBe("just a string");
+    expect(entry?.fields).not.toHaveProperty("thrownValue");
+    expect(entry?.fields.errorCategory).toBe("non_error");
   });
 });

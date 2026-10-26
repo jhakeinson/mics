@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { RequestContext } from "@/lib/auth/request-context";
 import type { TenantRequestContext } from "@/lib/auth/tenant-request-context";
-import { FEATURE_FLAG_KEYS } from "@/lib/feature-flags/registry";
+import { FEATURE_FLAG_KEYS, type FeatureFlagKey } from "@/lib/feature-flags/registry";
 import type { LogRecord } from "@/lib/logging/logger";
 import type { FeatureFlagRecord } from "@/modules/feature-flags/repository";
 
@@ -13,7 +13,7 @@ import type { FeatureFlagRecord } from "@/modules/feature-flags/repository";
  *
  * The cache's own bounds are `tests/unit/feature-flag-cache.test.ts`, where the
  * clock is an argument. What is tested here is what the layers add up to at a
- * call site: one query per request, one log line per request, and an
+ * call site: one query per request, one cost line per accessor scope, and an
  * unreachable store degrading capability instead of failing (ADR-0010).
  */
 
@@ -213,6 +213,31 @@ describe("what a request reports (§35, §86, CODING_STANDARDS 7.3)", () => {
     });
   });
 
+  it("measures full accessor latency and evaluation counts at INFO", async () => {
+    vi.spyOn(performance, "now").mockReturnValueOnce(10).mockReturnValueOnce(35);
+    await evaluateFeatureFlags(contextFor());
+
+    expect(costLines()).toEqual([expect.objectContaining({
+      event: "feature_flags.evaluation",
+      level: "info",
+      durationMs: 25,
+      evaluations: { total: FEATURE_FLAG_KEYS.length * 2, failures: 0 },
+    })]);
+  });
+
+  it("counts SDK errors even when the provider cannot consult the cache", async () => {
+    const result = await evaluateFeatureFlag(contextFor(), "unknown_key" as FeatureFlagKey);
+
+    expect(result.enabled).toBe(false);
+    expect(query).not.toHaveBeenCalled();
+    expect(costLines()).toEqual([expect.objectContaining({
+      level: "info",
+      evaluations: { total: 2, failures: 2 },
+      reads: { memoHits: 0, cacheHits: 0, cacheMisses: 0 },
+    })]);
+    expect(costLines()[0]).not.toHaveProperty("cache");
+  });
+
   it("says nothing about a request that evaluated nothing", async () => {
     expect(costLines()).toHaveLength(0);
   });
@@ -247,7 +272,7 @@ describe("an unreachable store (§35, ADR-0010)", () => {
     expect(failureLines()).toHaveLength(1);
   });
 
-  it("keeps the technical detail server-side, under the correlation id", async () => {
+  it("reports an actionable outage without driver messages or secrets", async () => {
     await evaluateFeatureFlag(contextFor(), "household_registry");
 
     expect(failureLines()[0]).toMatchObject({
@@ -255,10 +280,13 @@ describe("an unreachable store (§35, ADR-0010)", () => {
       correlationId: CORRELATION_ID,
       environment: "test",
       municipalityId: SAN_ROQUE,
-      errorName: "Error",
-      errorMessage: 'connect ECONNREFUSED 10.0.0.1:5432 "feature_flags"',
+      event: "feature_flags.store_unavailable",
+      failureReason: "STORE_UNAVAILABLE",
+      thrownType: "Error",
     });
-    expect(failureLines()[0]?.stack).toContain("Error");
+    expect(failureLines()[0]?.errorMessage).toBe("An unexpected operation failed");
+    expect(failureLines()[0]).not.toHaveProperty("stack");
+    expect(JSON.stringify(lines)).not.toContain("10.0.0.1");
   });
 
   it("retries the next request rather than caching the outage", async () => {
@@ -277,6 +305,31 @@ describe("an unreachable store (§35, ADR-0010)", () => {
 
     expect(costLines()[0]).toMatchObject({
       reads: { memoHits: 1, cacheHits: 0, cacheMisses: 1 },
+      evaluations: { total: 2, failures: 2 },
+      event: "feature_flags.evaluation",
+      durationMs: expect.any(Number),
     });
+  });
+
+  it("counts fallback errors again when a later accessor reuses the failed memo", async () => {
+    const context = contextFor();
+    await evaluateFeatureFlag(context, "household_registry");
+    await evaluateFeatureFlag(context, "household_registry");
+
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(failureLines()).toHaveLength(1);
+    expect(costLines()).toHaveLength(2);
+    expect(costLines()[1]).toMatchObject({
+      evaluations: { total: 2, failures: 2 },
+      reads: { memoHits: 2, cacheHits: 0, cacheMisses: 0 },
+    });
+  });
+
+  it("never logs driver payloads, credentials or arbitrary thrown values", async () => {
+    const secret = "postgres://operator:password@private-db/residents?name=private-name";
+    query.mockRejectedValue({ connection: secret, resident: secret });
+    await evaluateFeatureFlag(contextFor(), "household_registry");
+    expect(failureLines()[0]).toMatchObject({ thrownType: "object" });
+    expect(JSON.stringify(lines)).not.toContain(secret);
   });
 });

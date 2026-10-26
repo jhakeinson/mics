@@ -265,9 +265,11 @@ describe("the flag store is unavailable (§35, ADR-0010)", () => {
       environment: ENVIRONMENT,
       municipalityId: sanRoqueId,
     });
-    // The driver's own message, kept server-side and never shown to a user
-    // (CODING_STANDARDS 7.1).
-    expect(String(failureLines()[0]?.errorMessage)).toMatch(/feature_flags/);
+    // The safe SQLSTATE identifies the missing-store failure without SQL or
+    // resident parameters from the driver's message (#13, §73).
+    expect(failureLines()[0]).toMatchObject({ errorCategory: "database", diagnosticCode: "42P01" });
+    expect(failureLines()[0]).not.toHaveProperty("stack");
+    expect(failureLines()[0]?.errorMessage).toBe("A database operation failed");
   });
 
   it("answers normally again once the store is back", async () => {

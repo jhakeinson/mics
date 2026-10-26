@@ -3,6 +3,8 @@ import { z } from "zod";
 import { type LogFields, type LogLevel } from "@/lib/logging/logger";
 
 import { AppError } from "./app-error";
+import { safeErrorSummary } from "./diagnostic";
+import { safeLogFields } from "./log-fields";
 import {
   ERROR_MESSAGES,
   ERROR_STATUS,
@@ -27,39 +29,14 @@ export type MappedError = {
   };
 };
 
-/** Enough of a log payload to identify a fault; short enough not to be a weapon. */
-const MAX_THROWN_VALUE_LENGTH = 512;
-
-function truncate(value: string): string {
-  return value.length > MAX_THROWN_VALUE_LENGTH
-    ? `${value.slice(0, MAX_THROWN_VALUE_LENGTH - 1)}…`
-    : value;
-}
-
-function describeThrownValue(thrown: unknown): string {
-  if (typeof thrown === "string") {
-    return truncate(thrown);
-  }
-
-  // `JSON.stringify` renders an Error as `{}`, which would drop the driver
-  // detail this exists to preserve (CODING_STANDARDS 7.1).
-  if (thrown instanceof Error) {
-    return truncate(`${thrown.name}: ${thrown.message}`);
-  }
-
-  try {
-    return truncate(JSON.stringify(thrown) ?? String(thrown));
-  } catch {
-    return "[unserializable]";
-  }
-}
-
 /**
  * A ZodError names the fields that failed and quotes the values that failed
  * them. Only the paths are logged: the values are resident data (PRD §73).
  */
 function invalidPaths(error: z.ZodError): string[] {
-  return error.issues.map((issue) => issue.path.join(".") || "(root)");
+  return error.issues.slice(0, 20).map((issue) =>
+    issue.path.join(".").slice(0, 64) || "(root)",
+  );
 }
 
 function contract(
@@ -109,15 +86,14 @@ export function mapErrorToContract(thrown: unknown, correlationId: string): Mapp
         level: status >= 500 ? "error" : "warn",
         message: "Request failed",
         fields: {
-          ...thrown.logFields,
+          ...safeLogFields(thrown.logFields),
           code: thrown.code,
-          errorMessage: thrown.message,
+          ...safeErrorSummary(thrown),
           // The field names, not the messages: the messages are on the wire
           // already, and the log wants to say which inputs were refused.
           ...(thrown.fieldErrors === undefined
             ? {}
-            : { invalidPaths: Object.keys(thrown.fieldErrors) }),
-          ...(thrown.cause === undefined ? {} : { cause: describeThrownValue(thrown.cause) }),
+            : { invalidPaths: Object.keys(thrown.fieldErrors).slice(0, 20).map((key) => key.slice(0, 64)) }),
         },
       },
     };
@@ -147,11 +123,8 @@ export function mapErrorToContract(thrown: unknown, correlationId: string): Mapp
         message: "Unhandled error",
         fields: {
           code: GENERIC_ERROR_CODE,
-          errorName: thrown.name,
-          errorMessage: thrown.message,
-          stack: thrown.stack,
-          ...(thrown instanceof AppError ? { unknownErrorCode: thrown.code } : {}),
-          ...(thrown.cause === undefined ? {} : { cause: describeThrownValue(thrown.cause) }),
+          ...safeErrorSummary(thrown),
+          ...(thrown instanceof AppError ? { unknownErrorCode: true } : {}),
         },
       },
     };
@@ -165,7 +138,7 @@ export function mapErrorToContract(thrown: unknown, correlationId: string): Mapp
       fields: {
         code: GENERIC_ERROR_CODE,
         thrownType: typeof thrown,
-        thrownValue: describeThrownValue(thrown),
+        ...safeErrorSummary(thrown),
       },
     },
   };

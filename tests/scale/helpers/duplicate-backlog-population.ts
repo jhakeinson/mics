@@ -61,6 +61,8 @@ const PENDING_IN = 3;
 export type DuplicateBacklogPopulation = {
   readonly municipalityId: string;
   readonly barangayIds: readonly string[];
+  /** Issue #13 retains the same deterministic backlog distribution at larger scale. */
+  readonly count?: number;
 };
 
 /**
@@ -76,13 +78,13 @@ export async function populateDuplicateBacklog(
   db: SchemaDatabase,
   population: DuplicateBacklogPopulation,
 ): Promise<void> {
-  const { municipalityId, barangayIds } = population;
+  const { municipalityId, barangayIds, count = SCALE_DUPLICATE_PAIR_COUNT } = population;
 
   if (barangayIds.length === 0) {
     throw new Error("a backlog needs at least one barangay to draw pairs from");
   }
 
-  const perBarangay = Math.ceil(SCALE_DUPLICATE_PAIR_COUNT / barangayIds.length);
+  const perBarangay = Math.ceil(count / barangayIds.length);
   const rows: (typeof duplicateCandidates.$inferInsert)[] = [];
 
   for (const barangayId of barangayIds) {
@@ -102,7 +104,7 @@ export async function populateDuplicateBacklog(
 
     for (
       let n = 0;
-      n + 1 < candidates.length && rows.length < SCALE_DUPLICATE_PAIR_COUNT;
+      n + 1 < candidates.length && rows.length < count;
       n += 2
     ) {
       /*
@@ -146,14 +148,17 @@ export async function populateDuplicateBacklog(
     in a test about the *population* several steps away from the fixture that
     produced it, which is the failure worth converting into this one.
   */
-  if (rows.length !== SCALE_DUPLICATE_PAIR_COUNT) {
+  if (rows.length !== count) {
     throw new Error(
-      `the backlog needs ${SCALE_DUPLICATE_PAIR_COUNT} pairs and this ` +
+      `the backlog needs ${count} pairs and this ` +
         `population only yielded ${rows.length}: there are not enough ` +
         "residents in circulation across its barangays to pair",
     );
   }
 
-  await db.insert(duplicateCandidates).values(rows);
+  // Stay below PostgreSQL's bind-parameter limit for the production-size backlog.
+  for (let offset = 0; offset < rows.length; offset += 1_000) {
+    await db.insert(duplicateCandidates).values(rows.slice(offset, offset + 1_000));
+  }
   await db.execute(sql`vacuum analyze ${duplicateCandidates}`);
 }

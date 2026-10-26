@@ -57,6 +57,8 @@ export type FeatureFlagEvaluationScope = {
   readonly context: TenantRequestContext;
   readonly environment: FeatureFlagEnvironment;
   readonly reads: FeatureFlagReadTally;
+  readonly startedAt: number;
+  readonly evaluations: { total: number; failures: number };
 };
 
 /**
@@ -154,6 +156,8 @@ export function withFeatureFlagEvaluationScope<T>(
     context,
     environment,
     reads: { memoHits: 0, cacheHits: 0, cacheMisses: 0 },
+    startedAt: performance.now(),
+    evaluations: { total: 0, failures: 0 },
   };
 
   return storage.run(scope, async () => {

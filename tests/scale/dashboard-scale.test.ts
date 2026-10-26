@@ -220,6 +220,13 @@ const IN_CIRCULATION_INDEX =
 const AGE_GROUP_INDEX =
   "residents_municipality_id_date_of_birth_in_circulation_idx";
 /**
+ * #13's partial index `(municipality_id, barangay_id, date_of_birth)` added for
+ * §53's age-group-by-barangay reports, which also makes §49's barangay-scoped
+ * age-group card an index-only scan with `Heap Fetches: 0`.
+ */
+const SCOPED_AGE_GROUP_INDEX =
+  "residents_scoped_birth_date_in_circulation_idx";
+/**
  * #125's pair, the same shape again over §39's two closed sets — what §49's
  * distributions are answered from since #124's first finding was taken.
  *
@@ -747,16 +754,16 @@ describe("§48's age groups: ranges of dates of birth, not a function per row (�
    * **§49's same card, and deliberately a different index** (§22.1, §49, §61).
    *
    * `actorScoped` adds `barangay_id = <the actor's>` for a barangay employee,
-   * and #124's index does not carry a barangay — so their card is answered
-   * from #81's pair instead, which narrows to the one unit before any date of
-   * birth is read. That is the better plan and not a consolation: it reaches a
-   * few thousand entries rather than the municipality's ten thousand.
+   * and #124's index does not carry a barangay — whereas #13's
+   * `residents_scoped_birth_date_in_circulation_idx` carries `(municipality_id,
+   * barangay_id, date_of_birth)`, narrowing to the one unit and answering the
+   * date-of-birth buckets as an index-only scan with `Heap Fetches: 0`.
    *
    * Asserted because the alternative is a reader-dependent regression nobody
    * would look for: one dashboard fast, the other scanning, with the same
    * function behind both.
    */
-  it("answers §49's age-group card from the barangay index instead", () => {
+  it("answers §49's age-group card from the scoped birth-date index instead", () => {
     const { plan } = measured("a barangay's age groups");
 
     expect(
@@ -765,7 +772,15 @@ describe("§48's age groups: ranges of dates of birth, not a function per row (�
         "a barangay reader's age-group card must narrow to their unit first",
         plan,
       ),
-    ).toContain(IN_CIRCULATION_INDEX);
+    ).toContain(SCOPED_AGE_GROUP_INDEX);
+    expect(
+      scansOf(plan, "residents"),
+      withPlan("§49's age-group card must be an index-only scan", plan),
+    ).toContain("Index Only Scan");
+    expect(
+      heapFetchesOf(plan, "residents"),
+      withPlan("§49's age-group card must touch the heap not at all", plan),
+    ).toBe(0);
     expectNoScan("a barangay's age groups");
   });
 

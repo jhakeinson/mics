@@ -2,11 +2,11 @@ import type { RequestContext } from "@/lib/auth/request-context";
 import { sessionRefusalError } from "@/lib/auth/refusal";
 import { resolveRequestContext } from "@/modules/auth";
 
-import { reportFailure } from "./failure";
+import { observeApiRoute } from "./telemetry";
 import { scopeKeyRefusalError, verifyScopeKey } from "./scope-key";
 
 /**
- * Wraps a route handler so that two things are true of every route in
+ * Wraps a route handler so that the following guarantees hold for every route in
  * `src/app/api`, structurally rather than by convention.
  *
  * First, no thrown value leaves the process as a framework error page or a
@@ -22,12 +22,11 @@ import { scopeKeyRefusalError, verifyScopeKey } from "./scope-key";
  * record in another tenant and an id that exists nowhere are refused by the
  * same code (§15, CODING_STANDARDS 7.2).
  *
- * A route that must answer without a session — the Clerk webhook, which
- * verifies a Svix signature instead (§16.3) — is not written with this wrapper
- * and has its own, deliberately named one: `clerkWebhookRoute` in
- * `./webhook-route`. It is the only such route, it is listed in
- * `tests/unit/api-route-context.test.ts`, and that test fails if a second one
- * appears without the same deliberate diff.
+ * Routes that must answer without a session use deliberately named wrappers:
+ * `clerkWebhookRoute` verifies a Svix signature (§16.3); `cronRoute` verifies
+ * the scheduler's secret (§87). Both exemptions are pinned in
+ * `tests/unit/api-route-context.test.ts`, which fails if another appears
+ * without the same deliberate diff.
  *
  * Third, a read cannot be answered without ADR-0004's scope key. It is
  * recomputed here from the resolved context — the hostname's tenant and the
@@ -37,6 +36,9 @@ import { scopeKeyRefusalError, verifyScopeKey } from "./scope-key";
  * resolved here: a read endpoint reachable without a key is a bug, and a
  * per-handler check is a bug waiting to be forgotten. It runs after session
  * resolution, so a refusal is still the refusal it always was.
+ *
+ * Every completion also emits an INFO latency/status sample and carries the
+ * request's correlation id even when a handler returns a plain Response (§86).
  *
  * The handler keeps Next's own trailing arguments, so `RouteContext` params and
  * the generated route types still apply at the call site.
@@ -48,8 +50,8 @@ export function apiRoute<Args extends unknown[]>(
     ...args: Args
   ) => Response | Promise<Response>,
 ): (request: Request, ...args: Args) => Promise<Response> {
-  return async (request, ...args) => {
-    try {
+  return async (request, ...args) =>
+    observeApiRoute(request, "authenticated", async () => {
       const resolution = await resolveRequestContext();
 
       if (resolution.kind === "REFUSED") {
@@ -64,9 +66,6 @@ export function apiRoute<Args extends unknown[]>(
         throw scopeKeyRefusalError(verdict.kind);
       }
 
-      return await handler(resolution.context, request, ...args);
-    } catch (thrown) {
-      return reportFailure(thrown, request);
-    }
-  };
+      return handler(resolution.context, request, ...args);
+    });
 }
