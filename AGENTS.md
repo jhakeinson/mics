@@ -292,10 +292,11 @@ each hook does, and what a worker must never touch.
 
 **When a dispatch does not come up, read that runbook's section of the same name
 before retrying.** A worker branch based on `origin/main` instead of the
-orchestrator's `HEAD`, an agent launch that is typed but never submitted, a
-setup that dies before allocating and leaves the worktree on Neon, and a shared
-container that is not compose-managed under project `mics` each read as a
-ticket or orchestration failure and are none of those. Retrying blind spends
+orchestrator's `HEAD`, an agent launch that the shell swallows (ble.sh shows
+`-- MULTILINE --` under the prompt: Orca's Enter became a newline), a setup that
+dies before allocating and leaves the worktree on Neon, and a shared container
+that is not compose-managed under project `mics` each read as a ticket or
+orchestration failure and are none of those. Retrying blind spends
 the task's three-dispatch circuit breaker. Never run `pnpm db:test:up` from a
 worktree: it starts the shared container under the worktree's own compose
 project and volume, which looks exactly like every database being lost.
