@@ -265,6 +265,8 @@ const READ_PERMISSION = "org:user:read";
 const ACTOR = "user_2admin";
 const INVITEE = "ana.reyes@sanroque.gov.ph";
 
+const futureExpiry = () => new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+
 let sanRoqueId = "";
 let exampleCityId = "";
 let sanRoqueBarangayId = "";
@@ -1011,7 +1013,7 @@ describe("choosing the invitee's barangay at invite time (§56.1)", () => {
         emailAddress: "arrived@sanroque.gov.ph",
         role: BARANGAY_ADMIN,
         barangayId: sanRoqueBarangayId,
-        expiresAt: new Date("2026-10-10T00:00:00.000Z"),
+        expiresAt: futureExpiry(),
         resolvedAt: new Date("2026-09-01T00:00:00.000Z"),
         clerkUserId: "user_2arrived",
       },
@@ -1021,7 +1023,7 @@ describe("choosing the invitee's barangay at invite time (§56.1)", () => {
         emailAddress: "unscoped@sanroque.gov.ph",
         role: BARANGAY_ADMIN,
         barangayId: sanRoqueBarangayId,
-        expiresAt: new Date("2026-10-10T00:00:00.000Z"),
+        expiresAt: futureExpiry(),
         resolvedAt: new Date("2026-09-01T00:00:00.000Z"),
         clerkUserId: "user_2unscoped",
         droppedReason: "BARANGAY_INACTIVE",
@@ -1032,7 +1034,7 @@ describe("choosing the invitee's barangay at invite time (§56.1)", () => {
         emailAddress: "assigned@sanroque.gov.ph",
         role: BARANGAY_ADMIN,
         barangayId: sanRoqueBarangayId,
-        expiresAt: new Date("2026-10-10T00:00:00.000Z"),
+        expiresAt: futureExpiry(),
         resolvedAt: new Date("2026-09-01T00:00:00.000Z"),
         clerkUserId: "user_2assigned",
         droppedReason: "BARANGAY_INACTIVE",

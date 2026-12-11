@@ -236,6 +236,8 @@ const PLATFORM_ACTOR = "user_2platform";
 const MUNICIPAL_ACTOR = "user_2admin";
 const INVITEE = "ana.reyes@sanroque.gov.ph";
 
+const futureExpiry = () => new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+
 /** Every §21.3 permission at once — the most privileged organization member there can be. */
 const EVERY_ORGANIZATION_PERMISSION = [
   "org:user:read",
@@ -779,7 +781,7 @@ describe("an address the municipality has already invited", () => {
       barangayId: sanRoqueBarangayId,
       invitedBy: actor?.id ?? null,
       invitedByRole: MUNICIPAL_ADMIN,
-      expiresAt: new Date("2026-12-01T00:00:00.000Z"),
+      expiresAt: futureExpiry(),
       ...overrides,
     });
   };
@@ -873,7 +875,7 @@ describe("an address the municipality has already invited", () => {
         role: BARANGAY_ADMIN,
         invitedByRole: SUPER_ADMIN_ROLE,
         invitedByPlatformActor: PLATFORM_ACTOR,
-        expiresAt: new Date("2026-12-01T00:00:00.000Z"),
+        expiresAt: futureExpiry(),
       }),
     ).rejects.toThrow();
   });
@@ -949,7 +951,7 @@ describe("one inviter per row, not two", () => {
       municipalityId: sanRoqueId,
       emailAddress: INVITEE,
       role: BARANGAY_ADMIN,
-      expiresAt: new Date("2026-12-01T00:00:00.000Z"),
+      expiresAt: futureExpiry(),
       ...values,
     } as never);
 
