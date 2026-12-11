@@ -1,4 +1,4 @@
-import type { ReactElement } from "react";
+import type { ReactElement, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -23,8 +23,16 @@ const tenant = vi.hoisted(() => ({
   resolve: vi.fn<() => Promise<TenantResolution>>(),
 }));
 
+const session = vi.hoisted(() => ({
+  userId: null as string | null,
+}));
+
 vi.mock("@/modules/tenants/current-tenant", () => ({
   currentTenant: () => tenant.resolve(),
+}));
+
+vi.mock("@clerk/nextjs/server", () => ({
+  auth: async () => ({ userId: session.userId }),
 }));
 
 vi.mock("@/lib/logging/server", () => ({
@@ -36,7 +44,11 @@ vi.mock("next/font/google", () => ({
   Geist_Mono: () => ({ variable: "--font-geist-mono" }),
 }));
 
-vi.mock("@clerk/nextjs", () => ({ ClerkProvider: "clerk-provider" }));
+vi.mock("@clerk/nextjs", () => ({
+  ClerkProvider: "clerk-provider",
+  SignOutButton: ({ children }: { children?: ReactNode }) => children,
+  useAuth: () => ({ isLoaded: false, isSignedIn: false }),
+}));
 vi.mock("@/components/ui/sonner", () => ({ Toaster: "toaster" }));
 vi.mock("@/app/globals.css", () => ({}));
 
@@ -96,6 +108,7 @@ async function markup() {
 
 beforeEach(() => {
   tenant.resolve.mockReset();
+  session.userId = null;
 });
 
 describe("the document the layout generates", () => {
@@ -164,5 +177,29 @@ describe("the chrome the layout wraps every page in", () => {
 
     expect(html).toContain("Municipal Information &amp; Consolidation System");
     expect(html).not.toContain("<footer");
+    expect(html).toContain('href="/sign-in"');
+  });
+
+  it("renders a sign-out button instead of sign-in when signed in", async () => {
+    resolvesAs(BRANDED);
+    session.userId = "user_123";
+
+    const html = await markup();
+
+    expect(html).not.toContain('href="/sign-in"');
+    expect(html).toContain("Sign out");
+  });
+
+  it("omits auth actions on an unknown hostname", async () => {
+    resolvesAs({
+      kind: "NO_TENANT",
+      reason: "UNKNOWN_HOSTNAME",
+      hostname: "unknown.localhost",
+    });
+
+    const html = await markup();
+
+    expect(html).not.toContain('href="/sign-in"');
+    expect(html).not.toContain("Sign out");
   });
 });

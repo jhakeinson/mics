@@ -1,9 +1,11 @@
 import { ClerkProvider } from "@clerk/nextjs";
+import { auth } from "@clerk/nextjs/server";
 import type { Metadata } from "next";
 import type { CSSProperties } from "react";
 import { Geist, Geist_Mono } from "next/font/google";
 import { BrandFooter } from "@/components/chrome/brand-footer";
 import { BrandHeader } from "@/components/chrome/brand-header";
+import { HeaderAuthAction } from "@/components/chrome/header-auth-action";
 import { Toaster } from "@/components/ui/sonner";
 import { requestLogger } from "@/lib/logging/server";
 import { type BrandChrome, platformChrome, tenantChrome } from "@/modules/branding/chrome";
@@ -118,9 +120,22 @@ export async function generateMetadata(): Promise<Metadata> {
   };
 }
 
+async function isSignedIn(): Promise<boolean> {
+  try {
+    const session = await auth();
+    return session.userId !== null;
+  } catch {
+    return false;
+  }
+}
+
 export default async function RootLayout({ children }: LayoutProps<"/">) {
-  const resolved = await resolvedTenant();
+  const [resolved, signedIn] = await Promise.all([resolvedTenant(), isSignedIn()]);
   const chrome = chromeFor(resolved);
+  const headerAction =
+    resolved?.kind === "NO_TENANT" ? undefined : (
+      <HeaderAuthAction initialSignedIn={signedIn} />
+    );
 
   return (
     <html
@@ -130,7 +145,7 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
     >
       <body className="min-h-full flex flex-col">
         <ClerkProvider>
-          <BrandHeader chrome={chrome} />
+          <BrandHeader chrome={chrome} action={headerAction} />
           {children}
           <BrandFooter chrome={chrome} />
           <Toaster />

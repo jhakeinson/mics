@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
@@ -61,6 +62,22 @@ describe("the header", () => {
 
     expect(markup).toContain("Municipal Information &amp; Consolidation System");
     expect(markup).not.toContain("<img");
+  });
+
+  it("omits any action slot by default so previews stay non-interactive", () => {
+    const markup = renderToStaticMarkup(<BrandHeader chrome={FULL} />);
+
+    expect(markup).not.toContain("<a");
+    expect(markup).not.toContain("<button");
+  });
+
+  it("renders the action slot when provided", () => {
+    const markup = renderToStaticMarkup(
+      <BrandHeader chrome={FULL} action={<Link href="/sign-in">Sign in</Link>} />,
+    );
+
+    expect(markup).toContain('href="/sign-in"');
+    expect(markup).toContain("Sign in");
   });
 });
 
