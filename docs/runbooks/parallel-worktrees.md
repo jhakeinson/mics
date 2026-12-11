@@ -15,9 +15,16 @@ out one of each:
 
 ## Setting a worktree up
 
+Create worktrees through **Herdr** (space menu or `+` menu → **New worktree**).
+Herdr creates the checkout under `~/.herdr/worktrees/mics/<branch-slug>` (or
+`worktrees.directory` in `~/.config/herdr-app/settings.json`) and opens a
+nested space for it, but it does **not** run a setup hook.
+
+Right after Herdr creates the worktree, run `scripts/setup-worktree.sh` inside
+it before starting work:
+
 ```bash
-git worktree add ../mics-feature -b feat/thing
-cd ../mics-feature && bash ../mics/scripts/setup-worktree.sh
+bash "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/scripts/setup-worktree.sh"
 ```
 
 It is idempotent: re-running it keeps the port and the databases the worktree
@@ -70,46 +77,63 @@ pnpm db:test:prune --yes    # drop them
 
 ## Releasing a worktree
 
-`prune` finds databases whose worktree is **already gone**. A hook that runs
-*before* removal — Orca's archive script — needs the other shape, so it names
-the target instead of inferring it:
+`prune` finds databases whose worktree is **already gone**. Before removing a
+worktree in Herdr (space menu → **Remove worktree**), run teardown so it stops
+processes and drops that branch's two databases while the worktree still exists:
 
 ```bash
 pnpm teardown:worktree                        # this worktree
 bash scripts/teardown-worktree.sh <path>      # a named one
 ```
 
-It stops anything still running out of the worktree (a dev server holding the
-port, a Playwright run), then drops that branch's two databases. It is
-idempotent, it refuses to touch the main checkout, and **it always exits 0** —
-a leftover database costs one `pnpm db:test:prune --yes`, while a hook that
-fails can block the removal it was meant to tidy up after. Warnings go to
-stderr.
+Then remove the worktree in Herdr (space menu → **Remove worktree**), which
+closes the space, waits for its terminals to stop, and removes the checkout.
 
-## Orca's own hooks
+`teardown-worktree.sh` stops anything still running out of the worktree (a dev
+server holding the port, a Playwright run), then drops that branch's two
+databases. It is idempotent, it refuses to touch the main checkout, and **it
+always exits 0** — a leftover database costs one `pnpm db:test:prune --yes`,
+while a non-zero exit can block the removal it was meant to tidy up after.
+Warnings go to stderr.
 
-Orca runs the two scripts for you if the repo's hook settings say so. They live
-in Orca's app settings (Repo settings → Hooks), not in a file — `orca.yaml`
-carries `environmentRecipes` for disposable remote environments and nothing
-about local worktrees.
+## Herdr worktrees (no automatic hooks)
 
-Setup script:
+Herdr's shipped `worktree` mod (`~/.config/herdr-app/mods/worktree/main.js`)
+manages worktrees as spaces:
 
-```bash
-S=./scripts/setup-worktree.sh; [ -f "$S" ] || S="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/scripts/setup-worktree.sh"; bash "$S"
-```
+- **New worktree** (space menu or `+` menu) creates the checkout under
+  `~/.herdr/worktrees/mics/<branch-slug>` and opens a space nested under `mics`.
+- **Open worktree** opens or focuses an existing checkout's space.
+- **Remove worktree** (space menu) closes the space, waits for its terminals to
+  stop, and removes the checkout.
 
-Archive script:
+Herdr does **not** run setup or teardown hooks automatically:
 
-```bash
-S=./scripts/teardown-worktree.sh; [ -f "$S" ] || S="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/scripts/teardown-worktree.sh"; bash "$S" "${ORCA_WORKTREE_PATH:-$(pwd)}"
-```
+1. After **New worktree**, run setup inside the new worktree:
+
+   ```bash
+   S=./scripts/setup-worktree.sh; [ -f "$S" ] || S="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/scripts/setup-worktree.sh"; bash "$S"
+   ```
+
+2. Before **Remove worktree**, run teardown inside that worktree:
+
+   ```bash
+   S=./scripts/teardown-worktree.sh; [ -f "$S" ] || S="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/scripts/teardown-worktree.sh"; bash "$S" "$(pwd)"
+   ```
 
 Each prefers the branch's own copy and falls back to the main checkout's, so a
 worktree branched before these scripts existed still gets the current
-behaviour. A setup hook that merely copies `.env` is the collision this whole
-runbook exists to prevent — it hands every worker main's Neon branch and port
-3000.
+behaviour. If a worktree was removed in Herdr without running teardown first,
+run `pnpm db:test:prune --yes` from any remaining checkout to drop its orphaned
+databases. Merely copying `.env` is the collision this whole runbook exists to
+prevent — it hands every worker main's Neon branch and port 3000.
+
+**CLI limitation:** `herdr-app` (0.1.21) and `hc` (0.1.23) do not expose a
+headless CLI command to create or remove worktrees (`worktree` is a UI-only mod
+and `herdr-app do mod.open` accepts no props). Automated agents that must
+provision worktrees without UI interaction fall back to the same
+`~/.herdr/worktrees/mics/<branch-slug>` layout and `herdr-app do space.new` /
+`space.close` — see `docs/runbooks/agent-orchestration.md`.
 
 ## Webhooks: one relay, every worktree
 

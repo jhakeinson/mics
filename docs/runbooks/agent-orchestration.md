@@ -13,42 +13,24 @@ is the division of labour over it. Read that one for the *why*, this one for the
 
 | Actor | Lives in | Owns |
 | --- | --- | --- |
-| You | the terminal | the fan-out relay; the Orca hook settings; the Clerk dev instance |
-| Orca hooks | every worktree, at create and archive | setup and teardown |
-| Orchestrator agent | its own worktree | planning, dispatch, review, merge order |
-| Worker agent | its own worktree, one per ticket | one ticket, and nothing outside its worktree |
+| You | the terminal / Herdr window | the fan-out relay; the Clerk dev instance |
+| Orchestrator agent | its own worktree (`hc` terminal) | planning, worktree setup/teardown, worker dispatch via `hc`, review, merge order |
+| Worker agent | its own worktree (child `hc` terminal) | one ticket, and nothing outside its worktree |
 
 The shape to keep in mind: **worker worktrees are disposable and the main
 checkout is not.** Anything that must outlive a ticket lives in main or in your
 terminal; anything inside a worktree dies with it, on purpose.
 
+Herdr splits responsibilities across two binaries:
+
+- **`hc` (`herdr-core`)** runs persistent terminals and child agents that stay
+  alive when the window closes. Orchestration uses `hc`.
+- **`herdr-app`** drives the desktop window (spaces, tabs, panes). Use it only
+  when the user wants to see a workspace or pane.
+
 ## Before the first wave — you
 
-Two things, both one-time.
-
-**1. The hooks.** Orca settings → Repo settings → Hooks. These live in Orca's
-app settings, not in a file; `orca.yaml` carries `environmentRecipes` for remote
-environments and nothing about local worktrees.
-
-Setup script:
-
-```bash
-S=./scripts/setup-worktree.sh; [ -f "$S" ] || S="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/scripts/setup-worktree.sh"; bash "$S"
-```
-
-Archive script:
-
-```bash
-S=./scripts/teardown-worktree.sh; [ -f "$S" ] || S="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/scripts/teardown-worktree.sh"; bash "$S" "${ORCA_WORKTREE_PATH:-$(pwd)}"
-```
-
-Each prefers the branch's own copy and falls back to main's, so a worktree
-branched before these scripts existed still gets current behaviour. **A setup
-hook that merely copies `.env` is the collision every one of these scripts
-exists to prevent** — it hands every worker main's Neon branch and port 3000.
-
-**2. The relay.** One process, in the main checkout, left running for the whole
-orchestration:
+One process, in the main checkout, left running for the whole orchestration:
 
 ```bash
 cd <main checkout> && pnpm webhooks:fanout
@@ -58,7 +40,40 @@ It serves every worktree, including the orchestrator's, and needs no restart as
 worktrees come and go. It is not per-worker and not per-ticket — see
 "The relay is not a per-ticket decision" below.
 
-## When a worktree is created — the setup hook
+Herdr does **not** run automatic worktree setup or teardown hooks. The
+orchestrator runs `scripts/setup-worktree.sh` right after creating each worker
+worktree and `scripts/teardown-worktree.sh` right before removing it.
+
+## Creating and setting up a worker worktree
+
+Prefer creating worktrees through **Herdr** (space menu or `+` menu → **New
+worktree**), which places checkouts under `~/.herdr/worktrees/mics/<slug>` (or
+`worktrees.directory` from `~/.config/herdr-app/settings.json`) and nests the
+space under `mics`.
+
+**CLI limitation for automated orchestrators:** `herdr-app` (0.1.21) and `hc`
+(0.1.23) have no headless CLI command for creating or removing worktrees (the
+shipped `worktree` mod is UI-only and `herdr-app do mod.open` takes no props).
+When an orchestrator must create a worker worktree headlessly, use the same
+`~/.herdr/worktrees/mics/<slug>` path, branch explicitly from the
+orchestrator's `HEAD`, and run `setup-worktree.sh`:
+
+```bash
+MAIN="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
+W="$HOME/.herdr/worktrees/mics/<slug>"
+mkdir -p "$(dirname "$W")"
+git worktree add -b <branch> "$W" HEAD
+(cd "$W" && bash "$MAIN/scripts/setup-worktree.sh")
+# Optional: if the user wants to see the worktree as a space in Herdr:
+herdr-app do space.new --folder "$W" --focus false
+```
+
+If the worktree was created via Herdr's **New worktree** dialog, still run
+`setup-worktree.sh` inside it — Herdr does not run setup hooks:
+
+```bash
+bash "$MAIN/scripts/setup-worktree.sh"
+```
 
 `setup-worktree.sh` runs unattended and hands the worktree everything two agents
 would otherwise fight over:
@@ -74,9 +89,8 @@ would otherwise fight over:
   organizations  db:link:org, so membership webhooks resolve a tenant here
 ```
 
-Nobody types any of this, and no agent should re-run it mid-task: it is
-idempotent, but a worktree whose `.env` was deleted gets main's back — Neon and
-port 3000.
+No worker should re-run it mid-task: it is idempotent, but a worktree whose
+`.env` was deleted gets main's back — Neon and port 3000.
 
 Read the summary it prints. The line worth acting on is:
 
@@ -84,8 +98,40 @@ Read the summary it prints. The line worth acting on is:
 orgs       !!! COULD NOT LINK — every membership webhook will 404 in this worktree
 ```
 
-The likeliest cause is a hook environment whose `PATH` resolves `pnpm` but not
-`clerk`; `command -v clerk` in that environment is the check.
+The likeliest cause is a non-interactive environment whose `PATH` resolves
+`pnpm` but not `clerk`, or an expired `clerk` login; `command -v clerk` and
+`clerk whoami` are the checks.
+
+## Dispatching and awaiting workers — `hc`
+
+Start each worker as a background interactive child terminal in its worktree.
+Pass the first task directly to `hc run` (sending immediately to a booting
+agent can be dropped), and tell the worker how to report back:
+
+```bash
+hc run --bg --name <worker> --cwd "$W" <agent-or-template> \
+  "<exact ticket scope>. Do not spawn sub-agents. Report with hc send $HC_TERMINAL_ID when done or stuck."
+```
+
+Key `hc` rules for orchestration:
+
+- **Check `hc templates` first.** Ready-made roles (such as `reviewer` or
+  implementers in `~/.config/herdr-core/templates/`) bundle command, model, and
+  instructions.
+- **Always use `--bg` and interactive mode.** Never run one-shot print modes
+  (`claude -p`, `pi -p`); workers must remain watchable, steerable, and
+  available for follow-up turns. Codex requires `--no-daemon`.
+- **Verify `first_message.sent` after launch** (`hc get <worker>`). If `false`,
+  the task was not delivered — inspect with `hc read <worker>` before sending.
+- **Never sleep or poll.** Wait with `hc wait --children any` or
+  `hc wait --children all`. Read output with `hc read --lines 100 <worker>` and
+  steer with `hc send <worker> "..."`.
+- **Keep background workers unlabeled.** Terminals without `herdr.space=<id>`
+  stay hidden in `herdr-core` without cluttering the user's window. Only open
+  a space (`herdr-app do space.new --folder "$W" --focus false`) or attach
+  labels when the user wants to see that worktree.
+- **Never run `hc server stop` or `hc server restart`.** It affects every
+  terminal on the machine.
 
 ## While the wave runs
 
@@ -99,10 +145,10 @@ The likeliest cause is a hook environment whose `PATH` resolves `pnpm` but not
   ss -ltn 'sport = :9200' | grep -q 9200 && echo "fan-out up" || echo "BLOCKED"
   ```
 
-- **Does not start the fan-out itself.** Its own worktree is archived when the
+- **Does not start the fan-out itself.** Its own worktree is removed when the
   phase lands, and `teardown-worktree.sh` stops any fan-out running inside the
-  worktree it archives. A fan-out started here dies with the orchestrator while
-  later work still needs it.
+  worktree it tears down. A fan-out started here dies with the orchestrator
+  while later work still needs it.
 - **Does not decide who gets webhooks.** Everyone does.
 - **Serializes what the shared Clerk instance forces it to** — a ticket that
   changes §21.3's role matrix (`clerk:roles:apply` reconciles the whole
@@ -110,6 +156,8 @@ The likeliest cause is a hook environment whose `PATH` resolves `pnpm` but not
   about the relay.
 - **Sequences tickets by their real edges** and does not run two workers on one
   file for the sake of parallelism.
+- **Cleans up each worker when accepted:** `hc kill <worker> && hc rm <worker>`,
+  then `teardown-worktree.sh` and `git worktree remove`.
 
 ### A worker
 
@@ -117,11 +165,13 @@ The likeliest cause is a hook environment whose `PATH` resolves `pnpm` but not
   databases and its organization links are already correct.
 - **Never runs `pnpm webhooks`.** Its token is deliberately blank, and a second
   consumer on the shared token would split deliveries silently.
-- **Never runs `pnpm webhooks:fanout`.** Archiving that worker would stop
-  webhooks for every other one.
+- **Never runs `pnpm webhooks:fanout`.** Removing that worker's worktree would
+  stop webhooks for every other one.
 - **Never touches another worktree**, and never `cd`s to the main checkout.
-- Runs `pnpm db:link:org` only if setup reported it could not.
+- **Never spawns child agents** unless explicitly assigned by the orchestrator.
+- Runs `pnpm db:link:org --apply` only if setup reported it could not.
 - Stays out of `clerk:roles:apply` and anything else instance-wide.
+- Reports completion or blockers via `hc send <orchestrator-id> "..."`.
 
 ### The relay is not a per-ticket decision
 
@@ -136,11 +186,30 @@ by `pnpm db:mirror:reconcile`, by somebody who knows the gap happened.
 
 A wrong guess costs a debugging session. Always-on costs one terminal.
 
-## When a worktree is archived — the archive hook
+## Removing a worktree — teardown
 
-`teardown-worktree.sh` runs *before* removal, which is the shape `pnpm
-db:test:prune` cannot serve: prune finds databases whose worktree is already
-gone, and at archive time this one is still here.
+Herdr's **Remove worktree** dialog closes the space, waits for its terminals to
+stop, and removes the checkout, but it does **not** run a teardown hook. Run
+`teardown-worktree.sh` *before* removing the worktree, which is the shape
+`pnpm db:test:prune` cannot serve: prune finds databases whose worktree is
+already gone, and before removal this one is still here.
+
+For a worktree shown as a space in Herdr:
+
+1. Stop any background `hc` worker (`hc kill <worker> && hc rm <worker>`).
+2. Run `bash "$MAIN/scripts/teardown-worktree.sh" "$W"` (or `pnpm teardown:worktree` inside it).
+3. Remove it in Herdr via the space menu → **Remove worktree**.
+
+For a headless worker worktree (because `herdr-app` / `hc` have no CLI
+worktree-remove command):
+
+```bash
+hc kill <worker> && hc rm <worker>
+# If a Herdr space was opened for it, close the space first:
+# herdr-app do space.close --id <space-id> --confirmed true
+bash "$MAIN/scripts/teardown-worktree.sh" "$W"
+git worktree remove "$W"
+```
 
 It stops what is still running out of that worktree — the dev server holding the
 port, a Playwright run, a stray relay or fan-out — then drops that branch's two
@@ -151,14 +220,15 @@ Three properties worth knowing, because each was a decision:
 - **It refuses the main checkout.** Dropping "its" databases would take the
   shared one out from under every other worktree.
 - **It always exits 0.** A leftover database costs one `pnpm db:test:prune
-  --yes`; a hook that exits non-zero can block the removal it was meant to tidy
-  up after. Warnings go to stderr.
+  --yes`; a non-zero exit can block the removal it was meant to tidy up after.
+  Warnings go to stderr.
 - **It matches by working directory, not by port**, and only the commands this
   repo starts — so an editor or a shell sitting in the directory is left alone.
 
 Nothing needs to be released in Clerk or in Svix: there is one endpoint, one
 inbox and one signing secret for the whole machine, and a worktree never had its
-own.
+own. If a worktree was already removed (for example via Herdr's Remove worktree
+dialog), run `pnpm db:test:prune --yes` to drop its orphaned databases.
 
 ## If something is wrong
 
@@ -190,20 +260,21 @@ answer `404 UNCLAIMED_ORGANIZATION`.
 
 ## When a dispatch does not come up
 
-Everything below happened during Phase 11 (#12), several times each, and every
-one of them read at first as a problem with the ticket or with the
-orchestration. None was. The check that tells them apart comes first in each.
+Everything below reads at first as a problem with the ticket or with the
+orchestration, and none is. The check that tells them apart comes first in each.
 
 ### The worker's branch is missing the work it depends on
 
-**Check:** `git -C <worktree> log --oneline -1` right after `worker-start`.
+**Check:** `git -C <worktree> log --oneline -1` right after creating the
+worktree.
 
-`--worktree new-child` sets Orca's *lineage* to the orchestrator's worktree, but
-git bases the branch on the repository's default base — `origin/main` — not on
-the orchestrator's `HEAD`. From the second wave on, that means every worker
-comes up without the tickets already merged. It happened on every wave.
+Creating a worktree from `origin/main` or from the main checkout's `HEAD`
+instead of the orchestrator's `HEAD` drops every ticket already merged into the
+orchestrator's branch. Always pass the orchestrator's `HEAD` explicitly when
+running `git worktree add -b <branch> <path> HEAD`.
 
-Repair it before the worker writes anything, and only on a clean tree:
+If a worktree was created from the wrong base, repair it before the worker
+writes anything, and only on a clean tree:
 
 ```bash
 W=/path/to/worker/worktree
@@ -212,106 +283,25 @@ git -C "$W" merge --ff-only "$(git rev-parse HEAD)"  # the orchestrator's HEAD
 ```
 
 Then confirm a file only the merged tickets introduced actually exists — not
-just the commit id — and tell the worker, by mail *and* `terminal send`, that
-its base was repaired and that it must not merge or rebase anything itself.
-Workers that were not told blocked on `ask` over it.
+just the commit id — and tell the worker via `hc send` that its base was
+repaired and that it must not merge or rebase anything itself.
 
-### `worker-start` fails at `agent_readiness`
+### `hc run` launched, but the worker never started its task
 
-**Check:** the receipt's `setup` field.
+**Check:** `hc get <worker>` and inspect `first_message.sent`.
 
-- **`setup: running`** — the repository uses `wait-for-setup`, and the readiness
-  window closed while `setup-worktree.sh` was still working. Read the setup
-  terminal before doing anything; a failure in setup is the usual real cause
-  (see "Setup stops before it allocates anything" below).
-- **`setup: not_applicable`** (a reused worktree) — the agent itself did not
-  start. The terminal sits at `❯ claude '--dangerously-skip-permissions'` with
-  no process behind it, and a status line under the prompt names the cause:
+If `first_message.sent` is `false`, the launch task was **not** delivered
+(commonly because the agent stopped at a trust/approval dialog or exceeded the
+readiness window).
 
-  ```
-  -- MULTILINE -- (RET or C-m: insert a newline, C-j: run)
-  ```
+1. Read the terminal first: `hc read <worker>`.
+2. If a prompt or trust dialog is waiting, resolve it (for example,
+   `hc keys <worker> down enter`) or ask the user if it is a permission prompt
+   (`status: blocked` — never bypass permission prompts with `hc send --force`).
+3. Once the agent is idle and ready, send the task with `hc send <worker> "..."`.
 
-  That is a shell-configuration problem, not an Orca one, and the next
-  section is the cause, the fix and the workaround.
-
-**Mind the circuit breaker.** Three failed dispatches on one task mark it failed
-for good, and every `worker-start` that dies at readiness counts. Prove the
-launch path works before spending an attempt — with the `--command` probe in the
-next section, **not** with `terminal send --text … --enter`, which succeeds in
-exactly the shells where an agent launch fails.
-
-A failed dispatch leaves the task `failed`, and an abandoned one leaves it
-`blocked`; neither is startable. `orchestration task-update --id <task> --status
-ready` puts it back, which is the explicit-recovery use the command exists for.
-
-### An agent's launch command is typed and never runs
-
-**Check:** the `-- MULTILINE --` line above, in `terminal read` output or on
-screen. It comes from **ble.sh**, the Bash line editor, and it means the edit
-buffer holds a newline that should have been an Enter.
-
-**Orca is not at fault, though it looks exactly as if it were.** Orca delivers a
-startup command as a bracketed paste followed by a separate carriage return —
-`ESC[200~<command>ESC[201~` then `\r` — which is correct. It writes all of that
-in one burst. ble.sh's emacs keymap binds Enter to
-`accept-single-line-or-newline`, and that widget declines to run a line when
-input is still arriving faster than a person types: if the burst still holds
-`bleopt accept_line_threshold` characters or more when the Enter is processed
-(default `5`), ble.sh assumes the Enter is part of a paste and inserts a newline
-instead (`ble-edit/is-single-complete-line`). The buffer is now two lines, so
-every later Enter — Orca's, or one sent by hand — adds another line and runs
-nothing.
-
-It survives an app restart and reproduces on fresh terminals because the shell
-configuration does. It also stops Orca resuming an agent session after a restart,
-which is the same launch path. A plain terminal driven with `terminal send --text
-… --enter` is unaffected because there the Enter arrives on its own.
-
-**The fix is one line in `~/.blerc`**, scoped to the shells Orca types into:
-
-```bash
-[[ ${__orca_ready_marker-} ]] && bleopt accept_line_threshold=-1
-```
-
-Two details make that the right switch, and both were found the hard way:
-
-- Orca marks those shells with `ORCA_SHELL_FEATURES=markers,ready,identity` in
-  the environment, **but its own `--rcfile` wrapper unsets that variable in its
-  first lines, before `~/.bashrc` runs** — so gating on it never matches. The
-  same wrapper sets the plain shell variable `__orca_ready_marker=1` beforehand,
-  and that one *is* visible to `~/.bashrc` and `~/.blerc`. A terminal opened by
-  hand never has it. It is an Orca internal: if an Orca release renames it, the
-  symptom returns and nothing else breaks.
-- A negative threshold disables the check without unloading ble.sh, so the
-  terminal a person opens keeps the editor exactly as configured.
-
-Prove it on the launch path itself, because nothing else exercises it:
-
-```bash
-rm -f /tmp/orca-launch-ok
-orca-ide terminal create --worktree "<repoId>::<worktree path>" --command 'touch /tmp/orca-launch-ok'
-# the file appears within seconds with the fix; never without it
-```
-
-On this machine that probe failed without the line, ran with it, failed again
-with the line removed, and ran when it was restored. Two fixes that look right
-and are not: rebinding Enter to `accept-line` does not reach this check, and
-turning bracketed paste off (`bleopt term_bracketed_paste_mode=`) would make
-every multi-line paste a person makes run line by line.
-
-Until the shell is fixed, start the agent in a plain terminal yourself and
-attach the task to it:
-
-```bash
-H=$(orca-ide terminal create --worktree "<repoId>::<worktree path>" --json | jq -r '.result.terminal.handle')
-orca-ide terminal send --terminal "$H" --text "claude --dangerously-skip-permissions" --enter
-# wait until the TUI is up — the process's cwd should be the worktree
-orca-ide orchestration worker-start --task <id> --worktree "<repoId>::<worktree path>" --terminal "$H"
-```
-
-Both `--worktree` and `--terminal` are needed: `--terminal` alone resolves the
-worktree to the *caller's*, and fails `terminal_worktree_mismatch`.
+Do not blindly resend after a failed `send`: it may still have arrived; read
+the screen first.
 
 ### Setup stops before it allocates anything, and the worktree is on Neon
 
@@ -438,29 +428,18 @@ blank afterwards.
 
 `/tmp` here is a RAM-backed tmpfs. Other sessions' scratch data in it — several
 gigabytes once — counts against physical memory, and when it filled, the
-low-memory reaper killed background processes, the Orca app restarted
-repeatedly (each restart abandoning every live dispatch), and finally the
-orchestrator's own shell could run nothing at all, because Claude Code writes a
-small file to `/tmp` for every command. None of that data belonged to this
-repository, which is why the orchestrator did not delete it.
+low-memory reaper killed background processes and child terminals, and finally
+the orchestrator's own shell could run nothing at all. None of that data
+belonged to this repository, which is why the orchestrator did not delete it.
 
-After an Orca restart, a dispatch reads `ready` but carries the previous
-`runtime_epoch`, and its terminal is gone from `terminal list`. Filesystem work
-survives: tar the paths from `git status --porcelain` before anything else, then
-`worker-abandon`, `task-update --status ready`, and `worker-start` against the
-**existing** worktree id rather than `new-child` — a new child discards the
-uncommitted work and the repaired base. A worker that committed before review
-loses only its reasoning; one that had not loses everything it had not
-committed, which is why the commit comes before `/code-review`.
-
-A worker that finishes its work but dies before `worker_done` leaves its task
-`ready`. Verify its commits against the tree yourself, merge, and record the
-provenance rather than pretending the report arrived:
-
-```bash
-orca-ide orchestration task-update --id <task> --status completed \
-  --result '{"recovery":"dispatch abandoned on restart; commits verified and merged by the coordinator"}'
-```
+`herdr-core` keeps terminals alive across window closes, so a `herdr-app`
+restart does not kill workers. If an OOM kill or core crash does end a worker,
+filesystem work survives in its worktree: check `hc ls --all` and
+`git -C <worktree> status --porcelain`, verify any commits already made, and
+re-launch a worker in the **existing** worktree rather than creating a new one.
+A worker that committed before review loses only its reasoning; one that had
+not loses everything it had not committed, which is why the commit comes before
+`/code-review`.
 
 ### Counting processes
 

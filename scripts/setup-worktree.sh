@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
-# Prepare a freshly created git worktree for work.
+# Prepare a freshly created Herdr/git worktree for work.
 #
-#   cd ../mics-some-feature && ../mics/scripts/setup-worktree.sh
+#   bash "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/scripts/setup-worktree.sh"
 #   # or, once dependencies exist: pnpm setup:worktree
 #
 # Copies the gitignored env files from the main worktree, installs

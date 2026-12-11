@@ -245,10 +245,27 @@ the default, and never point a destructive command at `prod`.
 
 ## Worktrees
 
+Create and remove worktrees through **Herdr** (space menu or `+` menu → **New
+worktree** / **Remove worktree**), not raw `git worktree` commands. Herdr
+places checkouts under `~/.herdr/worktrees/mics/<branch-slug>` and manages
+their spaces, but it does **not** run setup or teardown hooks automatically.
+
+After Herdr creates a worktree, run setup inside it before starting work:
+
 ```bash
-git worktree add ../mics-feature -b feat/thing
-cd ../mics-feature && bash ../mics/scripts/setup-worktree.sh
+bash "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/scripts/setup-worktree.sh"
 ```
+
+Before using Herdr's **Remove worktree**, run teardown inside the worktree:
+
+```bash
+pnpm teardown:worktree
+```
+
+(`herdr-app` and `hc` do not expose a headless CLI command for creating or
+removing worktrees — the `worktree` mod is UI-only. See
+`docs/runbooks/agent-orchestration.md` for how an automated orchestrator
+handles that limitation.)
 
 That copies the env files, installs dependencies, and then hands the worktree
 its own copy of everything two agents would otherwise fight over: a test
@@ -264,19 +281,18 @@ name (`pnpm db:link:org`), because the seed writes `clerk_org_id` null and the
 membership webhook resolves its tenant by that column — without it a worker
 answers every delivery `404 UNCLAIMED_ORGANIZATION`.
 `pnpm db:test:prune` drops both databases once the worktree is gone, and
-`pnpm teardown:worktree` releases them *before* it goes — which is the shape a
-removal hook needs, since prune only finds orphans.
+`pnpm teardown:worktree` releases them *before* removal (Herdr does not run
+setup or teardown hooks automatically).
 
-**Run it in every worktree before working there.** Without it a worktree
-inherits main's `.env` and writes to the shared Neon `dev` branch on port 3000,
-silently sharing rows with every other agent.
+**Run `scripts/setup-worktree.sh` in every worktree before working there.**
+Without it a worktree inherits main's `.env` and writes to the shared Neon
+`dev` branch on port 3000, silently sharing rows with every other agent.
 
 Webhooks are *not* per worktree. One `pnpm webhooks:fanout` in the main checkout
 serves every worktree that is running, so a worker runs `pnpm dev` and nothing
 else — it never runs `pnpm webhooks` (its token is blank on purpose; a second
 consumer on the shared token splits deliveries in silence) and never runs the
-fan-out itself (archiving that worktree would stop webhooks for every other
-one).
+fan-out itself (removing that worktree would stop webhooks for every other one).
 
 What the per-worktree databases do *not* fix is Clerk: the `dev` instance is
 instance-wide and cannot be forked, so every worktree sees every event and two
@@ -287,18 +303,17 @@ reason to withhold the relay from anyone.
 `docs/runbooks/parallel-worktrees.md` is the mechanism — what is allocated, the
 fan-out's delivery semantics, and what a fresh dev database does and does not
 have. `docs/runbooks/agent-orchestration.md` is the division of labour when an
-orchestrator and several workers are running at once: who starts the relay, what
-each hook does, and what a worker must never touch.
+orchestrator and several workers are running at once under Herdr (`hc`): who
+starts the relay, how worktrees are set up and torn down, how workers are
+dispatched and awaited, and what a worker must never touch.
 
 **When a dispatch does not come up, read that runbook's section of the same name
 before retrying.** A worker branch based on `origin/main` instead of the
-orchestrator's `HEAD`, an agent launch that the shell swallows (ble.sh shows
-`-- MULTILINE --` under the prompt: Orca's Enter became a newline), a setup that
-dies before allocating and leaves the worktree on Neon, and a shared container
-that is not compose-managed under project `mics` each read as a ticket or
-orchestration failure and are none of those. Retrying blind spends
-the task's three-dispatch circuit breaker. Never run `pnpm db:test:up` from a
-worktree: it starts the shared container under the worktree's own compose
+orchestrator's `HEAD`, an `hc run` launch with `first_message.sent: false`, a
+setup that dies before allocating and leaves the worktree on Neon, and a shared
+container that is not compose-managed under project `mics` each read as a ticket
+or orchestration failure and are none of those. Never run `pnpm db:test:up` from
+a worktree: it starts the shared container under the worktree's own compose
 project and volume, which looks exactly like every database being lost.
 
 ## Traps

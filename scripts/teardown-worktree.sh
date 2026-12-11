@@ -5,20 +5,21 @@
 #   pnpm teardown:worktree                 # this worktree
 #   bash scripts/teardown-worktree.sh DIR  # a named one
 #
-# Written for a hook that runs *before* the worktree is removed, which is the
-# case `pnpm db:test:prune` cannot serve: prune finds databases whose worktree
-# is already gone, and at archive time this one is still here. So the target is
+# Written to run *before* the worktree is removed, which is the case
+# `pnpm db:test:prune` cannot serve: prune finds databases whose worktree is
+# already gone, and before removal this one is still here. So the target is
 # named rather than inferred — the two databases this branch's slug owns, and
-# nothing else.
+# nothing else. Herdr's worktree removal runs `git worktree remove` directly
+# without a teardown hook, so run this script first (or run
+# `pnpm db:test:prune --yes` afterwards).
 #
-# It never fails the archive. A container that is down, a database that is
+# It never fails removal. A container that is down, a database that is
 # already dropped, a worktree that was never set up: each is reported and then
 # forgiven, because a leftover database costs one `pnpm db:test:prune --yes`
-# while a hook that exits non-zero can block the removal it was meant to
-# tidy up after.
+# while a non-zero exit can block the removal it was meant to tidy up after.
 set -uo pipefail
 
-HERE="${1:-${ORCA_WORKTREE_PATH:-$(pwd)}}"
+HERE="${1:-$(pwd)}"
 CONTAINER="mics-postgres-test"
 
 warn() { echo "!!! $*" >&2; }
