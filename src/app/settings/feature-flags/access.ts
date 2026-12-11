@@ -1,3 +1,4 @@
+import { mayReadFeatureFlagSettings } from "@/app/api/feature-flags/settings/authorize";
 import { isTenantRequestContext } from "@/lib/auth/tenant-request-context";
 import { hasPermission } from "@/lib/authorization/permissions";
 import { resolveRequestContext } from "@/modules/auth";
@@ -54,10 +55,7 @@ export async function delegatedFlagAccess(): Promise<DelegatedFlagAccess | null>
 
   const { context } = resolution;
 
-  if (
-    !hasPermission(context, "org:feature_flag:read") ||
-    context.scope?.kind !== "MUNICIPALITY"
-  ) {
+  if (!mayReadFeatureFlagSettings(context)) {
     return null;
   }
 

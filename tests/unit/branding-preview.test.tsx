@@ -144,4 +144,14 @@ describe("the preview", () => {
     expect(markup({ ...TYPED, accentColor: "" })).toContain("Showing the platform");
     expect(markup(TYPED)).not.toContain("Showing the platform");
   });
+
+  it("previews the navigation rail using the --sidebar-* tokens (#45)", () => {
+    const rendered = markup(TYPED);
+
+    expect(rendered).toContain("bg-sidebar");
+    expect(rendered).toContain("bg-sidebar-primary");
+    expect(rendered).toContain("border-sidebar-border");
+    expect(rendered).toContain("navigation");
+    expect(rendered).toContain("--sidebar-primary:");
+  });
 });

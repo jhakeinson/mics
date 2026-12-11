@@ -5,6 +5,7 @@ import {
   type ScopedRequestContext,
 } from "@/lib/auth/tenant-request-context";
 import {
+  hasPermission,
   requirePermission,
   type OrganizationPermission,
 } from "@/lib/authorization/permissions";
@@ -94,4 +95,19 @@ export function requireDomainPromoter(context: RequestContext): ScopedRequestCon
  */
 export function requireDomainRemover(context: RequestContext): ScopedRequestContext {
   return requireDomains(context, "org:domain:remove");
+}
+
+/**
+ * The read's pairing as a boolean, for the domain settings page and navigation
+ * shell (§21.3, §22.1, §63).
+ *
+ * Beside `requireDomainReader` so the page, the navigation shell and the route
+ * cannot drift on the permission or the municipality-wide scope
+ * (CODING_STANDARDS 1.3, 1.6).
+ */
+export function mayReadDomains(context: RequestContext): boolean {
+  return (
+    hasPermission(context, "org:domain:read") &&
+    context.scope?.kind === "MUNICIPALITY"
+  );
 }

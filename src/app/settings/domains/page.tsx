@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 
+import { mayReadDomains } from "@/app/api/domains/authorize";
 import type { DomainListPayload } from "@/app/api/domains/payload";
 import { ApiErrorAlert } from "@/components/failure/api-error-alert";
 import { FailureState } from "@/components/failure/failure-state";
@@ -24,8 +25,6 @@ export const metadata: Metadata = {
  * as the signed-in user, so the §21.3 check governing the API governs the page
  * too and there is no privileged internal path beside it (ADR-0001's
  * amendment). Every control on it writes back through tickets 137–141's routes.
- *
- * There is no navigation shell yet (ticket 45), so it is reached by its address.
  */
 
 /**
@@ -61,7 +60,7 @@ async function domainSettingsAccess(): Promise<DomainControls | null> {
 
   const { context } = resolution;
 
-  if (context.scope?.kind !== "MUNICIPALITY" || !hasPermission(context, "org:domain:read")) {
+  if (!mayReadDomains(context)) {
     return null;
   }
 

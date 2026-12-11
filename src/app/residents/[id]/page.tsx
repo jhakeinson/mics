@@ -1,5 +1,4 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
 import type { ResidentHistoryPayload } from "@/app/api/residents/[id]/history/payload";
@@ -164,18 +163,6 @@ export default async function ResidentPage({
 
   return (
     <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-8 px-6 py-16">
-      {/*
-        Back to §50's registry, which is the page this one is almost always
-        reached from (#77). A plain link and not a breadcrumb: the application
-        has no navigation chrome yet, and one link where a person needs one is
-        not the place to invent some.
-      */}
-      <Link
-        href="/residents"
-        className="text-sm text-muted-foreground hover:underline"
-      >
-        ← All residents
-      </Link>
       <ResidentDetail
         resident={result.data}
         mayEdit={access.mayEdit}

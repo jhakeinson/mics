@@ -50,39 +50,57 @@ export function BrandingPreview({
       style={palette}
     >
       <BrandHeader chrome={chrome} />
-      <div className="flex flex-col gap-4 px-6 py-6">
+      <div className="flex flex-col sm:flex-row">
         {/*
-          * Not an `<h2>`: this is a sample of a page rather than a section of
-          * the editor, and a heading here would join the editor's own outline.
+          * Compact sample of the navigation rail painted with the `--sidebar-*`
+          * tokens (#45): neither a `<nav>` landmark nor interactive links, so
+          * it does not compete with the editor's own shell landmark or tab
+          * order.
           */}
-        <p className="text-lg font-semibold">Residents</p>
-        {/*
-          * Names the exception rather than claiming every surface, because the
-          * emitter does not keep that promise: `--chart-*` is outside the token
-          * contract by decision (ADR-0025), so a chart on this municipality's
-          * dashboard is in the platform's series colours. An administrator who
-          * reads "every surface" here reports that as a bug later.
-          *
-          * Phrased as what the three colours paint rather than what this sample
-          * is currently painted in, so it stays true in the refused-palette
-          * state below, where nothing here is in the municipality's colours.
-          */}
-        <p className="text-sm text-muted-foreground">
-          Pages, panels, buttons and links are what these three colours paint. Charts are
-          not: they keep the platform&rsquo;s own series colours, so the categories in one
-          stay distinguishable from each other.
-        </p>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" disabled>
-            Add a resident
-          </Button>
-          <Button type="button" variant="secondary" disabled>
-            Export
-          </Button>
-          <Badge>Active</Badge>
+        <div
+          aria-hidden="true"
+          className="flex shrink-0 flex-row gap-1 border-b border-sidebar-border bg-sidebar p-3 text-xs text-sidebar-foreground sm:w-40 sm:flex-col sm:border-r sm:border-b-0"
+        >
+          <span className="rounded-md bg-sidebar-primary px-2.5 py-1.5 font-semibold text-sidebar-primary-foreground">
+            Residents
+          </span>
+          <span className="rounded-md px-2.5 py-1.5 text-sidebar-foreground">Reports</span>
+          <span className="rounded-md px-2.5 py-1.5 text-sidebar-foreground">Branding</span>
         </div>
-        <div className="rounded-md bg-muted px-4 py-3 text-sm text-muted-foreground">
-          A recessed surface, for the panels a dashboard is made of.
+        <div className="flex flex-1 flex-col gap-4 px-6 py-6">
+          {/*
+            * Not an `<h2>`: this is a sample of a page rather than a section of
+            * the editor, and a heading here would join the editor's own outline.
+            */}
+          <p className="text-lg font-semibold">Residents</p>
+          {/*
+            * Names the exception rather than claiming every surface, because the
+            * emitter does not keep that promise: `--chart-*` is outside the token
+            * contract by decision (ADR-0025), so a chart on this municipality's
+            * dashboard is in the platform's series colours. An administrator who
+            * reads "every surface" here reports that as a bug later.
+            *
+            * Phrased as what the three colours paint rather than what this sample
+            * is currently painted in, so it stays true in the refused-palette
+            * state below, where nothing here is in the municipality's colours.
+            */}
+          <p className="text-sm text-muted-foreground">
+            Pages, navigation, panels, buttons and links are what these three colours paint.
+            Charts are not: they keep the platform&rsquo;s own series colours, so the
+            categories in one stay distinguishable from each other.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" disabled>
+              Add a resident
+            </Button>
+            <Button type="button" variant="secondary" disabled>
+              Export
+            </Button>
+            <Badge>Active</Badge>
+          </div>
+          <div className="rounded-md bg-muted px-4 py-3 text-sm text-muted-foreground">
+            A recessed surface, for the panels a dashboard is made of.
+          </div>
         </div>
       </div>
       {palette === undefined ? (

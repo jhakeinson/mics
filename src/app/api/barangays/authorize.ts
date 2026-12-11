@@ -5,6 +5,7 @@ import {
   type ScopedRequestContext,
 } from "@/lib/auth/tenant-request-context";
 import {
+  hasPermission,
   requirePermission,
   type OrganizationPermission,
 } from "@/lib/authorization/permissions";
@@ -79,4 +80,19 @@ export function requireBarangayEditor(
   context: RequestContext,
 ): ScopedRequestContext {
   return requireBarangayAdministrator(context, "org:barangay:update");
+}
+
+/**
+ * The read's pairing as a boolean, for the management screen and navigation
+ * shell (§21.3, §22.1, §63).
+ *
+ * Beside `requireBarangayReader` so the page, the navigation shell and the
+ * route cannot drift on the permission or the municipality-wide scope
+ * (CODING_STANDARDS 1.3, 1.6).
+ */
+export function mayReadBarangays(context: RequestContext): boolean {
+  return (
+    hasPermission(context, "org:barangay:read") &&
+    context.scope?.kind === "MUNICIPALITY"
+  );
 }

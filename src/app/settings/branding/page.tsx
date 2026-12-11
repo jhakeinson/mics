@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
 
+import { mayEditBranding } from "@/app/api/branding/authorize";
 import type { BrandingReadPayload } from "@/app/api/branding/payload";
 import { ApiErrorAlert } from "@/components/failure/api-error-alert";
 import { FailureState } from "@/components/failure/failure-state";
 import { serverApiFetch } from "@/lib/api/server-fetch";
-import { hasPermission } from "@/lib/authorization/permissions";
 import { resolveRequestContext } from "@/modules/auth";
 import { currentTenant } from "@/modules/tenants/current-tenant";
 
@@ -61,13 +61,7 @@ async function brandingEditorAccess(): Promise<{ municipalityName: string } | nu
     return null;
   }
 
-  const { context } = resolution;
-
-  if (!hasPermission(context, "org:branding:update")) {
-    return null;
-  }
-
-  return context.scope?.kind === "MUNICIPALITY"
+  return mayEditBranding(resolution.context)
     ? { municipalityName: tenant.tenant.name }
     : null;
 }

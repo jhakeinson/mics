@@ -57,9 +57,6 @@ const TRAIL_HREF = "/audit";
  * again for itself. A reload or a shared link therefore reproduces the same
  * entries in the same order alongside the same window, because the address is
  * the whole of the request (ticket 107).
- *
- * There is no navigation shell yet (#45), so this page is reached by its
- * address like every other one here.
  */
 export default async function AuditTrailPage({ searchParams }: PageProps<"/audit">) {
   const [access, params] = await Promise.all([auditViewerAccess(), searchParams]);

@@ -6,7 +6,7 @@ import {
   type BarangayScopedRequestContext,
   type ScopedRequestContext,
 } from "@/lib/auth/tenant-request-context";
-import { hasPermission, requirePermission } from "@/lib/authorization/permissions";
+import { requirePermission } from "@/lib/authorization/permissions";
 import { DASHBOARD_FLAG } from "@/modules/dashboard";
 import { DUPLICATE_DETECTION_FLAG } from "@/modules/duplicates";
 import { requireFeature } from "@/modules/feature-flags";
@@ -175,22 +175,4 @@ export async function requireDashboardDuplicateReader(
   return scoped;
 }
 
-/**
- * The same pairing as a question rather than a refusal, for the page that has a
- * second answer to give.
- *
- * `/dashboard` renders something else for an actor who may not read figures,
- * and it must not decide that from its own copy of the rule: a page that
- * checked the permission but forgot the scope would render widgets whose every
- * read the endpoint refuses (§22.1, CODING_STANDARDS 1.3, 1.4). So the pair
- * lives here beside the refusal it mirrors, and the two cannot drift.
- *
- * Not a substitute for `requireDashboardReader`. Hiding a widget is a UX
- * decision; the route handler is the enforcement, on its own checks, whatever
- * any page decided (§63, CODING_STANDARDS 1.6). The capability is deliberately
- * not asked here either — that is the page's separate question, and
- * `src/app/dashboard/access.ts` asks it.
- */
-export function mayReadDashboard(context: RequestContext): boolean {
-  return hasPermission(context, "org:report:read") && context.scope !== null;
-}
+export { mayReadDashboard } from "./predicates";
