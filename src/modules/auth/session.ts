@@ -237,3 +237,17 @@ async function resolveSession(): Promise<SessionResolution> {
  * another's request.
  */
 export const resolveRequestContext = cache(resolveSession);
+
+/**
+ * Whether the current request carries a signed-in Clerk session.
+ *
+ * Kept inside the single Clerk server SDK seam (`session.ts`) so site chrome
+ * such as `RootLayout` can seed its sign-in / sign-out control without
+ * importing `@clerk/nextjs/server` directly (pinned by
+ * `tests/unit/clerk-sdk-boundary.test.ts`). Grants no authorization — only
+ * answers whether a session exists at all.
+ */
+export const hasAuthenticatedSession = cache(async (): Promise<boolean> => {
+  const { userId } = await auth();
+  return userId !== null;
+});

@@ -1,5 +1,4 @@
 import { ClerkProvider } from "@clerk/nextjs";
-import { auth } from "@clerk/nextjs/server";
 import type { Metadata } from "next";
 import type { CSSProperties } from "react";
 import { Geist, Geist_Mono } from "next/font/google";
@@ -8,6 +7,7 @@ import { BrandHeader } from "@/components/chrome/brand-header";
 import { HeaderAuthAction } from "@/components/chrome/header-auth-action";
 import { Toaster } from "@/components/ui/sonner";
 import { requestLogger } from "@/lib/logging/server";
+import { hasAuthenticatedSession } from "@/modules/auth";
 import { type BrandChrome, platformChrome, tenantChrome } from "@/modules/branding/chrome";
 import { tenantThemeStyle } from "@/modules/branding/theme";
 import { currentTenant } from "@/modules/tenants/current-tenant";
@@ -122,8 +122,7 @@ export async function generateMetadata(): Promise<Metadata> {
 
 async function isSignedIn(): Promise<boolean> {
   try {
-    const session = await auth();
-    return session.userId !== null;
+    return await hasAuthenticatedSession();
   } catch {
     return false;
   }

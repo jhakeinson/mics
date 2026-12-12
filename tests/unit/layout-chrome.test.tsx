@@ -31,8 +31,8 @@ vi.mock("@/modules/tenants/current-tenant", () => ({
   currentTenant: () => tenant.resolve(),
 }));
 
-vi.mock("@clerk/nextjs/server", () => ({
-  auth: async () => ({ userId: session.userId }),
+vi.mock("@/modules/auth", () => ({
+  hasAuthenticatedSession: async () => session.userId !== null,
 }));
 
 vi.mock("@/lib/logging/server", () => ({
