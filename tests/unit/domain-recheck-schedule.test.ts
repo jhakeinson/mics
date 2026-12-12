@@ -70,7 +70,7 @@ describe("the checked-in schedule (criterion 2)", () => {
 
   it("points at a route that exists", () => {
     // A cron job for a path that does not exist gets a 404 and Vercel runs it
-    // anyway, so a typo here is a schedule that reports success hourly and
+    // anyway, so a typo here is a schedule that reports success daily and
     // verifies nothing.
     expect(() =>
       readFileSync(join(process.cwd(), "src/app/api", ...pathSegments(), "route.ts")),
@@ -90,11 +90,10 @@ describe("the checked-in schedule (criterion 2)", () => {
   });
 
   it("runs no more often than the shortest wait it implies", () => {
-    // Hourly, against a first backoff step of an hour. A sweep more frequent
-    // than the shortest wait would wake up, find nothing due and cost an
-    // invocation; one less frequent would make the first row of the backoff
-    // table a fiction.
-    expect(DOMAIN_RECHECK_SCHEDULE).toBe("0 * * * *");
+    // Daily at 00:00 UTC (compatible with Vercel Hobby), against a first
+    // backoff step of an hour. A sweep more frequent than the shortest wait
+    // would wake up, find nothing due and cost an invocation.
+    expect(DOMAIN_RECHECK_SCHEDULE).toBe("0 0 * * *");
     expect(DOMAIN_RECHECK_BACKOFF_BASE_MS).toBe(60 * 60 * 1_000);
   });
 });

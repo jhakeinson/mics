@@ -31,15 +31,17 @@ press goes through (`verifyDomain`, `activateVerifiedDomain`):
 | | |
 | --- | --- |
 | Path | `/api/cron/domains/recheck` |
-| Expression | `0 * * * *` — hourly, on the hour |
+| Expression | `0 0 * * *` — daily, at 00:00 UTC |
 | Timezone | UTC, always. Vercel's cron timezone is not configurable. |
 | Max duration | 300s — Vercel's default on every plan, and Hobby's ceiling |
 | Acts on | 10 domains per run, oldest-attempt-first |
 | Reads | up to 500 candidates per run |
 
-Hourly because the first backoff step is an hour: a sweep more frequent would
-wake, find nothing due and cost an invocation, and a less frequent one would
-make the first row of the table below a lie.
+Daily so the project deploys on Vercel's Hobby plan, which permits once-per-day
+cron jobs only. On Pro or above, the expression can be tightened to `0 * * * *`
+(hourly) to match the one-hour first backoff step below; on a daily schedule,
+every backoff step under a day is picked up on the next day's sweep, and
+administrators can still trigger on-demand checks in between.
 
 **The "acts on" number is derived, not chosen.** One domain costs at worst a
 6-second DNS lookup (`RESOLVER_TIMEOUT_MS` 3s × `RESOLVER_TRIES` 2) plus up to
@@ -55,11 +57,11 @@ action slot — otherwise a handful of waiting domains would fill every run and
 the domains that are actually due would never be reached. A run reads its whole
 queue, skips what is not due, acts on ten, and reports the rest as `deferred`.
 
-> **It needs a Pro plan or above.** On Vercel's Hobby plan a cron job runs
-> *once per day*, and an expression more frequent than that **fails the
-> deployment** rather than being throttled. On Hobby, change the expression to a
-> daily one and widen the backoff steps to match — otherwise every step under a
-> day collapses into "once tomorrow".
+> **Hobby vs. Pro cron cadence.** On Vercel's Hobby plan a cron job runs *once
+> per day* (with up to an hour timing window), and an expression more frequent
+> than that **fails the deployment** rather than being throttled. `vercel.json`
+> uses `0 0 * * *` so Hobby deployments succeed; upgrade to Pro before switching
+> back to an hourly expression (`0 * * * *`).
 > <https://vercel.com/docs/cron-jobs/manage-cron-jobs#cron-jobs-accuracy>
 
 ## The backoff

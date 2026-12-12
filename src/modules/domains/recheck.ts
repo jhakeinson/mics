@@ -73,29 +73,23 @@ import {
 /**
  * How often the sweep runs, as the cron expression `vercel.json` declares.
  *
- * Hourly, on the hour, in UTC — Vercel's cron timezone is always UTC and is not
+ * Daily, at 00:00 UTC — Vercel's cron timezone is always UTC and is not
  * configurable
- * (https://vercel.com/docs/cron-jobs#cron-expression-limitations). Hourly
- * because the first backoff step is an hour: a sweep more frequent than the
- * shortest wait would wake up, find nothing due, and cost an invocation, and
- * one less frequent would make the backoff table below a lie in its own first
- * row.
- *
- * **It requires a Pro plan or above.** Vercel's Hobby plan runs a cron job
- * *once per day* and an expression more frequent than that **fails the
- * deployment** rather than being throttled
- * (https://vercel.com/docs/cron-jobs/manage-cron-jobs#cron-jobs-accuracy). On
- * Hobby this has to become a daily expression and the backoff steps below
- * should be widened to match, or every step under a day collapses into "once
- * tomorrow". Stated here because the failure mode is a deployment that will not
- * build, and the reason is in neither the error nor the JSON.
+ * (https://vercel.com/docs/cron-jobs#cron-expression-limitations). Daily so the
+ * deployment builds on Vercel's Hobby plan, which permits once-per-day cron
+ * jobs and fails deployment on more frequent expressions
+ * (https://vercel.com/docs/cron-jobs/manage-cron-jobs#cron-jobs-accuracy). On a
+ * Pro plan or above this can be tightened back to `"0 * * * *"` to match the
+ * one-hour first backoff step; on a daily cadence every backoff step under a
+ * day is satisfied by the next day's sweep, and administrators can still
+ * trigger on-demand checks in between.
  *
  * Exported so `tests/unit/domain-recheck-schedule.test.ts` can assert that the
  * checked-in `vercel.json` still says this. JSON carries no comment that could
  * point a reader back here, so a test does it instead: the two cannot drift
  * without the gate failing.
  */
-export const DOMAIN_RECHECK_SCHEDULE = "0 * * * *";
+export const DOMAIN_RECHECK_SCHEDULE = "0 0 * * *";
 
 /** The path `vercel.json` invokes, held beside the expression for the same reason. */
 export const DOMAIN_RECHECK_PATH = "/api/cron/domains/recheck";

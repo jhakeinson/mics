@@ -147,7 +147,7 @@ false result:
 
 ## Scheduled work
 
-`vercel.json` declares the one cron job this deployment has: the hourly domain
+`vercel.json` declares the one cron job this deployment has: the daily domain
 re-check at `/api/cron/domains/recheck` (#140, §87). It is the second endpoint
 that answers without a session — `CRON_SECRET`, which Vercel sends itself on the
 `Authorization` header, is the whole authorization — and it is the reason
@@ -159,9 +159,9 @@ that answers without a session — `CRON_SECRET`, which Vercel sends itself on t
 the give-up bound and what a run's log and report say;
 `src/modules/domains/recheck.ts` exports every parameter with the argument for
 it, and `tests/unit/domain-recheck-schedule.test.ts` fails the gate if the JSON
-and the constants drift apart. Three things in it bite: the hourly expression
-needs a **Pro plan** — Hobby runs a cron job once a day and a more frequent
-expression fails the *deployment* — there is no local cron at all, so a run is
+and the constants drift apart. Three things in it bite: the daily expression
+(`0 0 * * *`) works on Hobby and Pro (an hourly expression needs a **Pro plan**
+and fails deployment on Hobby), there is no local cron at all, so a run is
 triggered with `curl` against your own port, and how many domains a run acts on
 is *derived* from the route's `maxDuration` rather than chosen, so changing
 either without the other fails the gate.

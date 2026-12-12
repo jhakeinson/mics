@@ -10,7 +10,7 @@ import { domainRegistrar } from "../../../domains/provider";
 /**
  * The scheduled re-check (PRD §87; ticket #140).
  *
- * `vercel.json` invokes this hourly and `DOMAIN_RECHECK_SCHEDULE` is where that
+ * `vercel.json` invokes this daily and `DOMAIN_RECHECK_SCHEDULE` is where that
  * expression and every backoff parameter are declared and argued;
  * `docs/runbooks/scheduled-domain-rechecks.md` is the prose, and
  * `tests/unit/domain-recheck-schedule.test.ts` holds the JSON and the constants

@@ -164,8 +164,9 @@ pnpm exec tsx scripts/clerk-role-matrix.mts --instance prod --allow-production -
   expiry and provider failure. Known #143 limitation: removed domains cannot be
   re-registered by their previous municipality without operator SQL; accept an
   explicit pilot restriction or resolve it before rollout, never improvise SQL.
-- [ ] Confirm Vercel **Pro** hosting. The hourly cron in [schedule](<../../vercel.json>)
-  fails deployment on Hobby, which permits daily cron only.
+- [ ] Confirm Vercel plan fit. [Schedule](<../../vercel.json>) uses a daily cron
+  (`0 0 * * *`) so it deploys on Hobby and Pro; upgrade to Pro before tightening
+  to an hourly cron or for commercial production use.
 - [ ] Verify an actual authorized scheduled run of `/api/cron/domains/recheck`,
   its backoff/give-up behavior, and unauthorized denial. There is no local cron;
   follow the [schedule runbook](<scheduled-domain-rechecks.md>).
