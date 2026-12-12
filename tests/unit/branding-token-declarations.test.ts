@@ -70,17 +70,35 @@ describe("emitting a tenant's palette as token declarations", () => {
     },
   );
 
-  // The other half of the exclusion, and deliberately weaker. `--sidebar-*` is
-  // out provisionally rather than by decision (ADR-0025): no component renders
-  // it yet. So this pins today's emitted set and nothing about tomorrow's —
-  // the phase that builds the navigation shell rewrites this line alongside
-  // the emitter, which is the ADR working rather than a breach of it.
-  it("emits no --sidebar-* token while MICS has no navigation shell", () => {
-    expect(
-      Object.keys(declarationsOf(READABLE_PALETTE)).filter((token) =>
-        token.startsWith("--sidebar"),
-      ),
-    ).toEqual([]);
+  // The other half of ADR-0025's split: `--sidebar-*` was provisional while
+  // MICS had no navigation shell, and #45 brought all eight tokens into the
+  // contract together so the sidebar paints in the municipality's identity.
+  it("emits all eight --sidebar-* tokens derived from the municipality's palette (#45)", () => {
+    const declarations = declarationsOf(READABLE_PALETTE);
+    const sidebarTokens = Object.keys(declarations)
+      .filter((token) => token.startsWith("--sidebar"))
+      .sort();
+
+    expect(sidebarTokens).toEqual([
+      "--sidebar",
+      "--sidebar-accent",
+      "--sidebar-accent-foreground",
+      "--sidebar-border",
+      "--sidebar-foreground",
+      "--sidebar-primary",
+      "--sidebar-primary-foreground",
+      "--sidebar-ring",
+    ]);
+    expect(declarations["--sidebar-primary"]).toBe(declarations["--primary"]);
+    expect(declarations["--sidebar-primary-foreground"]).toBe(
+      declarations["--primary-foreground"],
+    );
+    expect(declarations["--sidebar-accent"]).toBe(declarations["--accent"]);
+    expect(declarations["--sidebar-accent-foreground"]).toBe(
+      declarations["--accent-foreground"],
+    );
+    expect(declarations["--sidebar-border"]).toBe(declarations["--border"]);
+    expect(declarations["--sidebar-ring"]).toBe(declarations["--ring"]);
   });
 
   it("declares every token as an oklch value", () => {

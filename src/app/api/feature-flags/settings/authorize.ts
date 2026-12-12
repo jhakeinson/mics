@@ -5,6 +5,7 @@ import {
   type ScopedRequestContext,
 } from "@/lib/auth/tenant-request-context";
 import {
+  hasPermission,
   requirePermission,
   type OrganizationPermission,
 } from "@/lib/authorization/permissions";
@@ -56,4 +57,19 @@ export function requireFeatureFlagReader(context: RequestContext): ScopedRequest
  */
 export function requireFeatureFlagEditor(context: RequestContext): ScopedRequestContext {
   return requireFeatureFlagAdministrator(context, "org:feature_flag:update");
+}
+
+/**
+ * The read's pairing as a boolean, for the delegated flag screen and
+ * navigation shell (§21.3, §22.1, §63).
+ *
+ * Beside `requireFeatureFlagReader` so the page, the navigation shell and the
+ * route cannot drift on the permission or the municipality-wide scope
+ * (CODING_STANDARDS 1.3, 1.6).
+ */
+export function mayReadFeatureFlagSettings(context: RequestContext): boolean {
+  return (
+    hasPermission(context, "org:feature_flag:read") &&
+    context.scope?.kind === "MUNICIPALITY"
+  );
 }

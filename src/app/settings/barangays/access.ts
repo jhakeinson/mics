@@ -1,3 +1,4 @@
+import { mayReadBarangays } from "@/app/api/barangays/authorize";
 import { isTenantRequestContext } from "@/lib/auth/tenant-request-context";
 import { hasPermission } from "@/lib/authorization/permissions";
 import { resolveRequestContext } from "@/modules/auth";
@@ -61,10 +62,7 @@ export async function barangayAccess(): Promise<BarangayAccess | null> {
 
   const { context } = resolution;
 
-  if (
-    !hasPermission(context, "org:barangay:read") ||
-    context.scope?.kind !== "MUNICIPALITY"
-  ) {
+  if (!mayReadBarangays(context)) {
     return null;
   }
 

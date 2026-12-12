@@ -40,9 +40,6 @@ export const metadata: Metadata = {
  * purpose — a municipality's own domain is its administrators' to verify,
  * promote and retire, and the platform's write is assigning a subdomain, which
  * `/platform/municipalities` already offers.
- *
- * There is no navigation shell yet (ticket 45), so this page is reached by its
- * address.
  */
 export default async function DomainRegisterPage() {
   if (!(await domainRegisterAccess())) {

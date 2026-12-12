@@ -1,8 +1,10 @@
+import {
+  mayReadUsers,
+  userManagementAccess,
+  type UserManagementAccess,
+} from "@/app/api/users/authorize";
 import { isTenantRequestContext } from "@/lib/auth/tenant-request-context";
-import { hasPermission } from "@/lib/authorization/permissions";
 import { resolveRequestContext } from "@/modules/auth";
-
-import { userManagementAccess, type UserManagementAccess } from "@/app/api/users/authorize";
 
 /**
  * What §56's management screen asks of a caller, in the same pairing
@@ -62,12 +64,12 @@ export async function userAccess(): Promise<UserAccess | null> {
 
   const { context } = resolution;
 
-  if (!hasPermission(context, "org:user:read") || context.scope === null) {
+  if (!mayReadUsers(context)) {
     return null;
   }
 
   return {
     ...userManagementAccess(context),
-    municipalityWide: context.scope.kind === "MUNICIPALITY",
+    municipalityWide: context.scope?.kind === "MUNICIPALITY",
   };
 }

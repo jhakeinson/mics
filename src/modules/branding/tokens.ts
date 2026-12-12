@@ -30,29 +30,34 @@ export const DESIGN_TOKEN_PAIRS: readonly DesignTokenPair[] = [
   { surface: "accent", foreground: "accent-foreground" },
   { surface: "muted", foreground: "muted-foreground" },
   { surface: "destructive", foreground: "destructive-foreground" },
+  { surface: "sidebar", foreground: "sidebar-foreground" },
+  { surface: "sidebar-primary", foreground: "sidebar-primary-foreground" },
+  { surface: "sidebar-accent", foreground: "sidebar-accent-foreground" },
 ] as const;
 
 /**
  * Tokens that colour a line rather than a surface, so they carry no
  * foreground of their own.
  */
-export const DESIGN_TOKEN_LINES: readonly string[] = ["border", "input", "ring"] as const;
+export const DESIGN_TOKEN_LINES: readonly string[] = [
+  "border",
+  "input",
+  "ring",
+  "sidebar-border",
+  "sidebar-ring",
+] as const;
 
 /**
  * Every token name in the contract, surfaces and foregrounds alike.
  *
- * `--chart-*` and `--sidebar-*` are declared in the stylesheet and are
- * deliberately absent from here — a name in this list is a promise the
- * branding emitter has to keep — but not for the same reason, and the
- * difference decides what a later phase may do about each.
+ * `--chart-*` is declared in the stylesheet and is deliberately absent from
+ * here — a name in this list is a promise the branding emitter has to keep,
+ * and charts are tenant-neutral. ADR-0025 is the argument and names what
+ * reversing it would require; it is not restated here.
  *
- * **`--chart-*` is settled**: charts are tenant-neutral. ADR-0025 is the
- * argument and names what reversing it would require; it is not restated here.
- *
- * **`--sidebar-*` is provisional**: it is out only because MICS has no
- * navigation shell yet, and the phase that builds one adds it here and to the
- * emitter together. ADR-0025's last section is why the two do not travel as a
- * pair.
+ * `--sidebar-*` joined the contract alongside the navigation shell (#45), as
+ * ADR-0025's last section anticipated: the shell is tenant chrome painted in
+ * the municipality's own identity rather than a data visualization.
  */
 export const DESIGN_TOKEN_NAMES: readonly string[] = [
   ...DESIGN_TOKEN_PAIRS.flatMap(({ surface, foreground }) => [surface, foreground]),

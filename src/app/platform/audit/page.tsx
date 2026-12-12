@@ -70,9 +70,6 @@ const TRAIL_PATH = "/platform/audit";
  * What is shared is what a reader sees of an *entry* (`@/components/audit`) and
  * the address a window is spelled at (`@/app/audit/query`) — the two places the
  * two trails must not be allowed to drift.
- *
- * There is no navigation shell yet (ticket 45), so this page is reached by its address
- * like every other one here.
  */
 export default async function PlatformAuditTrailPage({
   searchParams,

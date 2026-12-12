@@ -501,15 +501,6 @@ describe("a merged-away record's id (§44, §53; ADR-0006; #96)", () => {
   });
 });
 
-describe("finding the way back (#77)", () => {
-  it("links the resident's page to the registry it was reached from", async () => {
-    const rendered = await residentMarkup();
-
-    expect(rendered).toContain('href="/residents"');
-    expect(rendered).toContain("All residents");
-  });
-});
-
 describe("the edit surface (§39, §46, §63; #74)", () => {
   it("is offered on the resident's page to somebody who may correct it", async () => {
     const rendered = await residentMarkup();

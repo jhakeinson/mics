@@ -5,6 +5,7 @@ import {
   type ScopedRequestContext,
 } from "@/lib/auth/tenant-request-context";
 import {
+  hasPermission,
   requirePermission,
   type OrganizationPermission,
 } from "@/lib/authorization/permissions";
@@ -47,4 +48,19 @@ export function requireBrandingReader(context: RequestContext): ScopedRequestCon
  */
 export function requireBrandingEditor(context: RequestContext): ScopedRequestContext {
   return requireBranding(context, "org:branding:update");
+}
+
+/**
+ * The write's pairing as a boolean, for the branding editor and the navigation
+ * shell (§21.3, §22.1, §63).
+ *
+ * Beside `requireBrandingEditor` so the page, the navigation shell and the
+ * `PATCH` route cannot drift into different readings of the same grant and
+ * municipality-wide scope (CODING_STANDARDS 1.3, 1.6).
+ */
+export function mayEditBranding(context: RequestContext): boolean {
+  return (
+    hasPermission(context, "org:branding:update") &&
+    context.scope?.kind === "MUNICIPALITY"
+  );
 }

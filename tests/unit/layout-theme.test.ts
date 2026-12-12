@@ -27,6 +27,10 @@ vi.mock("@/modules/tenants/current-tenant", () => ({
   currentTenant: () => tenant.resolve(),
 }));
 
+vi.mock("@/modules/auth", () => ({
+  hasAuthenticatedSession: async () => false,
+}));
+
 vi.mock("@/lib/logging/server", () => ({
   requestLogger: async () => ({
     error: (message: string, context: unknown) => {

@@ -54,6 +54,18 @@ export function requireUserReader(context: RequestContext): ScopedRequestContext
   return requireScope(tenant);
 }
 
+/**
+ * The read's pairing as a boolean, for the staff management screen and
+ * navigation shell (§21.3, §22.1, §63).
+ *
+ * Beside `requireUserReader` so the page, the navigation shell and the route
+ * cannot drift on the permission or scope check (CODING_STANDARDS 1.3, 1.4,
+ * 1.6).
+ */
+export function mayReadUsers(context: RequestContext): boolean {
+  return hasPermission(context, "org:user:read") && context.scope !== null;
+}
+
 function requireUserAdministrator(
   context: RequestContext,
   permission: OrganizationPermission,

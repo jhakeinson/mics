@@ -82,6 +82,7 @@ type BrandColours = {
 type NeutralStep = { readonly lightness: number; readonly chroma: number };
 
 const PAGE_SURFACE: NeutralStep = { lightness: 0.99, chroma: 0.006 };
+const SIDEBAR_SURFACE: NeutralStep = { lightness: 0.978, chroma: 0.008 };
 const RECESSED_SURFACE: NeutralStep = { lightness: 0.965, chroma: 0.008 };
 const LINE: NeutralStep = { lightness: 0.91, chroma: 0.012 };
 
@@ -115,6 +116,9 @@ const SURFACE_RECIPES: Readonly<Record<string, Recipe>> = {
   card: (brand) => neutral(brand, PAGE_SURFACE),
   popover: (brand) => neutral(brand, PAGE_SURFACE),
   muted: (brand) => neutral(brand, RECESSED_SURFACE),
+  sidebar: (brand) => neutral(brand, SIDEBAR_SURFACE),
+  "sidebar-primary": (brand) => brand.primary,
+  "sidebar-accent": (brand) => brand.accent,
 };
 
 /** The lines: a border is not a surface, so it carries no foreground. */
@@ -125,6 +129,8 @@ const LINE_RECIPES: Readonly<Record<string, Recipe>> = {
   // the element the keyboard is on, which is a brand accent rather than a
   // neutral line.
   ring: (brand) => brand.primary,
+  "sidebar-border": (brand) => neutral(brand, LINE),
+  "sidebar-ring": (brand) => brand.primary,
 };
 
 /**
