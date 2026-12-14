@@ -4,6 +4,9 @@
 
 **Live platform:** [mics.jhakeinson.com](https://mics.jhakeinson.com)
 
+> [!NOTE]
+> This project is still in active development. Features, APIs, and documentation may change.
+
 ## Features
 
 - **Multi-tenant isolation:** Each municipality or city operates as an independent tenant resolved from the request hostname, with its own branding (name, logo, favicon, colors), platform subdomain, and DNS-verified custom domains.
